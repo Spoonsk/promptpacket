@@ -31,10 +31,13 @@ need. In short:
   its own agent hooks, `Entire-Checkpoint` trailer and
   `refs/entire/checkpoints/...` storage, and stores pasted images
   unredacted by default.
-- SpecStory is Apache-2.0, pure-Go (`CGO_ENABLED=0` release builds, proper
-  Go module tags such as `specstory-cli/v2.17.0`, pure-Go SQLite driver),
-  and runs on Windows; the Windows binary, checksum verification and
-  `copilotide` sync were exercised on a real Windows machine.
+- SpecStory is Apache-2.0, pure-Go (`CGO_ENABLED=0` release builds,
+  pure-Go SQLite driver), and runs on Windows; the Windows binary, checksum
+  verification and `copilotide` sync were exercised on a real Windows
+  machine. Its `specstory-cli/v2.x` git tags are not valid Go module
+  versions for the `/specstory-cli` module path (no `/v2` suffix), so
+  consuming v2.17.0 requires a commit pseudo-version, `replace` or
+  vendoring (or an upstream module-path fix).
 - Both tools rely on the MIT `betterleaks` scanner as their known-format
   redaction tier. Neither replaces our typed placeholders, context-keyword
   and entropy tiers, or image policy.
@@ -104,9 +107,10 @@ field that fails the pre-implementation field check. Explicitly:
   partial (encrypted OpenCode reasoning); token usage varies per harness.
 - Dev-container topology (VS Code Copilot session files on the Windows host,
   git/hooks in a Linux container) needs the host VS Code user-data directory
-  mounted plus `--user-data-dir copilotide:...`; without it, VS Code
-  Copilot capture produces no log and falls to the missing-log finding.
-  Document in `init`/README.
+  mounted plus `--user-data-dir copilotide:<mount>/Code` (the override is
+  the IDE user-data directory, the parent of `User`; `User/workspaceStorage`
+  is appended); without it, VS Code Copilot capture produces no log and
+  falls to the missing-log finding. Document in `init`/README.
 - Windows behaviour is verified for the SpecStory binary and `copilotide`
   sync; live agents, OpenCode/Claude Code on Windows, Entire capture and
   dev-container runs remain unverified and require a real-machine field

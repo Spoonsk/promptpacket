@@ -50,7 +50,7 @@ behaviour, package-manager installers.
 
 | Harness | SpecStory CLI | Entire CLI | Format-stability observations |
 | --- | --- | --- | --- |
-| VS Code / GitHub Copilot | **Official** `copilotide` provider (plus `-insiders`, `-vscodium`, `-vscodium-insiders`); reads `Code/User/workspaceStorage/<id>/chatSessions/<session>.json` or `.jsonl` directly; no extension needed | Current [docs](https://docs.entire.com/agents/copilot-cli) say the `copilot-cli` project hooks also capture "Copilot in VS Code and the GitHub Copilot app". An earlier README snapshot (commit `72d85340`) said Entire supports Copilot CLI "but not Copilot in VS Code". **Mechanism ambiguous/unverified**; no dedicated VS Code session-file reader found in the docs checked | VS Code chat storage is a polymorphic `response` array plus incremental `.jsonl` envelopes (kind 0 snapshot, 1 replace, 2 append) documented in `COPILOTIDE-FORMAT.md`; VS Code release notes/code comments show format changes (real Feb-2026 sessions still emit `copilot/auto` as the model; current code resolves auto mode from `response` when present). Release v2.16.1 fixed Cursor 3.27.14 and multi-root VS Code/Copilot workspace matching, showing the format skew is live |
+| VS Code / GitHub Copilot | **Official** `copilotide` provider (plus `-insiders`, `-vscodium`, `-vscodium-insiders`); reads `Code/User/workspaceStorage/<id>/chatSessions/<session>.json` or `.jsonl` directly; no extension needed | Current [docs](https://docs.entire.com/agents/copilot-cli) say the `copilot-cli` project hooks also capture "Copilot in VS Code and the GitHub Copilot app". An earlier README snapshot (commit `72d85340`) said Entire supports Copilot CLI "but not Copilot in VS Code". **Mechanism ambiguous/unverified**; no dedicated VS Code session-file reader found in the docs checked | VS Code chat storage is a polymorphic `response` array plus incremental `.jsonl` envelopes (kind 0 snapshot, 1 replace, 2 append) documented in `COPILOTIDE-FORMAT.md`; format churn is real: [v2.16.1 release notes](https://github.com/specstoryai/getspecstory/releases/tag/v2.16.1) record Cursor 3.27.14 changing chat storage and a VS Code/Copilot multi-root workspace fix, and real Feb-2026 VS Code sessions still emit `copilot/auto` as the model (current code resolves auto mode from `response` when present) |
 | OpenCode | **Official** `opencode` provider since v2.15.0 (2026-09-23); reads SQLite `session`/`session_message` tables read-only (`mode=ro` with busy timeout); supports OpenCode 2.0.14+ (docs) and verifies the 2.x schema | **Official** `opencode` integration via project TypeScript plugin `.opencode/plugins/entire.ts`; captures session/turn events and runs `opencode export` to materialize the transcript; docs state no subagent lifecycle and `entire import` cannot import existing OpenCode sessions | SpecStory scans existing sessions with no plugin; OpenCode 2.x changed the DB schema (`session_message` table) and SpecStory explicitly verifies 2.x. Entire needs the plugin installed before capture; mid-turn commits refresh the export |
 | Claude Code | **Official** `claudecode` provider; reads JSONL under `~/.claude/projects/` | **Official** native hooks in `.claude/settings.json`; full transcript, tokens, subagents, resume, import | Both parse/normalize Claude Code JSONL; SpecStory extracts thinking, model, path hints |
 
@@ -200,10 +200,10 @@ borrowed tool's raw debug/cloud artefacts.
 
 | | SpecStory CLI / providers | Entire CLI | betterleaks |
 | --- | --- | --- | --- |
-| License | Apache-2.0 (`LICENSE.txt`; CLI open source; editor extensions closed source, not needed for CLI providers). No NOTICE file found at repo root in the tree checked | MIT (`LICENSE`) | MIT |
+| License | Apache-2.0 (`LICENSE.txt`; CLI open source). No NOTICE file found at repo root in the tree checked | MIT (`LICENSE`) | MIT |
 | Language/build | Go 1.27.5; goreleaser builds all targets with `CGO_ENABLED=0`; thin pure-Go SQLite driver (`modernc.org/sqlite v1.64.0`) | Go 1.27.5; goreleaser `CGO_ENABLED=0`; heavier dependency tree (go-git v6 beta, auth-go, bubbletea, betterleaks) | Go library |
-| Go-module consumption | Module `github.com/specstoryai/getspecstory/specstory-cli`; proper submodule tags exist, e.g. `specstory-cli/v2.17.0` | Module `github.com/entireio/cli`; `v0.14.1` tags valid for v0 | — |
-| Size | `specstory.exe` 47.7 MB uncompressed (Windows zip ~18.2 MB) | `entire.exe` 58.0 MB uncompressed (+ `git-remote-entire.exe` 9.5 MB, Windows zip ~27 MB) | small scanner library |
+| Go-module consumption | Module `github.com/specstoryai/getspecstory/specstory-cli` has no `/v2` path suffix, so Go module versioning rejects v2 tags: `specstory-cli/v2.17.0` exists as a git tag but is not a valid semver module version for that path. Consuming v2.17.0 requires a commit pseudo-version, `replace` or vendoring (or an upstream module-path fix) | Module `github.com/entireio/cli`; `v0.14.1` tags valid for v0 | — |
+| Size | `specstory.exe` 47.7 MB uncompressed (Windows zip ~18.2 MB) | `entire.exe` 58.0 MB uncompressed (+ `git-remote-entire.exe` 9.5 MB, Windows zip ~25 MB / 25,115,120 bytes) | small scanner library |
 | Packaging options | (a) import/vendor provider packages + `pkg/spi/schema` in-process behind our interface; (b) sidecar subprocess or embedded+extracted executable; (c) require separate install | subprocess/library, but pulls checkpoint/hook/platform stack | direct Go dependency |
 
 Feasibility assessment:
@@ -220,8 +220,8 @@ Feasibility assessment:
   "SpecStory" is a registered trademark). Risk: `pkg/` has no documented
   external API compatibility promise (provider SPI is designed for
   contributing providers upstream, not as a versioned library API);
-  upstream moves and breaks internals without notice, so pin a
-  release/commit, vendor a subset, and expect small refresh PRs.
+  upstream moves and breaks internals without notice, so pin a commit
+  pseudo-version (or vendor a subset), and expect small refresh PRs.
 - **Sidecar/embedded subprocess (fallback):** preserves upstream binary
   behaviour and keeps our binary small, but either requires a separate
   install (violates pinned single-distribution simplicity) or embeds and
@@ -245,9 +245,9 @@ Feasibility assessment:
 | Stars / forks / open issues | 1,403 / 94 / 57 | 5,436 / 522 / 477 |
 | Created | 2024-12-13 | 2026-01-02 |
 | Release cadence | v2.17.0 on 2026-11-06; v2.x burst from 2026-06-29 (v2.0.0) to 2026-11-06 (20+ v2 tags); 96 tags total; last push to `dev` 2026-12-24 (active, no new release in the ~7 weeks to 2026-12-26) | v0.14.1 stable 2026-12-15; frequent stable releases in 2026-10..12 (v0.11.5..v0.14.1); 86 prerelease nightlies among the latest 100 releases; still pre-1.0 |
-| Contributors (API entries) | 22; top: belucid 634, bago2k4 265, gregce 91, jakelevirne 65, tenpaiyomi 49, marton78 14 → company-led, some community | 78; top: Soph 3080, peyton-alt 2212, gtrrz-victor 1499, pfleidi 968, MuskanPaliwal 935 → company-led, large active team |
+| Contributors (API entries, including anonymous) | 22; top: belucid 634, bago2k4 265, gregce 91, jakelevirne 65, tenpaiyomi 49, marton78 14 → company-led, some community | 78; top: Soph 3080, peyton-alt 2212, gtrrz-victor 1499, pfleidi 968, MuskanPaliwal 935 → company-led, large active team |
 | CI on Windows | `test-windows` on `windows-latest` runs `go test`; release builds `GOOS=windows` cross-builds too | `test-windows` and `test-canary-windows` on `windows-latest` |
-| Model | Commercial open-core: Apache-2.0 CLI, closed editor extensions, paid cloud/Pro features (`specstory login`, cloud sync, skills) — default analytics on | Commercial open-core: MIT CLI, entire.com Git forge/cloud/continuous-memory platform; CLI usable account-free |
+| Model | Commercial open-core: Apache-2.0 CLI, paid cloud/Pro features (`specstory login`, cloud sync, skills) — default analytics on | Commercial open-core: MIT CLI, entire.com Git forge/cloud/continuous-memory platform; CLI usable account-free |
 
 Maintenance risk with either: harness formats change continuously (both
 tools' release notes are mostly format/parser fixes), and both are
@@ -387,9 +387,12 @@ Not verified on a real machine (treat as claims only):
   tunnels, and `--user-data-dir` is documented as useful for reading a
   Windows-side install from WSL.
 - A Linux dev container does not have the Windows host `%APPDATA%` unless
-  the user bind-mounts `…/Code/User` into the container; the WSL special
-  case is not available there. With a bind mount, passing
-  `--user-data-dir copilotide:<mount>/Code/User` should let the Linux-side
+  the user bind-mounts `…/Code/User` (or the parent `…/Code`) into the
+  container; the WSL special case is not available there. The
+  `--user-data-dir` override is the IDE user-data directory itself — the
+  parent of `User`; the provider appends `User/workspaceStorage`. With the
+  host `Code` directory mounted at `<mount>/Code`, passing
+  `--user-data-dir copilotide:<mount>/Code` should let the Linux-side
   CLI find host `workspaceStorage` entries and match the container project
   (`/workspaces/<repo>`) by basename. Basename matching can collide if the
   host storage contains several same-named folders opened as remotes;
