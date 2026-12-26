@@ -1,0 +1,626 @@
+# Normalized prompt-log schema — proposal (issue #2)
+
+*Status: **Proposed** — awaiting maintainer approval (drafted 2026-12-26). Proposal
+only: no implementation code. This document does not change
+[ADR 0002](adr/0002-capture-integration.md) (still **Proposed**) and records no
+maintainer decision. It derives the schema from the overlaps and disagreements
+between the capture sources surveyed below; where they disagree, the item is
+escalated in [Disagreements and decisions requested](#7-disagreements-and-decisions-requested)
+instead of being silently chosen.*
+
+## 1. Recommendation in brief
+
+- **Core schema** (required on every log entry): redacted prompt text (typed
+  placeholders), human-readable model name + version (or an explicitly marked
+  unresolved raw id), conversation identity and ordering, timestamp, and a
+  per-entry schema version.
+- **Optional schema** (absent unless the capture source exposes it cheaply, never
+  blocking): reasoning effort, reasoning tail (last ~180 characters, configurable,
+  redacted), files changed, token/context metrics, outcomes; plus an optional
+  prompt-origin label for orchestrated work.
+- **Entry, not note, is the unit of grouping and versioning.** Every entry is
+  self-describing (conversation key, order, timestamp, schema version), so a
+  conversation survives being split across commits, branches, worktrees, notes
+  and PRs/stories.
+- **Conversation identity is scoped to `(source, native session id)`** and is
+  never derived from branch, worktree, commit or PR. Subagent/child sessions
+  link via an optional parent conversation id only where the source exposes a
+  reliable link.
+- **Two independent versions:** one product semver (`0.x.y`) for binary +
+  wrappers + skill (pinned per repo, release = tag), and a per-entry log-schema
+  version (proposed `promptreceipts-log/0.1`) that readers use per entry because
+  notes outlive binaries.
+- **12 disagreement items** (D1–D12) and one versioning item (V1, limited to the
+  identifier string and the optional-additive bump choice) await the maintainer;
+  the 0.x / bump-minor-on-breaking rules are settled. Nothing below marks open
+  items decided.
+
+## 2. Evidence and method
+
+Reused evidence from [capture-evaluation.md](capture-evaluation.md) (issue #3,
+checked 2026-12-26) and did targeted additional source checks on 2026-12-26 by
+reading upstream files at the branches named below (not pinned to a commit; treat
+as snapshots). No live agent sessions were run for this survey, and no raw prompt
+content was read or recorded.
+
+| Ref | Source checked (2026-12-26) | Grounds |
+| --- | --- | --- |
+| [E] | Entire CLI — [`api/checkpoint/metadata.go`](https://github.com/entireio/cli/blob/main/api/checkpoint/metadata.go), [`interfaces.go`](https://github.com/entireio/cli/blob/main/api/checkpoint/interfaces.go) at `main`; docs via [capture-evaluation.md](capture-evaluation.md) §2–§4 | Entire checkpoint metadata, session prompt text, token usage, summary, redaction |
+| [S] | SpecStory CLI — [`pkg/spi/schema/types.go`](https://github.com/specstoryai/getspecstory/blob/dev/specstory-cli/pkg/spi/schema/types.go), [`docs/SPI-SESSION-DATA-SCHEMA.md`](https://github.com/specstoryai/getspecstory/blob/dev/specstory-cli/docs/SPI-SESSION-DATA-SCHEMA.md) at `dev` | Normalized `SessionData` shape, usage union, thinking/thinking-metadata |
+| [SC] | SpecStory `copilotide` provider — [`COPILOTIDE-FORMAT.md`](https://github.com/specstoryai/getspecstory/blob/dev/specstory-cli/pkg/providers/copilotide/COPILOTIDE-FORMAT.md), [`types.go`](https://github.com/specstoryai/getspecstory/blob/dev/specstory-cli/pkg/providers/copilotide/types.go), [`agent_session.go`](https://github.com/specstoryai/getspecstory/blob/dev/specstory-cli/pkg/providers/copilotide/agent_session.go) at `dev` | VS Code/Copilot session format and mapper |
+| [SO] | SpecStory `opencode` provider — [`OPENCODE-FORMAT.md`](https://github.com/specstoryai/getspecstory/blob/dev/specstory-cli/pkg/providers/opencode/OPENCODE-FORMAT.md), [`agent_session.go`](https://github.com/specstoryai/getspecstory/blob/dev/specstory-cli/pkg/providers/opencode/agent_session.go) at `dev` | OpenCode 2.x SQLite session format and mapper (verified by provider against OpenCode 2.0.14) |
+| [SL] | SpecStory `claudecode` provider — [`agent_session.go`](https://github.com/specstoryai/getspecstory/blob/dev/specstory-cli/pkg/providers/claudecode/agent_session.go), [`jsonl_parser.go`](https://github.com/specstoryai/getspecstory/blob/dev/specstory-cli/pkg/providers/claudecode/jsonl_parser.go), [`provider.go`](https://github.com/specstoryai/getspecstory/blob/dev/specstory-cli/pkg/providers/claudecode/provider.go) at `dev` | Claude Code JSONL transcript shape and mapper |
+| [W] | Real Windows 11 run in [capture-evaluation.md](capture-evaluation.md) §9 (SpecStory CLI v2.17.0 `copilotide` sync, 2026-12-26) | Observed markdown output: `**User (timestamp)**`, `**Agent (model timestamp)**` with `copilot/auto`, Thought Process blocks, `[REDACTED:generic-credential-uri]` |
+| [C] | [capture-evaluation.md](capture-evaluation.md) (2026-12-26) | Prior comparison of both tools, redaction behaviour, limitations and open items |
+
+Native OpenCode, VS Code/Copilot and Claude Code rows are grounded in
+SpecStory's format specifications and parser code for those native formats
+(the OpenCode spec was verified by the provider against OpenCode 2.0.14; the
+Copilot spec says every claim is backed by the shipped parser and captured
+data); this survey did not open live native session files or databases or run
+a live agent.
+
+Every cell below is backed by [E], [S], [SC], [SO], [SL], [W] or [C] unless
+marked **unverified**. This survey did not exercise a live IDE, a live Claude
+Code install, or a live OpenCode database.
+
+## 3. What each source exposes (comparison tables)
+
+### 3.1 Core fields
+
+| Field | Entire [E] | SpecStory `SessionData` [S] | SpecStory markdown output [W] | OpenCode native [SO] | VS Code/Copilot native [SC] | Claude Code native [SL] |
+| --- | --- | --- | --- | --- | --- | --- |
+| Redacted prompt text | Session-level joined prompt text: `SessionContent.Prompts string` (backed by `prompt.txt`, path in `SessionFilePaths.Prompt`); write side takes `WriteOptions.Prompts []string`; redacted before persisting; no per-prompt objects/timestamps in metadata; redacted full JSONL transcript alongside | User `Message.content[].text` (content parts); exchanges/messages, stable IDs when source gives them; `Exchange.Metadata.openedBySpecStory` flags prompts SpecStory injected (greeting/transcript) rather than a user typing | `**User (timestamp)**` sections, already redacted; no per-prompt IDs or structured fields | `session_message` `type:"user"` → `data.text` (slash commands expanded before storage, command name lost); `files[]` attachments (bodies not rendered); `shell` (`!command`) is user-typed but not a model prompt; `synthetic`/`compaction`/`idle` are scaffolding | `requests[].message.text` (plus optional `parts`); one request block = one user prompt + response; `confirmation` items inside `response` are answered prompts, not separate requests | JSONL `type:"user"` records, `message.content` text blocks; tool-result-only records and `isSidechain` user records are not human prompts (SpecStory folds sidechain records into agent messages); warmup filtered; `type:"summary"` is a title/summary, not a prompt |
+| Prompt identity / entry unit | Session-level joined prompt text (no per-prompt objects in metadata); `TurnID` correlates checkpoints of one agent turn; checkpoint per commit | `Exchange.exchangeId` + `Message.id`; exchange ID format provider-defined (Claude: `sessionId:index`); message IDs when the source gives them | None per prompt (headings only) | Record `id` (`msg_…`), `session_id`, `seq`; each user row is one record | Request `requestId`; current provider code pairs metadata tool calls with response invocations by exact ID after stripping the `__vscode-<n>` suffix, falling back to positional order for older UUID-style sessions (`COPILOTIDE-FORMAT.md` §3.5 lags, describing only positional matching) | Record `uuid` + `parentUuid`; duplicates eliminated by `uuid` keeping earliest timestamp |
+| Model name + version | `Metadata.Model` one model string per session/checkpoint (always written, empty when unknown); subagent task record has no model field | `Message.model` per agent message; `copilotide` uses `request.modelId`, overridden by `autoModeResolution` when present (tested Feb-2026 sessions emitted unresolved `copilot/auto`); `opencode` uses assistant step model ref; `claudecode` uses `message.model` | Printed in agent heading (`**Agent (model timestamp)**`); observed `copilot/auto` unresolved [W] | Assistant step `model {id, providerID, variant}`; `model-switched` lifecycle record exists | Per request `modelId`; auto mode is stored as `copilot/auto` and may be resolved by an `autoModeResolution` response item when present | `message.model` per assistant message (raw model id string) |
+| Conversation / session grouping | Checkpoint `SessionID`, `TurnID` across checkpoints/commits, `PreviousCheckpointID`; checkpoint can reference multiple sessions (`Sessions[]`, session-index readers); subagent tasks stored under checkpoint | `SessionID` + provider id + ordered `Exchanges`; `Slug`, `WorkspaceRoot`, `Notes` (content the provider could not recover) | One file per session (timestamped filename, session comment metadata) | `session_v2.id`; `parent_id` for subagent child sessions (child sessions are not listed on their own); `directory` is the project association; `project` table not used for matching | `sessionId` under a per-workspace `workspaceStorage/<id>/chatSessions/` directory (`workspace.json`); no subagent/parent link found in the format doc | `sessionId`; parser merges DAGs sharing a `sessionId` (resumed sessions); `isSidechain`/`parentUuid` mark subagent conversation; `cwd` for workspace; `summary` attached to prior record |
+| Ordering | Session-level joined prompt text order (`prompt.txt`); checkpoint order via `CreatedAt`/`PreviousCheckpointID`/`TurnID`; `CheckpointTranscriptStart` = transcript line offset | Ordered exchanges → ordered messages; `id`s; timestamps optional | Document order | `session_message.seq` within session (sparse; gaps are normal; order by `seq`) | `requests[]` order; `.jsonl` envelopes applied in order (`kind 2` appends, not replaces); tool invocations deduped keeping first position/last data | Parent/child DAG flattened ordered by timestamp, ties broken by JSONL append order; resumed sessions merged by `sessionId` |
+| Timestamps | `Metadata.CreatedAt` per checkpoint (Go time); no per-prompt timestamp in metadata (they exist only inside the native/full transcript) | `createdAt`/`updatedAt` (ISO 8601), exchange `startTime`/`endTime` optional, message `timestamp` optional; Claude `createdAt` = earliest record timestamp | Timestamps in headings and filename | `session_v2.time_created`/`time_updated`, `session_message.time_created`/`time_updated`, assistant `time.{created,streamed,completed}` — Unix ms | Composer `creationDate`/`lastMessageDate`, request `timestamp` — epoch ms | JSONL `timestamp` string (ISO 8601); exact offset/precision handling **unverified** |
+
+### 3.2 Optional fields
+
+| Field | Entire [E] | SpecStory `SessionData` [S] | SpecStory markdown output [W] | OpenCode native [SO] | VS Code/Copilot native [SC] | Claude Code native [SL] |
+| --- | --- | --- | --- | --- | --- | --- |
+| Reasoning / thinking text | Full redacted JSONL transcript retains native thinking; metadata has no normalized thinking field (`Summary` is an AI summary, not reasoning) | `ContentPart{type:"thinking"}` per agent message: `copilotide` extracts it from `toolCallRounds[].response` narration via `ExtractThinkingFromMetadata` (deduped; the `kind:"thinking"` response item itself is an opaque blob); `opencode` reasoning parts with non-empty text only (encrypted-only skipped); `claudecode` thinking blocks with non-empty text preserved (JSONL records deduped by `uuid`; thinking-signature handling **unverified**) | Collapsible `Thought Process` `<details>` blocks [W] | Assistant content part `type:"reasoning"` with `text` and `state.reasoningEncryptedContent`; some providers expose only the encrypted blob with empty `text` | `response` item `kind:"thinking"` is an opaque blob, not rendered; `result.metadata.toolCallRounds[].response` carries visible streamed narration | `message.content[]` `type:"thinking"` blocks preserved with non-empty text; duplicate JSONL records deduped by `uuid`; thinking-signature handling **unverified** |
+| Reasoning effort | Not found | Not found in `SessionData` or checked provider mappings | Not present | No effort field; model ref has a provider-specific `variant` (not documented as effort) | Not found | Not found |
+| Files changed | `Metadata.FilesTouched []string` (files modified during session/checkpoint); subagent task record `Files` | No single list: per-message `pathHints` plus write/edit `Tool` info; needs aggregation (real markdown showed `Edit: <file>` summaries) | Tool/edit summaries in collapsible blocks; not structured | Tool parts `write`/`edit` carry `path`; `edit` `metadata.files[]` has patch/additions/deletions; no session-level list | Optional `chatEditingSessions/<sessionId>/state.json` (`create`/`textEdit`/`delete`; two schema versions); `response` `textEditGroup`/`notebookEditGroup`; tool invocations | `tool_use` write/edit/multiedit calls; `toolUseResult.filePath`; no single list |
+| Token / context metrics | `TokenUsage` per checkpoint + `SessionTokenUsage` running total + `SessionMetrics` (hook-provided duration, turns, context usage) + `TaskRecord.TokenUsage`; also `Redaction` counts | `Message.usage` union; provider table covers claude/codex/gemini/droid; `opencode` provider maps assistant tokens; `copilotide` usage mapping not found in checked provider/types | None rendered in observed output [W] (general **unverified**) | Assistant step `tokens {input, output, reasoning, cache.read, cache.write}` and `cost`; per step; session export requires `info.tokens`/`info.cost` | No usage field found in `types.go` or format doc (**unverified** whether newer VS Code adds one) | `message.usage` per assistant message: `input_tokens`, `output_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens` |
+| Outcomes | `Summary.Outcome`/`Intent`/`Learnings`/`Friction`/`OpenItems` (AI-generated checkpoint summary); `Kind` review/investigate flags; not a normalized acceptance/test/merge outcome | Not found | Not found | Turn lifecycle only: `idle.outcome` (`succeeded`/`failed`/`interrupted`), assistant `finish`/`error`, shell `status`/`exit`, `compaction` status | `confirmation`/`warning`/`undoStop` items; no task outcome | Tool result success/error inside content; no normalized outcome |
+
+### 3.3 Format, extras and redaction
+
+| Field | Entire [E] | SpecStory `SessionData` [S] | SpecStory markdown output [W] | OpenCode native [SO] | VS Code/Copilot native [SC] | Claude Code native [SL] |
+| --- | --- | --- | --- | --- | --- | --- |
+| Format / schema version marker | `CLIVersion` per checkpoint; strategy; no transcript schema version | `schemaVersion` required, must be `"1.0"`; `provider.version`; published JSON Schema (`session-data-v1.json`) | No schema version marker observed [W]; comment metadata/headings only (**unverified** for other releases) | `session_v2.version` = OpenCode version that created the session; DB schema verified for 2.0.14+; no message schema version | Composer `version` int; `state.json` `Version` int (v1/v2); JSONL envelope `kind` 0/1/2 (unknown kinds skipped) | None seen in JSONL; record `type` discriminates shapes |
+| Redaction | Multi-tier before writing git objects (entropy >4.5, betterleaks, goredact, provider shapes, DB URIs, shell-stdin, credential values); placeholders bare `REDACTED`; pasted images raw by default; blanks attached request text | betterleaks default ruleset on markdown/cloud; placeholders `[REDACTED:<rule-id>]`; no context-keyword/entropy/image tier exposed; in-memory `SessionData` is pre-redaction | Observed `[REDACTED:generic-credential-uri]` (4 occurrences) [W] | Raw native store; source-side redaction not found in checked docs/types/snapshots (**unverified**) | Raw native store; source-side redaction not found in checked docs/types/snapshots (**unverified**) | Raw native store; source-side redaction not found in checked docs/types/snapshots (**unverified**) |
+| Source-only extras worth noting | Redaction counts; AI `Summary`; `ReviewPrompt`; `SkillEvents`; `CrossRepo`; `CheckpointsCount`/`SaveStepCount`; branch; task records | `Notes[]`; `Slug`; `WorkspaceRoot`; `Tool.formattedMarkdown`; `isSidechain` metadata; provider version | — | `title`, `slug`, `directory`, `parent_id`, `version`; assistant `agent`/`finish`/`error`/`cost`; `compaction` summary; shell records; `model.variant` | `name`/`customTitle`, `isImported`, `chatEditingSessions`, `autoModeResolution`, workspace storage | `summary`, `cwd`, `isSidechain`, `parentUuid` |
+
+**Boundary:** both borrowed tools expose more than this schema needs (full
+transcripts, tool output/inputs, subagent transcripts, images, AI summaries).
+The schema deliberately extracts only the fields above; mappers must not copy
+tool inputs/outputs, full transcripts, or binary/image data into the log.
+That is both an extra-redaction-surface decision and a size decision.
+
+## 4. Proposed core schema
+
+One **entry** = one prompt event in one conversation (a human prompt, or an
+orchestrator prompt where applicable — see §5). Every required field below is
+written for every entry by every harness mapper.
+
+| Field | Type | Rule |
+| --- | --- | --- |
+| `schemaVersion` | string | Version of the entry schema, e.g. `promptreceipts-log/0.1` (proposed; see §6 and V1 in §7). Stamped on every entry; readers parse each entry by its own version. |
+| `entryId` | string | Stable identifier of the prompt entry **within its conversation** (not guaranteed globally unique). Use the source-native prompt/exchange/message id when exposed; otherwise a deterministic id derived from conversation + sequence (e.g. `conversationId#sequence`). The entry identity used for ordering ties and de-duplication is the full triple `(conversation.source, conversation.id, entryId)`, never `entryId` alone. |
+| `conversation` | object | Grouping identity: `source` = harness/provider id (`copilot`, `opencode`, `claude-code`, distribution-qualified if relevant); `id` = native session id; optional `parentId` = native parent conversation id only when the source exposes a reliable link (§5). |
+| `sequence` | integer >= 1 | Normalized 1-based ordinal position of this prompt within its conversation, following the source's authoritative conversation order (no timestamp sorting; contiguous ordinals, not native sparse sequence numbers). Ordering key within a conversation. |
+| `timestamp` | string | RFC 3339 UTC timestamp of the prompt, at millisecond precision when the source has milliseconds. Where the source exposes no prompt-level time, the enclosing exchange/checkpoint time is used and flagged with optional `timestampBasis` (see D7). |
+| `prompt` | string | The **redacted** prompt text. Raw prompt text is never stored; the mapper redacts in memory before producing the entry. Placeholder format below. |
+| `model` | object | Model that answered the prompt. `name`: required non-empty human-readable display name (e.g. `Claude Sonnet`, `GPT-4o`), except when `unresolved: true` it holds the raw source id verbatim (e.g. `copilot/auto`). `version`: required non-empty when the version is separable from the name and `unresolved` is not true (e.g. `4.5`); omitted when the version is embedded in `name` (e.g. `GPT-4o`) or when `unresolved: true`. `rawId` (optional): source identifier verbatim. `unresolved` (optional boolean): true only when no human-readable mapping exists; then `version` is omitted and rendering must visibly mark the model unresolved. Mapping raw ids to name/version is a per-harness mapper concern; see D1/D2 for unresolved and multi-model cases. |
+
+### 4.1 Placeholder format in `prompt`
+
+- Placeholders are inline text with the shape `[REDACTED:<type>]`, where
+  `<type>` is a lowercase kebab-case label from the redaction layer's controlled
+  type vocabulary (examples: `api-key`, `password`, `connection-string`). When
+  no specific type applies or the detector cannot distinguish one, a generic type
+  is used (proposed `[REDACTED:secret]`); the vocabulary itself is owned by the
+  redaction policy, not by this log schema.
+- Only placeholders produced by our capture-time redaction layer exist in the
+  entry. Borrowed-tool placeholders (`[REDACTED:<rule-id>]` from SpecStory,
+  bare `REDACTED` from Entire) are never copied through; if such text appears in
+  captured content, it goes through our redaction layer like any other text.
+  Whether to preserve upstream rule ids as a secondary audit label is D9.
+- No raw value, no partial value, and no ciphertext is stored in or alongside a
+  placeholder. Typing is useful for review signal; generic typing is acceptable
+  where formats are indistinguishable.
+
+### 4.2 What every mapper must produce
+
+Every harness mapping produces all seven core fields. Two core fields are the
+"must not silently degrade" ones — model identity and conversation identity —
+and both have explicit disagreement items (D1, D2, D10) rather than an assumed
+answer.
+
+## 5. Proposed optional schema, orchestration and log shape
+
+### 5.1 Optional fields
+
+Optional fields are populated **only when the borrowed capture layer exposes
+them without extra parsing work or API calls**, are absent otherwise, and never
+block capture, commit, or review. Readers ignore unknown optional fields. Absence
+representation is D8; per-field population rules are below.
+
+| Field | Shape | Population rule | Where it comes from |
+| --- | --- | --- | --- |
+| `reasoningEffort` | string | Only when a source exposes a dedicated effort value; never inferred from model name/variant. Currently absent everywhere checked (D3). | None yet found |
+| `reasoningTail` | string | Last ~180 characters (configurable, config key proposed; default 180) of the reasoning text, **redacted in memory first, then truncated**, never storing full reasoning or raw reasoning. Populated only when the source exposes non-empty decoded reasoning text cheaply; absent when reasoning is encrypted-only or only an opaque blob exists (D4). | SpecStory `thinking` parts; native OpenCode reasoning text; Claude Code thinking blocks |
+| `filesChanged` | array of strings | Repo-relative paths of files written/edited/deleted in response to the prompt, when cheaply derivable from write/edit tool data or an explicit list; reads/existing `pathHints` alone do not qualify. Granularity/semantics are D5. | Entire `FilesTouched` (session-level), OpenCode edit tool metadata, VS Code edit ops, Claude tool calls, SpecStory tool/path-hint aggregation |
+| `usage` | object: optional integer fields `inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `reasoningTokens`, and an unambiguous context metric if one exists | Only fields the source actually reports are present; never zero-filled; no cross-source summing. Missing/per-vendor fields stay absent. Field names, granularity and context metrics are D6. | OpenCode assistant step tokens/cost; Claude `message.usage`; SpecStory `Message.usage` where present; Entire checkpoint/session token usage |
+| `outcomes` | array/object of bite-size facts (e.g. tests passed, merged clean, rework) | Only if a source or hook produces it for free; never synthesized from AI summaries or turn-lifecycle status. Currently absent throughout (D12). | None yet found |
+| `promptOrigin` | string enum, proposed `human` / `orchestrator` | Optional orchestration label: set when the source lets the mapper distinguish a human-typed prompt from an orchestrator/subagent-generated prompt; absent when unknown (D10). | OpenCode child sessions (`parent_id`), Claude Code sidechain/subagent records; absent elsewhere |
+| `timestampBasis` | string enum, proposed `prompt` / `exchange` / `checkpoint` | Optional fidelity marker set when core `timestamp` is not the prompt-submission time but the enclosing exchange or checkpoint time (D7); omitted when the timestamp is the prompt's own. | Entire metadata (checkpoint only) and any source lacking prompt-level times |
+
+### 5.2 Orchestrated workflows: multiple coders, worktrees, branches, stories
+
+The scenario: one orchestrator runs several coders in different worktrees and
+branches, analogous to several PRs under one user story. The architecture already
+treats the orchestrator as the "human" when it prompts subagents, and worktrees
+share the git notes ref ([architecture.md](architecture.md) §3). The schema
+must keep conversation grouping intact through that split:
+
+- **Conversation identity is per harness session, scoped by source.** An entry's
+  `conversation` key is `(source, native session id)`; it is never derived from
+  branch, worktree, commit, PR or repository. Splitting work across worktrees or
+  branches therefore cannot split or merge a conversation, and a conversation
+  stays one group when its entries appear across commits/branches/PRs.
+- **Every entry is self-describing.** A commit note may contain entries from one
+  conversation only (typical post-commit case), entries from several
+  conversations (multiple sessions contributing to one commit), or only the
+  subset of a conversation since the previous commit on that branch. Grouping is
+  rebuilt from entry fields (`conversation`, `sequence`), never from note
+  boundaries. Consumers de-duplicate on `(conversation.source, conversation.id,
+  entryId)` when concatenated notes contain the same entry (e.g. local squash
+  concatenation of notes, or a branch shared across worktrees).
+- **Ordering survives splitting.** Within a conversation, `sequence` (source
+  order) is authoritative across notes and branches; timestamps are secondary.
+  A conversation whose entries land in different notes/PRs is re-ordered by
+  `sequence`, not by commit history.
+- **Branches and worktrees stay additive.** Each branch's post-commit hook
+  attaches that branch's entries since its previous commit; coder worktree
+  commits do not interfere with each other, and notes are per commit. Merging or
+  squash-merging branches concatenates notes on the receiving commit as
+  described in the architecture; no conversation key changes.
+- **Subagent/child sessions are linked, not merged, where the source exposes a
+  link.** Where the harness reports a reliable parent (OpenCode `parent_id` for
+  child sessions, Claude `isSidechain`/`parentUuid` context, Entire task records),
+  the child is its own conversation with `conversation.parentId`; where the
+  harness folds subagent turns into the parent conversation (Claude sidechain
+  records are reclassified as agent messages in the same exchange), they stay in
+  the parent with `promptOrigin: "orchestrator"` where determinable. Never invent
+  a parent link or a conversation id the source did not expose; D10 asks the
+  maintainer to settle the exact policy.
+- **Story-level grouping is additive at the PR/review layer, not part of
+  conversation identity.** Multiple coder conversations under one story
+  (multiple PRs/branches) are gathered by the review/extraction layer from the
+  PRs/commit ranges (or from shared `parentId` when an orchestrator session is
+  itself captured). The schema does not force one conversation id across coders;
+  conversation grouping survives because it is preserved per entry while story
+  grouping is layered on top.
+
+### 5.3 High-level log shape and commit attachment
+
+Illustrative shape only (not implementation code; field values are placeholders):
+
+```json
+{
+  "entries": [
+    {
+      "schemaVersion": "promptreceipts-log/0.1",
+      "entryId": "<stable id within conversation>",
+      "conversation": {
+        "source": "opencode",
+        "id": "<native session id>",
+        "parentId": "<optional, only when source exposes it>"
+      },
+      "sequence": 1,
+      "timestamp": "2026-12-26T12:34:56.789Z",
+      "prompt": "Fix the login test … [REDACTED:api-key] …",
+      "model": {
+        "name": "Claude Sonnet",
+        "version": "4.5",
+        "rawId": "claude-sonnet-4-5-20250929"
+      },
+      "promptOrigin": "human",
+      "reasoningTail": "…[REDACTED:password]…",
+      "filesChanged": ["src/login.ts"]
+    }
+  ]
+}
+```
+
+- **Entry → conversation:** entries group by `conversation` (`source`, `id`);
+  optional `parentId` links child conversations to a parent conversation for
+  reading/navigation. `sequence` orders entries inside the group.
+- **Conversation → commit note:** the post-commit hook takes the entries since the
+  author's previous commit on the branch and writes them into the git note under
+  `refs/notes/promptreceipts` for that commit. The commit message stays clean;
+  the trailer carries the identifiers (session ids, model, prompt count, hash)
+  as settled in the architecture. A note is a container of entries; **each entry
+  carries its own schema version**, so concatenating notes from different
+  binaries/versions never requires one note-level version to describe every
+  entry. The container is a minimal JSON document with an `entries` array; an
+  envelope version is deliberately not introduced now (the per-entry version is
+  the compatibility unit).
+- **Cross-note assembly:** the extractor/skill reads the notes for a commit
+  range, flattens entries, groups by `conversation`, orders by `sequence`,
+  de-duplicates on `(conversation.source, conversation.id, entryId)`, and renders
+  the review table (short conversation
+  identifier, prompt, model with optional effort in parentheses, optional
+  reasoning-tail info). Authors may still edit their own log (trust-based);
+  nothing here adds tamper-proofing.
+
+## 6. Versioning proposal
+
+Settled decisions (`architecture.md`, 2026-12-25, and the issue #2 decision):
+one product version for binary/wrappers/skill; schema version inside each log
+entry; notes outlive binaries; semver, stay 0.x until the schema settles; release
+= tag; **breaking schema changes bump the minor version in 0.x**.
+
+**Two independent version numbers:**
+
+1. **Product version (settled)** — one semver `0.x.y` for the binary, all
+   wrappers (npm, pip, config pin) and the review skill. Pinned per repo and
+   upgraded through reviewed PRs. A release is a git tag `v0.x.y`; changelog is
+   GitHub release notes. The binary, wrappers and skill never drift from each
+   other.
+2. **Log schema version** — stamped on **each log entry (settled)**; proposed
+   identifier `promptreceipts-log/0.1` (`<name>/<major>.<minor>`; distinct from
+   the product version so the two cannot be confused). It advances independently
+   of the product release: a release may ship a new schema version, and old notes
+   keep the schema version they were written with forever.
+
+**Proposed rules:**
+
+- The writer stamps the schema version it produces on every entry it writes.
+- Readers read every entry according to that entry's own `schemaVersion`,
+  because notes outlive binaries and entries from several binary versions can
+  coexist (git history, clones, concatenated notes, teams on different pinned
+  versions).
+- Breaking schema changes bump the minor version while in 0.x (settled).
+- Open (V1): whether non-breaking/optional-additive-only changes also bump the
+  minor version (recommended, for explicit provenance) or may be added at the
+  same minor because readers ignore unknown fields.
+- Proposed reader rule for an unknown/newer entry schema version: do not drop
+  silently and do not crash; render the fields it recognises and surface a
+  visible warning that the entry is newer than the reader (schema/skill drift
+  must not break review silently). Once the schema reaches 1.0, normal
+  major/minor rules apply (optional additive = minor; required/breaking = major).
+- Unknown optional fields inside a known minor are ignored, not treated as
+  errors. Missing optional fields are never errors.
+- No schema-version tags/releases of their own: schema changes are recorded in
+  the product release notes alongside the product version.
+
+**V1 (awaiting maintainer — open parts only):** approve the identifier format
+(`promptreceipts-log/0.1`) and the non-breaking/optional-additive bump choice
+above. The 0.x line, breaking-bumps-minor rule, product semver, and release = tag
+are already settled and are not awaiting approval.
+
+## 7. Disagreements and decisions requested
+
+All items below **await the maintainer's decision**; the recommendations are not
+applied. Numbered for decision tracking.
+
+### D1 — `copilot/auto` and human-readable model identity (core)
+
+- **Sources:** raw provider model ids differ (`copilot/auto`, `claude-sonnet-4-…`,
+  OpenCode `{id, providerID, variant}`, Claude `message.model`); the real VS
+  Code Copilot run emitted `copilot/auto` unresolved [W]; `autoModeResolution`
+  resolves some auto-mode turns but not the tested sessions; Entire exposes one
+  model string per session and may write empty when unknown.
+- **Disagreement/gap:** the core schema requires human-readable model name +
+  version, but no source provides that consistently; some expose only opaque
+  routing ids, and Entire is session-level while others are per-message.
+- **Recommendation:** mapper table maps known raw ids to human-readable
+  `name` (+ `version` when separable); keep `rawId` verbatim; never guess. When
+  only an unresolved id is available, set `unresolved: true` and put the raw id
+  in `name` with `version` omitted (per §4 model presence rules), rendering it
+  visibly as unresolved (e.g. `copilot/auto (unresolved)`) rather than inventing
+  a display name; field-check a fresh VS Code session before freezing, and use
+  the per-harness fallback parser only if the maintainer requires resolved names.
+- **Awaiting maintainer:** is an explicit "unresolved" model acceptable in the
+  review table, and should the raw id always be stored?
+
+### D2 — Model granularity: per message vs per session, and model switches
+
+- **Sources:** per-message/per-step model in SpecStory, OpenCode (`model-switched`
+  plus per-step model), VS Code (`modelId` per request), Claude Code
+  (`message.model`); Entire has one model per session/checkpoint. OpenCode and
+  Claude can switch models mid-conversation (and potentially mid-turn).
+- **Disagreement:** whether the entry model is per prompt, per assistant
+  message, or per session; what to record when one prompt's response uses more
+  than one model.
+- **Recommendation:** entry-level `model` = model of the first/primary assistant
+  step answering that prompt; allow it to vary per entry within a conversation;
+  Entire repeats its session model on entries; if multiple distinct models answer
+  one prompt, record the first in core `model` and defer a full model sequence to
+  a future optional field (do not silently pick without this decision).
+- **Awaiting maintainer:** confirm "first responding step" as the entry model and
+  whether mid-turn switches need recording now.
+
+### D3 — Reasoning effort is absent everywhere
+
+- **Sources:** no dedicated effort field in SpecStory `SessionData`, Entire
+  metadata, the OpenCode record model (only a provider-specific `variant`), VS
+  Code types/format doc, or the Claude parser. Effort is optional and currently
+  cannot be populated.
+- **Disagreement/gap:** whether to leave the optional field permanently absent
+  for now, or reinterpret `model.variant`/model id suffixes as effort.
+- **Recommendation:** leave `reasoningEffort` absent until a source exposes an
+  authoritative value; do not synthesize effort from model names or `variant`;
+  keep the field reserved and absent (never blocking).
+- **Awaiting maintainer:** confirm no inference rule (including OpenCode
+  `variant`), so effort stays absent in v1.
+
+### D4 — Partial/encrypted reasoning and the reasoning tail
+
+- **Sources:** SpecStory copilotide thinking comes from visible tool-call
+  narration (deduped), while VS Code's `kind:"thinking"` response item is an
+  opaque blob not rendered; OpenCode reasoning parts can be encrypted-only with
+  no text; Claude Code preserves thinking blocks but coverage and signature
+  handling are **unverified**; Entire keeps thinking only in the raw transcript
+  (not normalized). The real
+  run had 5 Thought Process blocks [W].
+- **Disagreement/gap:** whether partial/visible narration counts as reasoning
+  tail, what to do for encrypted-only reasoning, and redaction/truncation order.
+- **Recommendation:** populate `reasoningTail` only when decoded non-empty
+  reasoning text exists cheaply; take the last ~180 chars (configurable) after
+  redacting the full reasoning text in memory (never store raw or full
+  reasoning); omit the field for encrypted-only/opaque-only cases (optionally a
+  presence flag without ciphertext, but do not store ciphertext); do not treat
+  visible narration as hidden reasoning unless the maintainer accepts it.
+- **Awaiting maintainer:** accept partial/narration-derived tails, and confirm
+  redact-then-truncate ordering and the 180-char default.
+
+### D5 — Files-changed semantics, granularity and aggregation
+
+- **Sources:** Entire gives a direct `FilesTouched []string` per session/
+  checkpoint (subagent `TaskRecord.Files`); OpenCode has per-tool edit metadata
+  (`metadata.files[]` with patch/additions/deletions); VS Code has optional
+  `chatEditingSessions` operations plus `textEditGroup` items and tool calls;
+  Claude has write/edit tool calls with `toolUseResult.filePath`; SpecStory
+  exposes only per-message `pathHints` plus write/edit `Tool` info, so it needs
+  aggregation.
+- **Disagreement:** "files changed" vs "files touched" (Entire's list may include
+  files merely modified/touched; path hints include reads); per-entry vs
+  per-session/commit granularity; relative roots; renames/deletes.
+- **Recommendation:** optional `filesChanged` per entry = files written, edited,
+  created or deleted in response to that prompt, aggregated from write/edit
+  operations, repo-relative when the workspace root is known; do not use read
+  path hints; Entire's session-level list is attached at conversation scope (or
+  repeated per entry only if the maintainer accepts coarse granularity) and
+  marked as such; absent when only path hints exist.
+- **Awaiting maintainer:** accept per-entry semantics (changed, not touched) and
+  the session-level fallback for Entire.
+
+### D6 — Token/context metric variance and field naming
+
+- **Sources:** SpecStory `Message.usage` is a union whose populated fields differ
+  by provider (cache input has three different names: `cacheReadInputTokens`,
+  `cachedInputTokens`, `cachedTokens`; plus `reasoningOutputTokens`,
+  `thoughtTokens`, `thinkingTokens`, `toolTokens`); the schema doc's coverage
+  table lists claude/codex/gemini/droid, the OpenCode provider maps assistant
+  tokens, and copilotide usage was not found; Entire has per-checkpoint
+  `TokenUsage`, a `SessionTokenUsage` running total, hook-provided
+  `SessionMetrics` (context usage) and per-subagent usage; OpenCode has per-step
+  `{input, output, reasoning, cache.read, cache.write}` and cost; Claude has
+  four `message.usage` fields; VS Code had no usage field found (**unverified**
+  for newer versions).
+- **Disagreement:** which token fields are common, how to normalize differently
+  named cache fields, per-entry vs session-total vs running total vs context
+  metrics, and whether cost is part of the schema (it is not in the settled
+  optional list).
+- **Recommendation:** optional `usage` with only unambiguous normalized fields
+  (`inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens`,
+  `reasoningTokens`) populated per source, never zero-filled and never summed
+  across incompatible granularities; cache-name mapping is explicit in the
+  mapper, not guessed in the schema; per-entry usage where the source gives
+  per-step usage, session/checkpoint metrics where it only gives totals with a
+  scope label; context metrics only when an unambiguous value exists; keep cost
+  out of v1 unless the maintainer wants it.
+- **Awaiting maintainer:** approve the normalized names/granularity, decide
+  whether session-level metrics (Entire) go in v1's entry shape or stay out of
+  scope, and whether cost is included.
+
+### D7 — Timestamps, ordering and timezone
+
+- **Sources:** VS Code and OpenCode use epoch/unix milliseconds; Claude Code uses
+  ISO 8601 strings; SpecStory uses ISO 8601 strings with optional fields; Entire
+  metadata has only checkpoint `CreatedAt` (no per-prompt timestamp; native
+  transcript has them). Ordering authority differs: VS Code `requests[]` order;
+  OpenCode sparse `seq`; Claude parent/child DAG with timestamp + append-order
+  tiebreak; SpecStory exchange order; Entire prompt-list/checkpoint order.
+- **Disagreement:** (a) missing per-prompt timestamps for Entire metadata;
+  (b) ordering by timestamp vs native sequence; (c) timezone and precision
+  normalization; (d) whether an entry timestamp is prompt-submit, response,
+  checkpoint write, or commit time.
+- **Recommendation:** order primarily by normalized `sequence` (source-native
+  conversation order), never re-sort by timestamp; store timestamps as RFC 3339
+  UTC with source precision (ms where the source has ms); entry `timestamp` =
+  prompt submission where exposed, otherwise enclosing exchange/checkpoint time
+  with optional `timestampBasis` (`prompt`/`exchange`/`checkpoint`) so the
+  fallback is visible and never mistaken for prompt time; do not store local
+  offsets in the normalized value.
+- **Awaiting maintainer:** approve sequence-primary ordering, UTC-only
+  normalization, and the flagged fallback timestamp for sources lacking
+  per-prompt times (currently Entire metadata).
+
+### D8 — Optional field absence representation
+
+- **Sources:** all sources omit inconsistently (`omitempty`, empty strings such
+  as Entire's model, partial usage unions, encrypted reasoning with empty text,
+  optional VS Code state files). Upstream does not distinguish "source never
+  exposes this" from "captured but empty" from "capture failed".
+- **Disagreement:** schema representation of absence: omitted key, `null`, empty
+  string/array, or an explicit availability marker.
+- **Recommendation:** omitted key = absent/not captured (including known
+  non-exposure by a harness); never emit `null`; emit zero/empty only when the
+  source genuinely reports zero/empty; never treat absence as an error or block
+  capture/commit/review; keep the optional-field list closed for v1 so consumers
+  can rely on "unknown keys are future additions and are ignored".
+- **Awaiting maintainer:** confirm omitted-key semantics and no explicit
+  availability-marker field.
+
+### D9 — Placeholder typing and upstream rule ids
+
+- **Sources:** our policy is typed `[REDACTED:<type>]` with a generic type
+  acceptable; SpecStory emits `[REDACTED:<rule-id>]` (e.g.
+  `generic-credential-uri`, observed 4 times [W]); Entire emits bare `REDACTED`
+  (labels diagnostic only). In-process SpecStory `SessionData` is pre-redaction,
+  so our layer can own the output; Entire's placeholders would be inherited only
+  if Entire were used (it is not the recommended capture direction).
+- **Disagreement:** should placeholders use our stable type vocabulary, keep
+  detector rule ids as types, or carry both; and whether to keep upstream rule
+  ids for audit.
+- **Recommendation:** normalize all stored placeholders to our type vocabulary
+  `[REDACTED:<type>]` with the generic fallback for untyped matches; map
+  detector/rule ids into that vocabulary inside the redaction layer (preserve the
+  original rule id as audit metadata only if the maintainer wants it, never as a
+  second syntax inside prompt text); borrowed placeholders from markdown are
+  never copied verbatim and captured literal placeholder-like text is treated as
+  ordinary input to our redaction pass.
+- **Awaiting maintainer:** approve our typed vocabulary as the only stored
+  format, with generic fallback; confirm whether upstream rule ids are retained
+  anywhere visible to reviewers.
+
+### D10 — Conversation grouping for subagents, orchestrator prompts, and multi-session checkpoints
+
+- **Sources:** OpenCode has child sessions via `parent_id` (not listed on their
+  own); Claude sidechain/subagent records (`isSidechain`, `parentUuid`) are folded
+  into the parent exchange as agent messages by SpecStory; Entire stores subagent
+  task records under a checkpoint alongside `SessionID`/`TurnID` and can
+  reference multiple sessions per checkpoint; VS Code chat sessions show no
+  parent/subagent link; SpecStory `openedBySpecStory` marks injected prompts.
+  Human vs orchestrator authorship is not a unified field.
+- **Disagreement:** are subagent/child conversations separate conversations or
+  part of the parent; are orchestrator-authored prompts included and how are they
+  labelled; how are same session ids from different harnesses scoped; how are
+  multiple coder sessions grouped under one orchestrator story when no parent
+  link exists; how does the session-as-conversation mapping survive Entire's
+  checkpoint-per-commit model.
+- **Recommendation:** scope conversation key as `(source, native session id)`;
+  keep native session identity stable across commits (Entire: session id, not
+  checkpoint id; checkpoint per commit is transport, not conversation
+  identity); where a reliable parent link exists, child is a separate
+  conversation with `parentId`; where the harness folds subagent messages into
+  the parent, keep them in the parent and label `promptOrigin: "orchestrator"`
+  when determinable; include orchestrator prompts as reviewable prompts
+  (architecture treats the orchestrator as the "human"); never invent parent
+  links; group multiple coder conversations under a story additively at the
+  PR/story/review layer, not by merging ids.
+- **Awaiting maintainer:** approve separate-child-plus-`parentId` vs folding for
+  subagents; confirm whether `promptOrigin` is included and how unknown origin
+  behaves; confirm story-level grouping stays additive (PR/story layer).
+
+### D11 — What counts as a prompt (prompt boundary)
+
+- **Sources:** OpenCode stores expanded slash commands as `user` text (command
+  name lost), `!command` as `shell` records, plus `synthetic`, `compaction`,
+  `idle`, `agent-switched`, `model-switched` records; Claude JSONL has tool-result
+  user records, warmup records, sidechain user records and `summary` records;
+  VS Code has `confirmation` items and request blocks; SpecStory flags
+  SpecStory-injected prompts (`openedBySpecStory`); Entire prompts are user
+  prompts per session (joined session-level prompt text).
+- **Disagreement:** which records become entries: shell `!command`s, expanded
+  slash-command templates, confirmations, plan-mode/system reminders, compaction
+  summaries, warmup/tool-result/sidechain content, or prompts injected by a
+  capture tool.
+- **Recommendation:** entries are user-typed natural-language prompts (initial,
+  follow-ups, corrections, retries), including expanded slash-command prompt
+  text when the source stores it that way; exclude tool results, synthetic/
+  system/compaction/idle/lifecycle records, warmup messages and tool-injected
+  prompts (`openedBySpecStory`); do not count `!` shell commands as model prompts
+  (they are terminal actions, not agent prompts); sidechain/orchestrator prompts
+  follow D10; document the excluded record types in the mapper contract.
+- **Awaiting maintainer:** confirm exclusions (especially `!` shell commands and
+  expanded slash commands) and whether any non-prompt record should surface as
+  metadata instead.
+
+### D12 — Outcomes are not exposed by any source
+
+- **Sources:** Entire has an AI-generated checkpoint `Summary` (`Intent`,
+  `Outcome`, `Learnings`, `Friction`, `OpenItems`) plus review/investigate flags,
+  not a normalized task outcome; OpenCode has turn `idle.outcome` and
+  `finish`/`error`/shell exit; VS Code and Claude expose tool-level success/
+  error and UI markers; SpecStory has no outcome field.
+- **Disagreement/gap:** whether "outcomes" should be absent in v1, or populated
+  from AI summaries or lifecycle/error statuses.
+- **Recommendation:** keep `outcomes` reserved and absent in v1; do not
+  synthesize it from AI summaries, turn-lifecycle outcomes, or tool errors; only
+  include bite-size factual outcomes if a source/hook produces them for free
+  later.
+- **Awaiting maintainer:** confirm outcomes stay absent in v1 and are not
+  back-filled from AI summaries or turn status.
+
+### V1 — Versioning choices still open (not a source disagreement; see §6)
+
+- **Already settled (issue #2 and architecture):** semver, stay 0.x until the
+  schema settles; breaking schema changes bump the minor version in 0.x; one
+  product semver `0.x.y` for binary/wrappers/skill; release = tag; per-entry
+  schema version; notes outlive binaries.
+- **Open and recommended:** schema identifier `promptreceipts-log/0.1`; and
+  whether non-breaking/optional-additive-only changes also bump the minor version
+  (recommended, explicit provenance) or may be added at the same minor (readers
+  ignore unknown fields).
+- **Awaiting maintainer:** approve or amend only those two open choices.
+
+## 8. Unverified items (check before implementation locks the contract)
+
+- Fresh VS Code Copilot session model resolution: whether current sessions still
+  emit unresolved `copilot/auto`, and whether `autoModeResolution` covers all
+  auto-mode turns (the tested run was Feb-2026 sessions [W]).
+- VS Code Copilot token/context usage: none found in the checked format/types;
+  whether newer VS Code session files expose it.
+- Copilotide reasoning: whether the opaque `kind:"thinking"` response item is
+  ever decodable; the tail may remain narration-derived and partial.
+- OpenCode: `model.variant` semantics across providers; live SQLite read under
+  active busy-timeout (from #3 §9); live flush timing at hook time.
+- Claude Code raw JSONL field completeness and version drift against a live
+  install/tester (thinking/signature blocks, `gitBranch`, timestamp offsets,
+  usage fields, subagent file layout); not verified in this survey.
+- Entire per-prompt timestamps/per-turn structure in metadata: not exposed in the
+  checked metadata; whether a current CLI surfaces them outside the transcript;
+  exact multiple-sessions-per-checkpoint behaviour.
+- SpecStory markdown output for providers other than `copilotide`; absence of
+  schema-version marker in markdown output beyond observed headings.
+- Native-store source-side redaction for OpenCode, VS Code/Copilot and Claude
+  Code: not found in the checked format specs/types/parser snapshots; whether
+  any harness redacts at rest is **unverified**.
+- Human vs orchestrator authorship and parent links in VS Code/Copilot chat
+  sessions (no parent link found; older/current format differences unverified).
+- Live hook-time capture flush timing for all three harnesses (from #3 §9) and
+  dev-container topology (from #3 §10) — not schema questions, but they affect
+  whether a mapper receives the complete turn.
+- The exact list of prompt-like records excluded/included in D11 across future
+  harness format versions.
+
+## 9. Non-goals and explicit boundaries
+
+- No implementation code in issue #2: no Go structs, mappers, hooks, scripts or
+  parsers are added here. The JSON block in §5.3 is an illustrative schema shape,
+  not an implementation.
+- No raw prompt, no raw reasoning, no raw tool output or full transcripts in the
+  log; no binary/image content (mapper drops/rejects non-text fields; the image
+  policy is a separate #3 open item).
+- No tamper-proofing; authors may edit their own log (trust-based).
+- No re-opening of settled 2026-12-24/25 decisions or the capture evaluation;
+  ADR 0002 remains Proposed and capture implementation still waits on the
+  maintainer.
+
+## 10. Decision status
+
+- Document status: **Proposed (2026-12-26)**, awaiting maintainer approval.
+- Disagreement items D1–D12 are open, awaiting maintainer decision; V1 is open
+  only for the identifier string and the non-breaking/optional-additive bump
+  choice (the 0.x, breaking→minor, product semver and release = tag rules are
+  settled). Recommendations are proposals, not recorded decisions.
+- ADR 0002 status: **Proposed**, unchanged.
