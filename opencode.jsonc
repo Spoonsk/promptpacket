@@ -1,0 +1,6 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  // Optional per-developer instructions. Create .opencode/AGENTS.local.md
+  // (gitignored) for local-only agent guidance; absent is fine.
+  "instructions": [".opencode/AGENTS.local.md"]
+}
