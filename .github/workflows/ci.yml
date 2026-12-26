@@ -33,6 +33,9 @@ jobs:
       - name: Test
         run: go test ./...
 
+      - name: Redaction corpus report
+        run: go run ./cmd/redaction-corpus
+
       - name: Check formatting
         if: runner.os == 'Linux'
         shell: bash

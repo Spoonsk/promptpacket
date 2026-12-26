@@ -1,0 +1,100 @@
+{
+  "cases": [
+    {
+      "id": "connection-strings/postgres-uri",
+      "category": "connection-strings/postgres",
+      "description": "PostgreSQL URI with credentials and query parameters redacted whole as connection-string.",
+      "prompt": "The db is at postgres://svc_app:CORPUSpass@db.corp.internal:5432/app?sslmode=require for the synthetic test.",
+      "expectedPlaceholders": {
+        "connection-string": 1
+      },
+      "syntheticSecrets": [
+        "postgres://svc_app:CORPUSpass@db.corp.internal:5432/app?sslmode=require"
+      ]
+    },
+    {
+      "id": "connection-strings/mysql-uri-env",
+      "category": "connection-strings/mysql",
+      "description": "MySQL URI as a DATABASE_URL value: the key survives, the URL is typed connection-string.",
+      "prompt": "DATABASE_URL=mysql://root:CORPUSpass@db01.internal:3306/orders",
+      "expectedPlaceholders": {
+        "connection-string": 1
+      },
+      "syntheticSecrets": [
+        "mysql://root:CORPUSpass@db01.internal:3306/orders"
+      ]
+    },
+    {
+      "id": "connection-strings/mongodb-srv-uri",
+      "category": "connection-strings/mongodb",
+      "description": "MongoDB +srv URI in an environment variable.",
+      "prompt": "MONGO_URI=mongodb+srv://app:CORPUSpass@cluster0.example.net/appdb?retryWrites=true (synthetic example)",
+      "expectedPlaceholders": {
+        "connection-string": 1
+      },
+      "syntheticSecrets": [
+        "mongodb+srv://app:CORPUSpass@cluster0.example.net/appdb?retryWrites=true"
+      ]
+    },
+    {
+      "id": "connection-strings/redis-uri",
+      "category": "connection-strings/redis",
+      "description": "Redis URI with a password-only userinfo.",
+      "prompt": "redis://:CORPUSpass@redis.internal:6379/0 (synthetic example connection)",
+      "expectedPlaceholders": {
+        "connection-string": 1
+      },
+      "syntheticSecrets": [
+        "redis://:CORPUSpass@redis.internal:6379/0"
+      ]
+    },
+    {
+      "id": "connection-strings/amqp-uri",
+      "category": "connection-strings/amqp",
+      "description": "AMQP URI with credentials.",
+      "prompt": "amqp://svc:CORPUSpass@rabbit.internal:5672/vhost (synthetic example)",
+      "expectedPlaceholders": {
+        "connection-string": 1
+      },
+      "syntheticSecrets": [
+        "amqp://svc:CORPUSpass@rabbit.internal:5672/vhost"
+      ]
+    },
+    {
+      "id": "connection-strings/jdbc-uri",
+      "category": "connection-strings/jdbc",
+      "description": "JDBC URI with credentials in query parameters.",
+      "prompt": "jdbc:postgresql://db.internal:5432/app?user=svc&password=CORPUSpass (synthetic example)",
+      "expectedPlaceholders": {
+        "connection-string": 1
+      },
+      "syntheticSecrets": [
+        "jdbc:postgresql://db.internal:5432/app?user=svc&password=CORPUSpass"
+      ]
+    },
+    {
+      "id": "connection-strings/sqlserver-key-value",
+      "category": "connection-strings/sqlserver",
+      "description": "ADO.NET/JDBC-style key=value connection string with Server and Password pairs.",
+      "prompt": "Server=db01.corp.internal;Database=Orders;User Id=svc_app;Password=CORPUSpass99; (synthetic example)",
+      "expectedPlaceholders": {
+        "connection-string": 1
+      },
+      "syntheticSecrets": [
+        "Server=db01.corp.internal;Database=Orders;User Id=svc_app;Password=CORPUSpass99"
+      ]
+    },
+    {
+      "id": "connection-strings/postgres-local-no-credentials",
+      "category": "connection-strings/postgres",
+      "description": "A connection URI without credentials is still redacted whole as connection-string (aggressive policy).",
+      "prompt": "Run against postgres://localhost:5432/corpus_test for the synthetic check.",
+      "expectedPlaceholders": {
+        "connection-string": 1
+      },
+      "syntheticSecrets": [
+        "postgres://localhost:5432/corpus_test"
+      ]
+    }
+  ]
+}

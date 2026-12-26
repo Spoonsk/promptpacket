@@ -1,0 +1,42 @@
+{
+  "cases": [
+    {
+      "id": "usernames/natural-phrase",
+      "category": "usernames",
+      "description": "Natural-language username phrase.",
+      "prompt": "The username is svc_deploy_corpus for the synthetic staging box.",
+      "expectedPlaceholders": {
+        "username": 1
+      },
+      "syntheticSecrets": [
+        "svc_deploy_corpus"
+      ]
+    },
+    {
+      "id": "usernames/env-assignment",
+      "category": "usernames",
+      "description": "Username-style environment variables (DEPLOY_USER, SSH_LOGIN).",
+      "prompt": "# synthetic identity env dump\nDEPLOY_USER=corpusdeploy\nSSH_LOGIN=corpusadmin\n",
+      "expectedPlaceholders": {
+        "username": 2
+      },
+      "syntheticSecrets": [
+        "corpusdeploy",
+        "corpusadmin"
+      ]
+    },
+    {
+      "id": "usernames/json-config",
+      "category": "usernames",
+      "description": "JSON config with camelCase userName and snake_case db_user keys.",
+      "prompt": "Example JSON config: {\"userName\": \"corpususer\", \"db_user\": \"corpusdbuser\"}",
+      "expectedPlaceholders": {
+        "username": 2
+      },
+      "syntheticSecrets": [
+        "corpususer",
+        "corpusdbuser"
+      ]
+    }
+  ]
+}

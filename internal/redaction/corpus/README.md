@@ -1,0 +1,232 @@
+# Redaction test corpus
+
+This directory holds the synthetic corpus that hammers the deterministic
+redaction engine in [`internal/redaction`](../). Redaction runs at capture
+time before anything is stored: a miss is a credential leak into git history,
+so the corpus is the load-bearing safety test that keeps rules honest.
+
+- **Synthetic only.** Every value in every prompt is invented for the corpus.
+  Never copy a real secret, token, password, hostname or user value from your
+  environment, `.env`, a real session, this machine or git history. Never quote
+  a real secret in a commit, issue or report. If you hit a real miss in the
+  wild, reproduce it with a synthetic value of the same shape (see
+  [`SECURITY.md`](../../../SECURITY.md)).
+- **Every miss becomes a permanent case.** Whenever a real redaction miss is
+  found (in review, in the wild or in a field test), add a synthetic case with
+  the same shape here. Do not delete the case when the rule is fixed; it is
+  the regression test.
+- **Recall over precision.** The engine may over-redact commit SHAs, UUIDs,
+  public certificates, example keys and other near-misses; that is an accepted
+  loss, never a false-positive failure. Near-misses are measured and reported
+  as acceptable-loss metrics, not enforced as failures.
+- **No invented threshold.** The runner reports per-category catch rates; the
+  trusted threshold is the maintainer's call once the corpus exists. Do not add
+  a pass bar or percentage gate to CI or the runner.
+
+## Layout
+
+```
+internal/redaction/corpus/
+  README.md          this file
+  corpus.go          loader, validator, evaluator and report renderer
+  corpus_test.go     runner/corpus mechanics tests
+  cases/*.json       synthetic cases (any file matching cases/*.json is embedded)
+```
+
+Run it from the repository root:
+
+```bash
+go run ./cmd/redaction-corpus
+```
+
+The report prints per-category catch rates for secret-bearing cases, an
+acceptable-loss over-redaction metric for near-misses, misses (case id,
+category, expected-vs-actual placeholder types and synthetic-value survival
+count only) and near-miss detail. It never prints prompt text or secret values.
+
+Exit status:
+
+| code | meaning |
+| --- | --- |
+| 0 | corpus validated and evaluated; report printed (catch-rate misses are report-only) |
+| 1 | malformed corpus or redaction engine error |
+| 2 | usage error (unknown argument) |
+
+**CI usage:** the `test` job in `.github/workflows/ci.yml` runs
+`go run ./cmd/redaction-corpus` on Linux and Windows right after `go test`, so
+the report is visible in CI logs. CI fails only on a malformed corpus or a
+redaction engine error; it does **not** gate on a catch-rate percentage.
+`go test ./...` runs the corpus mechanics tests and the engine unit tests.
+
+## Case format
+
+Every `cases/*.json` file is a JSON object with one key, `cases`, holding an
+array of case objects:
+
+```json
+{
+  "cases": [
+    {
+      "id": "credentials/password/example-case",
+      "category": "credentials/password",
+      "description": "One-line note on the shape this synthetic case covers.",
+      "prompt": "The password is CORPUS-pass-example for the synthetic test.",
+      "expectedPlaceholders": { "password": 1 },
+      "syntheticSecrets": ["CORPUS-pass-example"]
+    }
+  ]
+}
+```
+
+| field | required | meaning |
+| --- | --- | --- |
+| `id` | yes | Stable unique slug: lowercase letters, digits, `.`, `_`, `-`, `/` (e.g. `api-keys/openai/project-key`). It is printed in reports and miss details; it must not contain a secret. |
+| `category` | yes | Lowercase slug grouping cases for catch-rate reporting (e.g. `api-keys/openai`, `near-misses/sha`). Categories starting with `near-misses/` are acceptable-loss categories. |
+| `description` | yes | Short human note on the shape. Not printed in the report. |
+| `prompt` | yes | The realistic synthetic prompt snippet run through the redactor. Must contain a synthetic marker word (case-insensitive: `synthetic`, `fake`, `example`, `corpus`, `placeholder`, `notreal`, `not-real`, `not a real`, `do-not-use`, `dummy`, `sample`, `fixture`) so a prompt copied from real use cannot pass validation by accident. |
+| `expectedPlaceholders` | secret-bearing cases only | Map of placeholder type -> minimum placeholder count that must appear in the redacted output. Every type must be in the vocabulary below and every count must be positive. Extra placeholders beyond the minimum are allowed (aggressive redaction). |
+| `syntheticSecrets` | optional (recommended) | List of synthetic literals that appear verbatim in `prompt` and must not survive verbatim in the redacted output. This strengthens the catch check without ever printing values. Not allowed on near-miss cases. Values must be at least 4 characters and must not be placeholder syntax. |
+| `acceptableLoss` | near-miss cases only | Set `true` for a `near-misses/` case. No expectations are declared: whether the engine redacts it or leaves it untouched is acceptable. Over-redaction is reported as an acceptable-loss metric. |
+
+Validation is strict: unknown JSON fields, trailing data, duplicate ids,
+malformed slugs, missing synthetic markers, unknown placeholder types or
+expectation fields on near-miss cases make the loader fail (exit 1) without
+echoing prompt text or synthetic values.
+
+### Catch semantics
+
+A secret-bearing case is **caught** when both hold:
+
+1. every type in `expectedPlaceholders` appears at least its declared minimum
+   number of times in the redacted output; and
+2. none of the case's `syntheticSecrets` appears verbatim in the redacted
+   output.
+
+Anything else is reported as a miss with expected-vs-actual placeholder type
+counts and the count of synthetic literals that survived (never the literals).
+Extra placeholder types or counts beyond the expectation do not fail a case:
+aggressive redaction is allowed to mangle more.
+
+### Near-miss acceptable-loss semantics
+
+A near-miss case has `acceptableLoss: true` and a `near-misses/<shape>`
+category. The runner reports:
+
+- over-redacted counts and rate per near-miss category (the false-positive
+  metric), and
+- a detail line per near-miss (`[OVER] ... over-redacted (type=count)` or
+  `[OK] ... untouched`).
+
+Both outcomes are acceptable. Do not tune rules to keep SHAs, UUIDs, public
+certificates, example keys or public URLs untouched; over-redacting them is an
+accepted loss under the aggressive-redaction policy. If a near-miss starts
+being redacted, that is reported, not failed.
+
+## Placeholder vocabulary
+
+Placeholders are inline text of the form `[REDACTED:<type>]` where `<type>` is
+from this controlled lowercase kebab-case vocabulary (owned by
+`internal/redaction/types.go`; see `IsKnownType`). The generic fallback for
+opaque strings that no specific format or context keyword identifies is
+`[REDACTED:secret]`.
+
+| type | emitted for |
+| --- | --- |
+| `api-key` | standard provider key formats: OpenAI `sk-`/`sk-proj-`, Anthropic `sk-ant-`, AWS `AKIA`/`ASIA` access key ids, GitHub `gh[pousr]_`/`github_pat_`, GitLab `glpat-`, Slack `xox*`, Stripe `sk_live_`/`rk_live_`, Google `AIza`, SendGrid `SG.`, npm `npm_`, PyPI `pypi-`, Hugging Face `hf_`; also api-key context keywords/headers/query params |
+| `password` | password/passphrase/pwd context keywords and keys (`PASSWORD=`, JSON/YAML `password`, "the password is ...", quoted passphrases) |
+| `secret` | generic secret keywords/keys (`*SECRET*`, client secret, "the secret is ...", `X-Secret`), and **entropy-only opaque strings** (the generic fallback) |
+| `token` | generic token/session/cookie/auth keywords, keys, raw `Authorization`/`Cookie`/`Set-Cookie`/`X-Auth-Token`/`X-Access-Token`/`X-API-Token` header values, token phrases |
+| `bearer-token` | the token after `Bearer` (scheme word survives) |
+| `basic-auth` | the base64 credential after `Authorization: Basic` / `Basic` |
+| `jwt` | three-part `eyJ...` JWT (outranks `bearer-token` when both match) |
+| `connection-string` | database/cache/broker URIs (`postgres(ql)://`, `mysql://`, `mariadb://`, `mongodb(+srv)://`, `redis(s)://`, `amqp(s)://`, `mssql://`, `sqlserver://`, `jdbc:<driver>://`, ...) and `Server=...;Password=...` key-value connection strings |
+| `credentialed-url` | any URL with `user:pass@` userinfo (e.g. `https://user:pass@host/...`, `ftp://...`); outranks provider formats inside the URL |
+| `credential` | `curl -u`/`--user` `user:pass` values and credential context keywords |
+| `private-key` | PEM/PGP private key blocks (`-----BEGIN ... PRIVATE KEY-----` ... `-----END ...`) and private-key keywords/phrases |
+| `username` | username/user/login keys and phrases (`USER=`, `DB_USER=`, `"userName"`, "the username is ...") |
+| `hostname` | internal hostnames (`*.internal`, `*.local`, `*.corp`, `*.lan`, `*.intranet`, `*.private`, `*.localdomain`, `*.svc`, `*.consul`, `*.home.arpa`), host/hostname keys and phrases |
+| `ip-address` | private IPv4 addresses (10/8, 172.16/12, 192.168/16) |
+
+Typed placeholders preserve review signal (the reviewer still sees that a key,
+connection string or username was present); generic typing is acceptable where
+formats are indistinguishable. Rule precedence is deterministic: known formats
+beat context keywords, which beat entropy-only opaque strings; within known
+formats the more specific type wins on overlap (for example
+`Authorization: Bearer sk-...` -> `[REDACTED:api-key]`, `Bearer <jwt>` ->
+`[REDACTED:jwt]`, a credentialed URL containing a token ->
+`[REDACTED:credentialed-url]`). Redaction is idempotent: already-redacted
+placeholders are left alone.
+
+## Categories covered
+
+Secret-bearing categories (catch rates are reported per exact category):
+
+- `credentials/password` — natural phrase, quoted assignment, JSON/YAML
+  config, bare opaque high-entropy value
+- `api-keys/<provider>` — `openai`, `anthropic`, `aws`, `github`, `gitlab`,
+  `slack`, `stripe`, `google`, `sendgrid`, `npm`, `huggingface`, `pypi`,
+  `openrouter`
+- `tokens/bearer`, `tokens/jwt`, `tokens/basic`, `tokens/curl`,
+  `tokens/cookie`
+- `connection-strings/postgres`, `mysql`, `mongodb`, `redis`, `amqp`, `jdbc`,
+  `sqlserver`
+- `urls/credentialed`
+- `env-dump` — full `.env` file, shell exports, JSON env map
+- `tool-output/env` — `printenv`, `docker inspect`, `curl -v` headers, npmrc
+  auth token
+- `base64/opaque` — standalone base64, hex blob, base64 in JSON, data URI
+- `context-keyword` — natural phrases, query parameters, raw auth headers
+- `usernames` — natural phrase, env assignment, JSON config
+- `internal-hostnames` — internal FQDN, host phrase, env host, URL host,
+  private IPv4
+- `near-misses/sha`, `near-misses/uuid`, `near-misses/example-key`,
+  `near-misses/public-url`, `near-misses/public-cert`,
+  `near-misses/placeholder-text` (acceptable-loss categories)
+
+## Adding a case
+
+1. Pick the narrowest category that describes the shape (create a new
+   subcategory if a new provider/shape warrants it; keep `near-misses/` for
+   acceptable-loss cases and `credentials/password` etc. for secret-bearing
+   cases).
+2. Add a case object to the relevant file in `cases/` (or a new
+   `cases/<name>.json` file — every `cases/*.json` is embedded, processed in
+   sorted file-name order).
+3. Invent a synthetic value that carries a marker word (`CORPUS`, `FAKE`,
+   `EXAMPLE`, ...) where the format allows, put it in `prompt`, list the exact
+   literals in `syntheticSecrets`, and declare the typed placeholder count in
+   `expectedPlaceholders`. Realistic prompt snippets beat isolated tokens:
+   paste-shaped text, headers, config snippets, `.env` blocks, tool output.
+4. Run `go run ./cmd/redaction-corpus` and, for the full suite,
+   `go test ./...`.
+5. If the case is a genuine miss for a new secret shape: fix the engine in
+   `internal/redaction`, add an exact-output unit test in
+   `internal/redaction/redaction_test.go`, and keep the corpus case as the
+   regression. Do not weaken the case to make it pass.
+6. If the shape is a near-miss: set `acceptableLoss: true`, put it under
+   `near-misses/<shape>`, and do not declare expectations.
+
+Example near-miss case:
+
+```json
+{
+  "id": "near-misses/uuid/example-id",
+  "category": "near-misses/uuid",
+  "description": "Synthetic UUID request id: over-redaction is acceptable loss, not a failure.",
+  "prompt": "Example request id 3f2a9c4e-7b1d-4e8a-9c2f-6a0d1e3b5c7f is public.",
+  "acceptableLoss": true
+}
+```
+
+Example multi-redaction secret case (counts are minimums):
+
+```json
+{
+  "id": "env-dump/example-dotenv",
+  "category": "env-dump",
+  "description": "Synthetic .env snippet with a password and an api key.",
+  "prompt": "Synthetic example .env:\nPASSWORD=CORPUSpassExample\nAPI_KEY=sk-CORPUSfakeCORPUSfake",
+  "expectedPlaceholders": { "password": 1, "api-key": 1 },
+  "syntheticSecrets": ["CORPUSpassExample", "sk-CORPUSfakeCORPUSfake"]
+}
+```
