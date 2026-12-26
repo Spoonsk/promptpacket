@@ -1,0 +1,123 @@
+# ADR 0002: Borrowed capture layer — SpecStory providers behind one capture integration
+
+Status: Proposed (awaiting maintainer decision; drafted 2026-12-26)
+
+## Context
+
+Issue #3 evaluates borrowing capture from existing tools (Entire,
+SpecStory) versus parsing harness session data ourselves. The 2026-12-24
+decision was to borrow where possible; the 2026-12-25 working direction made
+SpecStory the leading borrow candidate, with one capture integration and
+per-harness field mappers behind an internal interface, pending the
+evaluation of hook-time sync reliability, structured-field preservation,
+bundling, Windows behaviour, dev-container topology and reasoning-field
+cost.
+
+[`docs/capture-evaluation.md`](../capture-evaluation.md) records the
+evidence (checked 2026-12-26) and compares both tools against every schema
+need. In short:
+
+- SpecStory's open Go CLI has providers that read native session files for
+  VS Code Copilot (`copilotide`, JSON/JSONL workspace storage), OpenCode
+  (`opencode`, read-only 2.x SQLite) and Claude Code (`claudecode`, JSONL),
+  producing a normalised in-memory `SessionData` (prompts, per-message
+  model, exchanges, timestamps, thinking, tool path hints, usage).
+- Its CLI output is redacted markdown only; structured fields are available
+  only by importing the provider/schema packages (the `--debug-raw` path
+  writes raw unredacted session data, which violates our never-store-raw
+  rule).
+- SpecStory ships no commit linkage or git hooks, so it composes cleanly
+  with our post-commit hook and git-notes transport. Entire instead brings
+  its own agent hooks, `Entire-Checkpoint` trailer and
+  `refs/entire/checkpoints/...` storage, and stores pasted images
+  unredacted by default.
+- SpecStory is Apache-2.0, pure-Go (`CGO_ENABLED=0` release builds, proper
+  Go module tags such as `specstory-cli/v2.17.0`, pure-Go SQLite driver),
+  and runs on Windows; the Windows binary, checksum verification and
+  `copilotide` sync were exercised on a real Windows machine.
+- Both tools rely on the MIT `betterleaks` scanner as their known-format
+  redaction tier. Neither replaces our typed placeholders, context-keyword
+  and entropy tiers, or image policy.
+
+## Decision being requested
+
+Record whether promptreceipts adopts the recommendation below for its
+capture integration. The maintainer decides; this ADR is not Accepted
+until that decision is recorded.
+
+## Options considered
+
+1. **Borrow SpecStory in-process as the one capture integration (all three
+   harnesses)** — import/vendor the Go provider packages and
+   `pkg/spi/schema`, map `SessionData` to our schema with per-harness field
+   mappers, keep our redaction and git-notes transport.
+2. **Borrow per-harness** — use SpecStory for harnesses where it maps
+   cleanly, and add a narrow own parser for a harness or field that fails
+   the field check (e.g. an unresolved VS Code Copilot model).
+3. **Borrow Entire** — adopt Entire's hook/checkpoint capture.
+4. **Parse ourselves** — write and maintain native parsers for VS Code
+   Copilot, OpenCode and Claude Code.
+
+## Proposed decision (recommendation)
+
+Adopt option 1, with option 2 as the standing fallback for any harness or
+field that fails the pre-implementation field check. Explicitly:
+
+- **Capture:** one internal capture interface; inside it, borrowed
+  SpecStory providers for `copilotide`, `opencode` and `claudecode`,
+  returning structured session data in memory. Pin a release/commit, vendor
+  the needed subset (strip analytics/cloud), and keep per-harness field
+  mappers from `SessionData` to our schema (prompt text, model, grouping,
+  ordering, timestamps core; thinking tail, files, usage optional when
+  present). Do not use `--debug-raw` or any path that writes raw prompts.
+- **Redaction:** our capture-time layer runs before anything is stored,
+  with typed placeholders, context-keyword and entropy tiers, recall over
+  precision, and the image policy; `betterleaks` (MIT) may be reused
+  directly for known-format detection. Never trust the borrowed layer alone
+  and never write its intermediate markdown/raw artefacts into the repo.
+- **Transport:** unchanged — post-commit hook, trailer identifiers, git
+  notes (`refs/notes/promptreceipts`); SpecStory has no competing transport.
+- **Hook-time sync over watch:** read persisted session data at hook time
+  (stateless, no daemon); accept that a commit made mid-turn may miss the
+  latest turn until the next commit, reported as a missing-log finding.
+- **Not Entire:** reject option 3 for v1 (transport/hook conflict, bare
+  `REDACTED` placeholders, raw images by default, heavier platform
+  coupling, contradictory/unverified VS Code Copilot support).
+- **Not own parsing for v1:** reject option 4 globally; own parsing is a
+  per-harness fallback only, not an up-front requirement.
+
+## Consequences
+
+- One static Go binary keeps working with no extra install and no runtime
+  assumption; the borrowed layer sits behind an interface so swapping to
+  own parsing (or another tool) later is one replacement.
+- Apache-2.0 obligations apply to borrowed files: keep licence/attribution
+  notices, do not use the SpecStory name to endorse the product, and avoid
+  its trademark in user-facing branding.
+- Upstream `pkg/` packages are internal-by-convention with no documented
+  library compatibility promise; harness format churn will require periodic
+  pin refreshes or a vendored fork. No upstream contributions are planned
+  as a v1 dependency.
+- Field gaps to verify/settle before locking the contract: unresolved
+  `copilot/auto` model on tested VS Code sessions; files-changed needs
+  aggregation from tool/path hints; reasoning effort absent; thinking
+  partial (encrypted OpenCode reasoning); token usage varies per harness.
+- Dev-container topology (VS Code Copilot session files on the Windows host,
+  git/hooks in a Linux container) needs the host VS Code user-data directory
+  mounted plus `--user-data-dir copilotide:...`; without it, VS Code
+  Copilot capture produces no log and falls to the missing-log finding.
+  Document in `init`/README.
+- Windows behaviour is verified for the SpecStory binary and `copilotide`
+  sync; live agents, OpenCode/Claude Code on Windows, Entire capture and
+  dev-container runs remain unverified and require a real-machine field
+  check before implementation locks behaviour.
+- Prompt review stays advisory and authors remain trust-based; nothing in
+  the borrow changes the redaction or PR-advisory non-negotiables.
+
+## Decision record
+
+- Status: **Proposed**, awaiting maintainer decision.
+- Decided: not yet.
+- If accepted (or amended), update the Status line with the date and record
+  the chosen option and any conditions; capture implementation starts only
+  after that entry.
