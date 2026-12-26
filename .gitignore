@@ -1,2 +1,4 @@
 # Per-developer agent instructions (see opencode.jsonc); never committed.
 .opencode/AGENTS.local.md
+.opencode/agents/*.local.md
+.opencode/*.local.jsonc
