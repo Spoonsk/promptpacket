@@ -1,0 +1,506 @@
+# Capture evaluation: SpecStory vs Entire vs own parsing
+
+*Evaluation for issue #3, evidence checked 2026-12-26. Decision proposed in
+[ADR 0002](adr/0002-capture-integration.md); it is **Proposed**, awaiting the
+maintainer. This document does not start capture implementation.*
+
+## Recommendation in brief
+
+**Borrow SpecStory's capture layer in-process (behind our internal capture
+interface) as the one integration for all three harnesses** — VS Code
+Copilot (`copilotide`), OpenCode (`opencode`) and Claude Code
+(`claudecode`) — then keep promptreceipts' own per-harness field mappers,
+capture-time redaction, post-commit hook and git-notes transport.
+
+- **Not Entire.** Its capture is tied to its own agent hooks, its own
+  commit-link model (`Entire-Checkpoint` trailer + `refs/entire/checkpoints/…`)
+  and a heavier commercial platform; adopting it either replaces our settled
+  git-notes transport or runs a second capture pipeline beside it.
+- **Not own parsing for v1.** Three native formats (VS Code Copilot's
+  incremental JSONL snapshots, OpenCode's 2.x SQLite tables, Claude Code's
+  JSONL) with demonstrated format churn is the maintenance burden the
+  2026-12-24 decision said to avoid.
+- **Keep our redaction layer on top.** Both candidates use the MIT
+  `betterleaks` scanner as their known-format tier; neither replaces our
+  typed placeholders, context-keyword and entropy tiers, or image policy.
+- **Fallback is per-harness, not all-or-nothing.** If the field check shows a
+  required schema field missing for a harness (the unresolved `copilot/auto`
+  model observed below is the live candidate), add a small own mapper/parser
+  for that field or that one harness, still behind the same interface.
+
+## Evidence checked (2026-12-26)
+
+| Source | What was checked |
+| --- | --- |
+| [specstoryai/getspecstory](https://github.com/specstoryai/getspecstory) (default branch `dev`) | GitHub repo metadata, tags, releases, contributors (API), repo tree, `.github/workflows/ci.yml`, `.goreleaser.yml` |
+| [SpecStory CLI README](https://github.com/specstoryai/getspecstory/blob/dev/specstory-cli/README.md) | Providers and data formats, install, redaction, config, `--debug-raw`, telemetry |
+| [SpecStory CLI docs](https://docs.specstory.com/integrations/terminal-coding-agents) and [CLI reference](https://docs.specstory.com/integrations/terminal-coding-agents/usage) | Commands (`sync`/`watch`/`run`/`list`), flags (`--user-data-dir`, `--json`, `--print`, `--no-redact-secrets`), Windows install |
+| SpecStory source files (raw at `dev`, 2026-12-24 push) | `pkg/spi/schema/types.go`, `docs/SPI-SESSION-DATA-SCHEMA.md`, `docs/SECRET-REDACTION-PERFORMANCE.md`, `pkg/redact/redact.go`, `pkg/session/session.go`, `pkg/providers/{copilotide,opencode,claudecode}/…`, `pkg/providers/vscode/{workspace.go,workspace_id.go,workspace_id_windows.go}`, `pkg/cmd/{watch,list,autosave}.go`, `pkg/providers/copilotide/COPILOTIDE-FORMAT.md` |
+| [SpecStory releases](https://github.com/specstoryai/getspecstory/releases) (API, 30 latest + tag list) | v2.17.0 (2026-11-06), v2.15.0 (2026-09-23, OpenCode), v2.4.0 (2026-07-20, redaction), assets, `specstory-cli/vX.Y.Z` module tags |
+| [entireio/cli](https://github.com/entireio/cli) (default branch `main`) | GitHub repo metadata, releases, contributors, repo tree, CI, `.goreleaser.yaml`, `README.md` (current and snapshot at commit `72d85340`) |
+| [Entire docs](https://docs.entire.com/) | [Quickstart](https://docs.entire.com/quickstart), [Agent integrations](https://docs.entire.com/agents/overview), [Copilot CLI](https://docs.entire.com/agents/copilot-cli), [OpenCode](https://docs.entire.com/agents/opencode), [Security & privacy](https://docs.entire.com/security), [Privacy and redaction](https://docs.entire.com/guides/configuration/privacy-and-redaction), [Capture checkpoints](https://docs.entire.com/guides/checkpoints/capture-checkpoints) |
+| Entire source files (raw at `main`) | `api/checkpoint/{metadata.go,interfaces.go}`, `docs/security-and-privacy.md`, `docs/architecture/agent-guide.md`, `go.mod` |
+| [betterleaks/betterleaks](https://github.com/betterleaks/betterleaks) | License, age, activity, version shared by both tools |
+| Real Windows machine (this host, Windows 11, x86_64) | Manual download + checksum verification and execution of SpecStory CLI v2.17.0 and Entire CLI v0.14.1; a contained SpecStory `copilotide` `sync` against a temporary copy of real VS Code Copilot chat sessions (details in §9). Temporary files deleted afterwards |
+
+Not checked: live agents in the IDE, a dev container, macOS/Linux runtime
+behaviour, package-manager installers.
+
+## 1. Harness coverage and format stability
+
+| Harness | SpecStory CLI | Entire CLI | Format-stability observations |
+| --- | --- | --- | --- |
+| VS Code / GitHub Copilot | **Official** `copilotide` provider (plus `-insiders`, `-vscodium`, `-vscodium-insiders`); reads `Code/User/workspaceStorage/<id>/chatSessions/<session>.json` or `.jsonl` directly; no extension needed | Current [docs](https://docs.entire.com/agents/copilot-cli) say the `copilot-cli` project hooks also capture "Copilot in VS Code and the GitHub Copilot app". An earlier README snapshot (commit `72d85340`) said Entire supports Copilot CLI "but not Copilot in VS Code". **Mechanism ambiguous/unverified**; no dedicated VS Code session-file reader found in the docs checked | VS Code chat storage is a polymorphic `response` array plus incremental `.jsonl` envelopes (kind 0 snapshot, 1 replace, 2 append) documented in `COPILOTIDE-FORMAT.md`; format churn is real: [v2.16.1 release notes](https://github.com/specstoryai/getspecstory/releases/tag/v2.16.1) record Cursor 3.27.14 changing chat storage and a VS Code/Copilot multi-root workspace fix, and real Feb-2026 VS Code sessions still emit `copilot/auto` as the model (current code resolves auto mode from `response` when present) |
+| OpenCode | **Official** `opencode` provider since v2.15.0 (2026-09-23); reads SQLite `session`/`session_message` tables read-only (`mode=ro` with busy timeout); supports OpenCode 2.0.14+ (docs) and verifies the 2.x schema | **Official** `opencode` integration via project TypeScript plugin `.opencode/plugins/entire.ts`; captures session/turn events and runs `opencode export` to materialize the transcript; docs state no subagent lifecycle and `entire import` cannot import existing OpenCode sessions | SpecStory scans existing sessions with no plugin; OpenCode 2.x changed the DB schema (`session_message` table) and SpecStory explicitly verifies 2.x. Entire needs the plugin installed before capture; mid-turn commits refresh the export |
+| Claude Code | **Official** `claudecode` provider; reads JSONL under `~/.claude/projects/` | **Official** native hooks in `.claude/settings.json`; full transcript, tokens, subagents, resume, import | Both parse/normalize Claude Code JSONL; SpecStory extracts thinking, model, path hints |
+
+Evidence: SpecStory provider table and format notes in the [CLI README](https://github.com/specstoryai/getspecstory/blob/dev/specstory-cli/README.md), [`COPILOTIDE-FORMAT.md`](https://github.com/specstoryai/getspecstory/blob/dev/specstory-cli/pkg/providers/copilotide/COPILOTIDE-FORMAT.md), [`OPENCODE-FORMAT.md`](https://github.com/specstoryai/getspecstory/blob/dev/specstory-cli/pkg/providers/opencode/OPENCODE-FORMAT.md), `pkg/providers/opencode/database.go`; Entire [Agent integrations](https://docs.entire.com/agents/overview), [Copilot CLI](https://docs.entire.com/agents/copilot-cli), [OpenCode](https://docs.entire.com/agents/opencode), `README.md` at `72d85340`.
+
+Other coverage: SpecStory also covers Copilot CLI (v2.17.0), Codex, Cursor,
+Gemini, Droid, Antigravity, DeepSeek, Muse, Pi, Qwen, Grok and Cursor Cloud
+(API key). Entire also covers Antigravity, Codex, Cursor and Factory Droid.
+No additional harness is required by v1; breadth matters only as a
+maintenance signal.
+
+**Working-direction check:** SpecStory covers both launch harnesses and
+Claude Code, and is the only candidate that reads VS Code Copilot's own
+session files. Evidence supports keeping SpecStory as the leading borrow
+candidate.
+
+## 2. What is captured vs the schema
+
+SpecStory's internal normalised model (`pkg/spi/schema/types.go`,
+[`SPI-SESSION-DATA-SCHEMA.md`](https://github.com/specstoryai/getspecstory/blob/dev/specstory-cli/docs/SPI-SESSION-DATA-SCHEMA.md)) is a Go struct:
+`SessionData{schemaVersion, provider, sessionId, createdAt, updatedAt, slug,
+workspaceRoot, exchanges[]}`; each `Exchange{exchangeId, startTime, endTime,
+messages[]}`; each `Message{id, timestamp, role, model, content[], tool,
+pathHints, usage, metadata}`; `ContentPart.type` is `text` or `thinking`.
+
+| Schema need | SpecStory `SessionData` | Entire checkpoint metadata / transcript | Verdict |
+| --- | --- | --- | --- |
+| Redacted prompt text (core) | User `Message.content[].text` | `Prompts []string` (redacted at write) plus full transcript | Both have it; SpecStory keeps per-turn message ordering |
+| Model name + version (core) | `Message.model` on agent messages; providers populate it (copilotide resolves `copilot/auto` from response when present; opencode uses the step's model ref; claudecode uses `message.model`) | `Metadata.Model` (one model per session/checkpoint) | SpecStory better granularity, but on the real Windows run (Feb-2026 VS Code Copilot sessions) the markdown emitted `copilot/auto` — **not** a human-readable model+version. Field check needed for newer sessions |
+| Conversation grouping + ordering + timestamps (core) | `SessionID`; ordered `exchanges[]`; `createdAt`/`updatedAt`, exchange `startTime`/`endTime`, message `timestamp` | Grouping by session/checkpoint; `Metadata.CreatedAt` (checkpoint), timestamps live in the native transcript; `TurnID` correlates turns | SpecStory maps directly; Entire needs transcript parsing for per-prompt timestamps |
+| Reasoning effort (optional) | No effort field found in `SessionData` or provider mappings checked | No effort field in `Metadata` | Absent in both; leave empty (optional field) |
+| Reasoning tail (optional) | `content[].type == "thinking"`: copilotide extracts thinking from tool-call metadata; opencode emits reasoning parts as thinking (encrypted reasoning is an opaque blob with no text); claudecode preserves thinking blocks. Real Windows run: 5 "Thought Process" collapsible blocks across 4 exported sessions | Full transcript likely retains agent thinking, but only as raw native transcript; not normalised in metadata | SpecStory gives the tail cheaply where the model exposes it; partial by nature |
+| Files changed (optional) | Not a single list; tool messages (`write`/edit invocations with inputs) and `pathHints` per message; real markdown showed `Edit: <file>` summaries and tool invocations | `Metadata.FilesTouched []string` (files modified during session/turn), subagent `Files` | Entire gives a direct list; SpecStory needs a mapper to aggregate write/edit tool inputs + `pathHints` (likely adequate, verify against harnesses) |
+| Token/context metrics (optional) | `Message.usage` union (`inputTokens`, `outputTokens`, cache fields, `reasoningOutputTokens`, `thoughtTokens`, `thinkingTokens`, `toolTokens`); Schema doc table shows which providers populate which (claude, codex, gemini, droid). SpecStory README telemetry lists per-provider token types | `Summary.TokenUsage *types.TokenUsage` and subagent token usage; Copilot CLI docs note token totals arrive at session end | Both can carry usage; SpecStory's schema documents provider coverage; do not assume a field is present |
+| Outcomes (optional) | No outcome field | Not found in metadata | Leave absent (optional) |
+| Schema version | `schemaVersion: "1.0"` with JSON schema | `CLIVersion` + per-session metadata | We still stamp our own schema version per log entry |
+
+Both tools capture more than our schema needs (full transcripts, tool calls,
+subagent transcripts); our mapper should extract only the schema fields and
+must not store full transcripts/tool output (extra redaction surface,
+contrary to our schema).
+
+**Format note:** the schema document's provider table lists only claude,
+cursor, codex, gemini for the early `Usage` fields, so usage coverage must be
+verified per harness at implementation time.
+
+## 3. Redaction behaviour and composition
+
+### SpecStory
+
+- Default: redaction on (`[redaction] enabled = true`), `--no-redact-secrets`
+  disables it. Detection is the `betterleaks` default ruleset (v1.10.1 in
+  `go.mod`), applied in `pkg/session.ProcessSingleSession` to generated
+  markdown before writing, and in cloud sync to raw/session-data payloads at
+  send time. Placeholders are `[REDACTED:<rule-id>]` (real run:
+  `[REDACTED:generic-credential-uri]`, 4 occurrences).
+- Custom rules: no user-facing custom rule config or rule path found in the
+  CLI config/README (only the `enabled` toggle); customisation means
+  upstream betterleaks rules or our own layer.
+- Gaps: pattern/ruleset detection only — no context-keyword tier, no
+  entropy-only tier exposed, no image scan (the `SessionData` content model
+  has no image/binary type; the real markdown export contained text/tool
+  summaries only). Open issue
+  [#364](https://github.com/specstoryai/getspecstory/issues/364) reports
+  `generic-credential-uri` replacing every occurrence of a trivial password
+  across a whole transcript (a precision/over-redaction issue, aligned with
+  our recall-first stance). A third-party measurement on an external
+  agent-skills page ([daviddwlee84/agent-skills](https://daviddwlee84.github.io/agent-skills/skills/agent-history-hygiene/),
+  checked 2026-12-26) claimed 36/54 secret cases caught for SpecStory alone —
+  secondary evidence, not independently reproduced here.
+- Other privacy surface: analytics on by default (PostHog,
+  `--no-usage-analytics`), OTLP telemetry optional with prompt text included
+  by default when an endpoint is configured (`--no-telemetry-prompts`),
+  cloud sync enabled only when logged in (`--no-cloud-sync`). A capture
+  integration should run with cloud, analytics and telemetry off; in-process
+  reuse should strip `pkg/analytics`.
+
+### Entire
+
+- Default on before writing to a git object: entropy scoring (>4.5),
+  `betterleaks` (default) and/or `goredact`, provider token shapes,
+  credentialed URIs, database connection strings, shell-stdin secret
+  literals, bounded credential value detection; optional PII layer
+  (`redaction.pii.*`, off by default); custom RE2 inline rules
+  (`redaction.custom_redactions`) and YAML/JSON rule packs under
+  `.entire/redactors/` with sample self-tests. Placeholders become bare
+  `REDACTED` (labels are diagnostics only), not typed.
+- Known gaps called out in Entire's own docs: pasted images are stored
+  **unredacted** by default for Claude Code, Codex and Pi (base64 inline or
+  under `assets/`), no OCR/vision pass; `redaction.drop_images` is opt-in and
+  off by default; OpenCode/Copilot CLI/Droid image handling is
+  agent-shape-dependent. Transcripts also capture tool output/MCP content.
+- Positive: Entire blanks attached request text (system prompt, instruction
+  files, memory notes) before storing.
+
+### How either composes with our layer
+
+Our rule is absolute: our redaction runs at capture time before anything is
+stored, with typed placeholders, context keywords, entropy, and no raw
+storage. Composition therefore is: **borrowed provider → in-memory raw
+normalised data → our redaction + mapper → git notes**. Never write the
+borrowed tool's raw debug/cloud artefacts.
+
+- With SpecStory in-process this is clean: providers return `SessionData` in
+  memory; we map and redact before writing. Do **not** rely on
+  `--debug-raw`: `ProcessSingleSession` calls `WriteDebugSessionData` with
+  raw `SessionData` before markdown redaction, and debug raw also dumps raw
+  native records — that would put raw prompts on disk. If we ever use the
+  CLI as a subprocess, use `--no-cloud-sync --no-usage-analytics`, pass
+  `--output-dir` outside the repo (or ignore `.specstory/`), and still run
+  our own redaction on top of SpecStory's already-redacted markdown; but
+  markdown-only output is lossy for structured fields (§8).
+- For the known-format tier we can depend on `betterleaks` directly (MIT,
+  Go library, `v1.10.1`, created 2026-02-03, pushed 2026-12-24, ~3.7k
+  stars), which is the same scanner both candidates use. Our own layer must
+  still add typed placeholders (`[REDACTED:api-key]` vs SpecStory's
+  rule-id placeholders and Entire's bare `REDACTED`), context-keyword
+  redaction, entropy redaction and the image policy. A rule-id placeholder
+  can be preserved or mapped to our type vocabulary (keep the original rule
+  id for audit, e.g. as a typed label).
+- Entire's redaction cannot be cleanly layered without keeping its storage:
+  its hook writes checkpoints to its refs before any layer of ours runs, so
+  using Entire means trusting/accepting its defaults (bare placeholders, raw
+  images) unless we fork its pipeline.
+
+## 4. Commit linkage vs git-notes transport
+
+- **SpecStory:** no commit linkage and no git hook integration found in the
+  CLI docs/README/tree. It exports redacted markdown to
+  `.specstory/history/` and optionally indexes/searches/syncs to its cloud.
+  This fits our transport exactly: our post-commit hook invokes our capture
+  integration, then writes the trailer + note (`refs/notes/promptreceipts`).
+  No competing store, no competing trailer.
+- **Entire:** own commit-link model: agent hooks collect session context,
+  git hooks add an `Entire-Checkpoint` trailer when a commit is made, and
+  checkpoints are stored in `refs/entire/checkpoints/<shard>/<id>` (default
+  since CLI 0.10.0; legacy branch `entire/checkpoints/v1`), pushed alongside
+  code; an interactive "link this commit?" prompt / `commit_linking` setting
+  is part of its flow. It also bundles git-hook installation, agent-hook
+  installation, cloud/Git-forge features and checkpoint upload. Adopting
+  Entire for capture would either replace the 2026-12-25 git-notes
+  transport decision (notes chosen over shadow/own refs) or require running
+  two storage pipelines, and it conflicts with "one capture integration"
+  ownership of hooks.
+
+## 5. Licensing and bundling with a single static Go binary
+
+| | SpecStory CLI / providers | Entire CLI | betterleaks |
+| --- | --- | --- | --- |
+| License | Apache-2.0 (`LICENSE.txt`; CLI open source). No NOTICE file found at repo root in the tree checked | MIT (`LICENSE`) | MIT |
+| Language/build | Go 1.27.5; goreleaser builds all targets with `CGO_ENABLED=0`; thin pure-Go SQLite driver (`modernc.org/sqlite v1.64.0`) | Go 1.27.5; goreleaser `CGO_ENABLED=0`; heavier dependency tree (go-git v6 beta, auth-go, bubbletea, betterleaks) | Go library |
+| Go-module consumption | Module `github.com/specstoryai/getspecstory/specstory-cli` has no `/v2` path suffix, so Go module versioning rejects v2 tags: `specstory-cli/v2.17.0` exists as a git tag but is not a valid semver module version for that path. Consuming v2.17.0 requires a commit pseudo-version, `replace` or vendoring (or an upstream module-path fix) | Module `github.com/entireio/cli`; `v0.14.1` tags valid for v0 | — |
+| Size | `specstory.exe` 47.7 MB uncompressed (Windows zip ~18.2 MB) | `entire.exe` 58.0 MB uncompressed (+ `git-remote-entire.exe` 9.5 MB, Windows zip ~25 MB / 25,115,120 bytes) | small scanner library |
+| Packaging options | (a) import/vendor provider packages + `pkg/spi/schema` in-process behind our interface; (b) sidecar subprocess or embedded+extracted executable; (c) require separate install | subprocess/library, but pulls checkpoint/hook/platform stack | direct Go dependency |
+
+Feasibility assessment:
+
+- **In-process import (preferred for SpecStory):** keeps one static binary,
+  no extra install, no temp executable, no raw markdown side files, and
+  preserves structured `SessionData`. Provider packages are under `pkg/`
+  (not the toolchain `internal/` directory) and import
+  `pkg/spi`, `pkg/spi/schema`, `pkg/analytics` (PostHog — must be neutralised
+  or forked out), `pkg/log`, and, for OpenCode, `database/sql` +
+  `modernc.org/sqlite` (pure Go, cross-compiles). Apache-2.0 is compatible
+  with our MIT project if borrowed files keep Apache-2.0 notices/license
+  text and we do not imply SpecStory endorsement (trademark clause;
+  "SpecStory" is a registered trademark). Risk: `pkg/` has no documented
+  external API compatibility promise (provider SPI is designed for
+  contributing providers upstream, not as a versioned library API);
+  upstream moves and breaks internals without notice, so pin a commit
+  pseudo-version (or vendor a subset), and expect small refresh PRs.
+- **Sidecar/embedded subprocess (fallback):** preserves upstream binary
+  behaviour and keeps our binary small, but either requires a separate
+  install (violates pinned single-distribution simplicity) or embeds and
+  extracts a ~48 MB third-party executable at runtime (antivirus/temp
+  behaviour unverified on Windows); the CLI's output is redacted markdown,
+  so structured fields (model/timestamps/thinking/usage) are lost or need
+  markdown parsing; raw debug output violates never-store-raw. Not
+  preferred.
+- **Entire:** MIT eases reuse, but the capture path is agent hooks + git
+  hooks + checkpoint storage + platform features, not a standalone provider
+  interface. Consuming it as a sidecar installs hooks and writes its own
+  config/refs into every consuming repo, competing with our hook installer
+  and version pin; its capture pipeline is not cleanly separable from
+  checkpoint writing. Sidecar size and dependency tree are the largest of
+  the options.
+
+## 6. Maintenance health (GitHub API, 2026-12-26)
+
+| | SpecStory (`specstoryai/getspecstory`) | Entire (`entireio/cli`) |
+| --- | --- | --- |
+| Stars / forks / open issues | 1,403 / 94 / 57 | 5,436 / 522 / 477 |
+| Created | 2024-12-13 | 2026-01-02 |
+| Release cadence | v2.17.0 on 2026-11-06; v2.x burst from 2026-06-29 (v2.0.0) to 2026-11-06 (20+ v2 tags); 96 tags total; last push to `dev` 2026-12-24 (active, no new release in the ~7 weeks to 2026-12-26) | v0.14.1 stable 2026-12-15; frequent stable releases in 2026-10..12 (v0.11.5..v0.14.1); 86 prerelease nightlies among the latest 100 releases; still pre-1.0 |
+| Contributors (API entries, including anonymous) | 22; top: belucid 634, bago2k4 265, gregce 91, jakelevirne 65, tenpaiyomi 49, marton78 14 → company-led, some community | 78; top: Soph 3080, peyton-alt 2212, gtrrz-victor 1499, pfleidi 968, MuskanPaliwal 935 → company-led, large active team |
+| CI on Windows | `test-windows` on `windows-latest` runs `go test`; release builds `GOOS=windows` cross-builds too | `test-windows` and `test-canary-windows` on `windows-latest` |
+| Model | Commercial open-core: Apache-2.0 CLI, paid cloud/Pro features (`specstory login`, cloud sync, skills) — default analytics on | Commercial open-core: MIT CLI, entire.com Git forge/cloud/continuous-memory platform; CLI usable account-free |
+
+Maintenance risk with either: harness formats change continuously (both
+tools' release notes are mostly format/parser fixes), and both are
+company-led with commercial products above the open CLI. Because we keep
+our own schema mapping/redaction/transport behind one interface, swapping or
+forking the provider layer stays a bounded change.
+
+## 7. Hook-time `sync` reliability vs watch mode
+
+SpecStory has three capture paths: `specstory run <agent>` wraps the agent,
+`specstory watch` keeps a background file watcher (`fsnotify`), and
+`specstory sync` scans existing native session files and writes markdown
+for the project. `specstory sync` is idempotent (`skips write when content is
+unchanged`) and stateless, which suits a post-commit hook: each commit reads
+whatever the harness has persisted to disk and needs no daemon lifecycle.
+`watch` is a long-running process; its own release notes record a case
+(v2.17.0) where the last turn of a Muse session was missed until the next
+`specstory sync`, and the copilotide format notes record that the watcher
+fires no callbacks for pre-existing files at startup. Our hooks run per
+commit inside arbitrary terminals/containers, so a daemon that must be
+started separately is a worse default; call `sync`-equivalent capture at
+hook time, with watch as an optional user convenience outside our flow.
+
+Reliability limits of hook-time sync (both candidates): it only sees session
+state flushed by the agent at hook time. VS Code Copilot writes `.jsonl`
+incrementally (snapshot + replace/append), OpenCode uses SQLite with a
+read-only busy-timeout connection, Claude Code writes JSONL — the commit
+hook normally runs after the agent turn finished, so the persisted state
+should contain the prompts that produced the commit; a commit made mid-turn
+may miss the final turn until the next commit. Entire explicitly addresses
+mid-turn commits (docs: OpenCode supports commits before a turn ends; Entire
+refreshes the exported transcript), and Entire's captures depend on agent
+hooks being installed and loaded (existing agent processes do not load hooks
+added after start; GUI git clients need hook binary paths; Windows hook
+shell quoting required per-host wrappers and had a Windows-specific droid
+bug documented in `agent-guide.md`). Those are moving parts our own hook
+does not need if we read session files at commit time.
+
+**Not verified in a live IDE:** flush timing for a commit made while a turn
+or response is still streaming, and whether a hook-time `sync` sees the
+just-finished turn in all three harnesses. Needs a field check on a real
+machine before implementation locks the contract.
+
+## 8. Structured-field preservation vs markdown-only
+
+- SpecStory's `sync`/`run`/`watch` CLI writes **markdown only** to
+  `.specstory/history/`; `list --json`/`watch --json` emit metadata/summary
+  JSON lines (watch records session updates), not the full `SessionData`.
+  `--print` prints markdown. The only structured export found is the hidden
+  `--debug-raw`, which writes raw native records plus `session-data.json`
+  (unredacted, before redaction) into `.specstory/debug/` — a debug
+  artefact that conflicts with never-store-raw.
+  The normalised, timestamped, per-message-model/thinking `SessionData`
+  exists as a Go struct in-process. **So borrowing the library gives
+  structured fields; borrowing the binary as a black box gives markdown**
+  (and markdown can be parsed for model/timestamp headings — observed real
+  output has `**Agent (model timestamp)**`, `**User (timestamp)**`, tool
+  sections and collapsible `Thought Process` — but that is fragile and
+  loses usage/IDs/ordering metadata).
+- Entire stores structured checkpoint JSON (metadata: model, agent,
+  created_at, files_touched, token usage, prompts) plus the full transcript
+  in its checkpoint refs; reading it ties us to Entire's checkpoint API and
+  storage, and metadata still lacks effort/normalised per-prompt timestamps.
+- Conclusion: structured-field preservation is the decisive argument for
+  in-process SpecStory providers rather than a sidecar CLI; it also
+  satisfies the 2026-12-25 "one integration + per-harness field mappers"
+  shape (the mappers consume `SessionData`, not markdown).
+
+## 9. Windows behaviour — verified vs unverified (real Windows 11 x86_64, 2026-12-26)
+
+Verified by actually running downloaded release binaries on this machine
+(temporary directories; cleaned up):
+
+- **SpecStory CLI v2.17.0:** `SpecStoryCLI_Windows_x86_64.zip` downloaded
+  from the v2.17.0 release, SHA-256 matched `SpecStoryCLI_2.17.0_checksums.txt`;
+  extracted `specstory.exe` 47.7 MB; `specstory version` → `2.17.0
+  (SpecStory)`; `specstory --no-usage-analytics check copilotide` detected
+  VS Code workspace storage at `%APPDATA%\Code\User\workspaceStorage` and
+  reported the IDE "installed and ready".
+- **SpecStory `sync` end-to-end on Windows:** to avoid touching any real
+  project, a copy of a local VS Code workspace's `chatSessions` directory
+  (7 session files, one 858 KB) was placed under a temporary
+  `--user-data-dir copilotide:<temp>` with a synthetic `workspace.json`
+  pointing at a temp project; ran
+  `specstory --no-usage-analytics sync copilotide --no-cloud-sync --silent
+  --no-stats --user-data-dir copilotide:<temp> --output-dir <temp>` from
+  that project. Exit code 0; 4 markdown files written (165,946 chars) from
+  7 session files; every file had session comment metadata, a timestamped
+  filename, 21 `User` headings, 176 `Agent` headings, 134 `<details>`
+  collapsible blocks (tool uses, edits, 5 "Thought Process" blocks), and 4
+  `[REDACTED:generic-credential-uri]` placeholders. Agent headings carried
+  model `copilot/auto` (unresolved) for these Feb-2026 sessions.
+  This verifies path resolution, VS Code workspace matching, parsing,
+  redaction and markdown output on Windows for `copilotide`.
+- **Entire CLI v0.14.1:** `entire_windows_amd64.zip` downloaded,
+  SHA-256 matched `checksums.txt`; extracted `entire.exe` 58.0 MB,
+  `git-remote-entire.exe` 9.5 MB, LICENSE, README. `entire version` →
+  `Entire CLI 0.14.1`, Go 1.27.5, windows/amd64. `entire agent list` listed
+  antigravity, claude-code, codex, copilot-cli, cursor, factoryai-droid,
+  opencode, pi. In a temporary git repo, `entire enable -y --agent opencode
+  --local` exited 0 and wrote `.entire/.gitignore`,
+  `.entire/settings.local.json`, `.opencode/plugin/entire.ts` (singular
+  `plugin` on disk vs docs' `plugins` path) and git hooks `commit-msg`,
+  `post-commit`, `post-rewrite`, `pre-push`, `prepare-commit-msg`,
+  `pre-rebase`. No agent run or checkpoint was created.
+
+Not verified on a real machine (treat as claims only):
+
+- SpecStory PowerShell installer `install.ps1` (docs say
+  `irm https://specstory.com/install.ps1 | iex`, installs to
+  `%LOCALAPPDATA%\SpecStory\bin`, supports x64/ARM64; manual ZIP path was
+  tested instead). Windows ARM64 binary not tested.
+- SpecStory `opencode` and `claudecode` providers live on Windows (real
+  local OpenCode database exists at `%USERPROFILE%\.local\share\opencode\opencode.db`,
+  but its transcripts were not copied/read for this evaluation; OpenCode
+  2.x schema matching and `busy_timeout` behaviour under an active session
+  unverified). VS Code Insiders/VSCodium variants unverified.
+- Live VS Code Copilot chat while running `watch`, or commit-time `sync`
+  during an in-progress response; exact turn-flush timing.
+- Entire capturing any session on Windows (no agent hooks exercised, no
+  checkpoint written); Entire's VS Code Copilot capture via `copilot-cli`
+  hooks in a real VS Code workspace (current docs vs older README conflict
+  above); Entire image-storage behaviour in practice (docs only).
+- Dev-container topology below.
+
+## 10. Dev-container topology (session files on Windows host, git/hooks in Linux container)
+
+- SpecStory's `copilotide` provider resolves workspace storage as:
+  `--user-data-dir` override → (WSL only) Windows-side
+  `/mnt/c/Users/*/AppData/Roaming/<data-dir>` → OS default
+  (`~/.config/<data-dir>` on Linux, `%APPDATA%\<data-dir>` on Windows).
+  Workspace matching has four methods: canonical path equality; **folder
+  basename equality for remote workspaces only (SSH, tunnel, dev-container
+  URIs)**, because those paths live on another machine/inside a container;
+  workspace-file folder lists; and `.code-workspace` membership. The
+  copilotide format doc and README explicitly list dev containers, SSH and
+  tunnels, and `--user-data-dir` is documented as useful for reading a
+  Windows-side install from WSL.
+- A Linux dev container does not have the Windows host `%APPDATA%` unless
+  the user bind-mounts `…/Code/User` (or the parent `…/Code`) into the
+  container; the WSL special case is not available there. The
+  `--user-data-dir` override is the IDE user-data directory itself — the
+  parent of `User`; the provider appends `User/workspaceStorage`. With the
+  host `Code` directory mounted at `<mount>/Code`, passing
+  `--user-data-dir copilotide:<mount>/Code` should let the Linux-side
+  CLI find host `workspaceStorage` entries and match the container project
+  (`/workspaces/<repo>`) by basename. Basename matching can collide if the
+  host storage contains several same-named folders opened as remotes;
+  behaviour with multiple matches unverified.
+- Consequence for our hook-time capture: in a dev container, the post-commit
+  hook runs inside the container and cannot read host VS Code Copilot
+  session files unless the user mounts the VS Code user-data directory
+  (configuration/README concern for `init`). Without the mount, VS Code
+  Copilot capture yields no logs in that topology (our "missing log = a
+  finding" path) — borrowing SpecStory does not remove the need to
+  document/enable the mount. OpenCode (inside container) and Claude Code
+  (inside container) write session data in the container home and are
+  unaffected by the host/container boundary, subject to the same
+  per-project path matching.
+- Entire's hook model in the same topology: agent hooks installed in repo
+  config run where the agent runs; for VS Code remote dev containers the
+  hook command must resolve `entire` in that environment. Given Entire's
+  own documented Windows/cmd.exe hook quoting problems and GUI-git hook path
+  requirements, this is at least as fragile as mounting the session
+  directory; unverified. No dev-container test was run.
+
+## 11. Reasoning-field cost per harness
+
+In the architecture, reasoning tail (last ~180 chars, configurable, redacted
+like prompts) is optional and included only if cheap; reasoning effort is
+optional.
+
+| Harness | With borrowed SpecStory providers | With Entire | Own parsing cost |
+| --- | --- | --- | --- |
+| VS Code Copilot | Thinking exposed as a `thinking` message extracted from tool-call metadata (`ExtractThinkingFromMetadata`); model resolved from auto-mode response where present; real run had 5 "Thought Process" blocks. Cost: take tail of the thinking part in the mapper; partial when a model emits no thinking text | Not normalised in metadata; would require parsing stored transcript/tool-call rounds | High: understand response array + result.metadata tool-call rounds schema (same logic SpecStory already maintains) |
+| OpenCode | Reasoning parts become `thinking` content; encrypted reasoning has only an opaque blob and no text (no tail available for those); token usage includes a reasoning field. Cost: small mapper; partial by model | OpenCode plugin exports transcript via `opencode export`; not normalised reasoning/effort | Medium-high: 2.x SQLite schema, message part JSON, encrypted case |
+| Claude Code | Thinking blocks preserved as `thinking` content; thinking duplicates signed blocks deduplicated per comments. Cost: small mapper | Full transcript via hooks; not normalised | Medium: JSONL records, thinking/signature blocks, sidechains |
+
+Reasoning effort is not exposed by either tool for any harness in the
+models checked; leave it absent. If the evaluation's "reasoning-field
+implementation cost" means full reasoning capture: neither v1 schema nor
+architecture wants full reasoning stored; only the tail. Borrowing
+SpecStory makes the tail nearly free for the two launch harnesses; own
+parsing would duplicate upstream work for partial benefit.
+
+## 12. Recommendation and tradeoffs
+
+**Recommendation: borrow SpecStory (in-process Go provider layer) as the
+single capture integration for all three harnesses; keep our redaction and
+git-notes transport; per-harness mappers convert `SessionData` to our
+schema; do not use Entire; fall back to own parsing only for a harness/field
+that fails the field check.**
+
+Tradeoffs and conditions:
+
+- (+) Covers both launch harnesses plus Claude Code with existing session
+  files (no agent hooks/plugins required for reading), reads the VS Code
+  Copilot formats directly on Windows (verified), structured fields
+  preserved in-process, no competing transport, Apache-2.0/MIT compatible
+  with a static Go binary, pure-Go stack, real Windows CI.
+- (−) Depends on upstream internal `pkg/` shape and cadence: pin a
+  release/commit, vendor a provider subset (strip analytics), expect parser
+  refreshes as harness formats change; include Apache-2.0 attribution and
+  avoid SpecStory branding.
+- (−) Not all schema fields are uniformly populated: `copilot/auto` was
+  observed unresolved on real Feb-2026 sessions; per-prompt files-changed
+  needs aggregation from tools/path hints; usage coverage varies; effort is
+  absent; thinking is partial for encrypted OpenCode. These are optional
+  fields except model, which is core — field-check model resolution on
+  freshly created sessions before freezing the contract.
+- (−) Dev-container topology still needs a host VS Code user-data mount and
+  `--user-data-dir`; document in `init`/README; absent mount falls to
+  missing-log finding.
+- Trigger to revisit per-harness: if `copilotide` model resolution or a
+  core field stays missing on current VS Code Copilot sessions, add a
+  narrow own resolver/parser for VS Code Copilot while keeping the
+  interface; if SpecStory stalls or changes licence/unbundling becomes
+  hostile, swap the provider implementation behind the same interface.
+
+Alternatives considered:
+
+- **Borrow Entire:** rejected — transport/hook conflict, agent hooks
+  required, bare `REDACTED` placeholders, images unredacted by default,
+  heavier binary/dependency/platform coupling, VS Code Copilot coverage
+  contradictory/unverified.
+- **Parse ourselves:** rejected for v1 — three native formats plus harness
+  skew; only revisit per harness if borrowing fails core fields.
+- **Sidecar SpecStory binary:** rejected as default — extra install or
+  embedded executable, markdown-only structured loss, raw debug path
+  conflicts with never-store-raw.
+
+## 13. Open questions / items to settle before implementation
+
+1. Maintainer decision on [ADR 0002](adr/0002-capture-integration.md)
+   (Proposed): accept in-process SpecStory borrow, or choose otherwise.
+2. Confirm vendoring/importing `pkg/providers/{copilotide,opencode,claudecode}`
+   + `pkg/spi/schema` under Apache-2.0 attribution is acceptable policy,
+   including the refresh cadence when upstream provider formats change.
+3. Field check on a fresh VS Code Copilot session: is the model resolved
+   to a human-readable name/version (the old sessions emitted
+   `copilot/auto`)? Decide whether `auto` with resolution metadata is
+   acceptable in the review table or needs a fallback.
+4. Confirm how `init` documents the dev-container mount + `--user-data-dir`
+   for VS Code Copilot on a Windows host.
+5. Confirm the image policy: SpecStory's `SessionData` has no image type
+   (nothing to store); the mapper must reject/drop any binary field and
+   record that images are not captured (never store raw image data).
+6. Decide whether to depend on `betterleaks` (MIT) for the known-format
+   tier of our own redaction layer or write detectors in-house.
+
+## 14. Decision status
+
+No maintainer decision is recorded here. The recommendation is drafted as
+[ADR 0002](adr/0002-capture-integration.md), status **Proposed (awaiting
+maintainer decision)**; capture implementation should not start until that
+decision is recorded.
