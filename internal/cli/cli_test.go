@@ -1,0 +1,200 @@
+package cli
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+
+	"github.com/Spoonsk/promptreceipts/internal/version"
+)
+
+func run(t *testing.T, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
+	var out, errOut bytes.Buffer
+	code = Run(args, &out, &errOut)
+	return code, out.String(), errOut.String()
+}
+
+func TestNoArgumentsPrintsUsage(t *testing.T) {
+	code, stdout, stderr := run(t)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0", code)
+	}
+	if stderr != "" {
+		t.Errorf("stderr = %q, want empty", stderr)
+	}
+	if !strings.Contains(stdout, "Usage:") {
+		t.Errorf("stdout missing Usage section:\n%s", stdout)
+	}
+}
+
+func TestHelpFlagAndCommandPrintUsage(t *testing.T) {
+	_, want, _ := run(t)
+	for _, args := range [][]string{{"-h"}, {"--help"}, {"help"}} {
+		code, stdout, stderr := run(t, args...)
+		if code != 0 {
+			t.Errorf("args %v: exit code = %d, want 0", args, code)
+		}
+		if stderr != "" {
+			t.Errorf("args %v: stderr = %q, want empty", args, stderr)
+		}
+		if stdout != want {
+			t.Errorf("args %v: stdout differs from bare invocation:\ngot:\n%s\nwant:\n%s", args, stdout, want)
+		}
+	}
+}
+
+func TestUsageListsAllStubSubcommands(t *testing.T) {
+	_, stdout, _ := run(t, "--help")
+	for _, name := range []string{"init", "capture", "redact", "extract", "review-table"} {
+		if !strings.Contains(stdout, name) {
+			t.Errorf("usage output missing subcommand %q:\n%s", name, stdout)
+		}
+	}
+	if !strings.Contains(stdout, "not implemented yet") && !strings.Contains(stdout, "skeleton") {
+		t.Errorf("usage output does not explain the skeleton state:\n%s", stdout)
+	}
+}
+
+func TestVersionOutput(t *testing.T) {
+	previous := version.Version
+	version.Version = "v9.8.7-test"
+	t.Cleanup(func() { version.Version = previous })
+
+	want := "promptreceipts v9.8.7-test\n"
+	for _, args := range [][]string{{"--version"}, {"-v"}, {"version"}} {
+		code, stdout, stderr := run(t, args...)
+		if code != 0 {
+			t.Errorf("args %v: exit code = %d, want 0", args, code)
+			continue
+		}
+		if stdout != want {
+			t.Errorf("args %v: stdout = %q, want %q", args, stdout, want)
+		}
+		if stderr != "" {
+			t.Errorf("args %v: stderr = %q, want empty", args, stderr)
+		}
+	}
+}
+
+func TestDefaultVersionIsDev(t *testing.T) {
+	if version.Version != "dev" {
+		t.Fatalf("default version.Version = %q, want %q", version.Version, "dev")
+	}
+	code, stdout, stderr := run(t, "--version")
+	if code != 0 || stdout != "promptreceipts dev\n" || stderr != "" {
+		t.Errorf("--version = (%d, %q, %q), want (0, %q, %q)", code, stdout, stderr, "promptreceipts dev\n", "")
+	}
+}
+
+func TestStubSubcommandsExitCleanly(t *testing.T) {
+	tests := []struct {
+		name     string
+		wantDocs string
+	}{
+		{name: "init", wantDocs: "docs/init-design.md"},
+		{name: "capture", wantDocs: "docs/architecture.md"},
+		{name: "redact", wantDocs: "docs/architecture.md"},
+		{name: "extract", wantDocs: "docs/architecture.md"},
+		{name: "review-table", wantDocs: "docs/architecture.md"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			code, stdout, stderr := run(t, tt.name)
+			if code != 0 {
+				t.Fatalf("exit code = %d, want 0", code)
+			}
+			if stderr != "" {
+				t.Errorf("stderr = %q, want empty", stderr)
+			}
+			if !strings.Contains(stdout, tt.name+": not implemented yet") {
+				t.Errorf("stdout missing not-implemented notice:\n%s", stdout)
+			}
+			if !strings.Contains(stdout, tt.wantDocs) {
+				t.Errorf("stdout missing planned design %q:\n%s", tt.wantDocs, stdout)
+			}
+		})
+	}
+}
+
+func TestStubCommandHelp(t *testing.T) {
+	for _, name := range []string{"init", "capture", "redact", "extract", "review-table"} {
+		for _, args := range [][]string{{name, "--help"}, {name, "-h"}, {"help", name}} {
+			code, stdout, stderr := run(t, args...)
+			if code != 0 {
+				t.Errorf("args %v: exit code = %d, want 0", args, code)
+				continue
+			}
+			if stderr != "" {
+				t.Errorf("args %v: stderr = %q, want empty", args, stderr)
+			}
+			if !strings.Contains(stdout, "promptreceipts "+name+" — ") {
+				t.Errorf("args %v: stdout missing command heading:\n%s", args, stdout)
+			}
+			if !strings.Contains(stdout, "Usage:\n  promptreceipts "+name+"\n") {
+				t.Errorf("args %v: stdout missing command usage:\n%s", args, stdout)
+			}
+			if !strings.Contains(stdout, "Status: not implemented yet") {
+				t.Errorf("args %v: stdout missing not-implemented status:\n%s", args, stdout)
+			}
+		}
+	}
+}
+
+func TestStubSubcommandsRejectArguments(t *testing.T) {
+	for _, name := range []string{"init", "capture", "redact", "extract", "review-table"} {
+		code, stdout, stderr := run(t, name, "--dry-run")
+		if code != 2 {
+			t.Errorf("%s --dry-run: exit code = %d, want 2", name, code)
+		}
+		if stdout != "" {
+			t.Errorf("%s --dry-run: stdout = %q, want empty", name, stdout)
+		}
+		if !strings.Contains(stderr, "unexpected argument") {
+			t.Errorf("%s --dry-run: stderr = %q, want unexpected-argument message", name, stderr)
+		}
+	}
+}
+
+func TestUnknownCommandFails(t *testing.T) {
+	code, stdout, stderr := run(t, "nope")
+	if code != 2 {
+		t.Fatalf("exit code = %d, want 2", code)
+	}
+	if stdout != "" {
+		t.Errorf("stdout = %q, want empty", stdout)
+	}
+	if !strings.Contains(stderr, `unknown command "nope"`) {
+		t.Errorf("stderr = %q, want unknown-command message", stderr)
+	}
+	if !strings.Contains(stderr, "Usage:") {
+		t.Errorf("stderr missing usage:\n%s", stderr)
+	}
+}
+
+func TestUnknownFlagFails(t *testing.T) {
+	code, stdout, stderr := run(t, "--nope")
+	if code != 2 {
+		t.Fatalf("exit code = %d, want 2", code)
+	}
+	if stdout != "" {
+		t.Errorf("stdout = %q, want empty", stdout)
+	}
+	if !strings.Contains(stderr, `unknown flag "--nope"`) {
+		t.Errorf("stderr = %q, want unknown-flag message", stderr)
+	}
+}
+
+func TestHelpUnknownCommandFails(t *testing.T) {
+	code, stdout, stderr := run(t, "help", "nope")
+	if code != 2 {
+		t.Fatalf("exit code = %d, want 2", code)
+	}
+	if stdout != "" {
+		t.Errorf("stdout = %q, want empty", stdout)
+	}
+	if !strings.Contains(stderr, `unknown command "nope"`) {
+		t.Errorf("stderr = %q, want unknown-command message", stderr)
+	}
+}

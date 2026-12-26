@@ -2,3 +2,8 @@
 .opencode/AGENTS.local.md
 .opencode/agents/*.local.md
 .opencode/*.local.jsonc
+
+# Local build outputs.
+/dist/
+/promptreceipts
+/promptreceipts.exe

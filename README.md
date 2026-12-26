@@ -28,11 +28,37 @@ model. promptreceipts keeps the receipts:
 
 ## Status
 
-Design stage. The architecture is settled enough to build a v1 proof of
-concept; there is no installable package yet. See
-[docs/architecture.md](docs/architecture.md) for the full design: capture,
-the redaction policy and its test corpus, git-notes transport,
-PR presentation, and the review step.
+Design stage, plus a Go CLI skeleton. The architecture is settled enough to
+build a v1 proof of concept; there is no installable package or release yet,
+and the CLI subcommands are stubs that report their planned purpose and exit
+without doing work. See [docs/architecture.md](docs/architecture.md) for the
+full design: capture, the redaction policy and its test corpus, git-notes
+transport, PR presentation, and the review step. For the planned setup flow
+see [docs/init-design.md](docs/init-design.md); for versioning and releases
+see [docs/release-process.md](docs/release-process.md).
+
+## Building from source
+
+Go 1.27 or later; no Node or Python runtime is needed to build the binary.
+
+```bash
+# Linux/macOS
+go build -o promptreceipts ./cmd/promptreceipts
+./promptreceipts --help
+./promptreceipts --version
+
+# Windows PowerShell
+go build -o promptreceipts.exe ./cmd/promptreceipts
+.\promptreceipts.exe --help
+
+go test ./...
+```
+
+The binary is a skeleton: every subcommand (`init`, `capture`, `redact`,
+`extract`, `review-table`) prints its planned purpose and exits without doing
+work. CI builds, vets and tests on Linux and Windows and cross-compiles
+static `CGO_ENABLED=0` binaries for linux/darwin/windows on amd64/arm64; see
+[docs/release-process.md](docs/release-process.md).
 
 ## Planned installation
 
@@ -44,6 +70,45 @@ redaction rules, upgraded through reviewed pull requests:
 ```bash
 npx promptreceipts init   # adds the dev dependency, wires hooks, writes config
 ```
+
+`init` is not implemented yet. [docs/init-design.md](docs/init-design.md)
+describes what it will install: the wrapper/pin per ecosystem, git hooks
+(warn-only, never failing a commit), git-notes refspec and `notes.rewriteRef`
+wiring, committed repository config, and the version-pinned review skill with
+opt-out.
+
+### Manual setup (what `init` will automate)
+
+The per-clone git settings are not committable, so every clone (developer or
+CI) applies them; `init` will own them once implemented. These commands work
+today — hooks, wrapper installation, repository config and the review skill
+land with their own issues:
+
+```bash
+# Fetch and push the prompts notes ref explicitly (notes do not travel by default).
+git config --add remote.origin.fetch "+refs/notes/promptreceipts:refs/notes/promptreceipts"
+
+# Follow rewritten commits (amend/rebase) so notes stay attached.
+git config notes.rewriteRef refs/notes/promptreceipts
+git config notes.rewriteMode concatenate
+
+# Push the notes ref explicitly (`init`'s pre-push helper will do this alongside normal pushes).
+git push origin refs/notes/promptreceipts:refs/notes/promptreceipts
+```
+
+What `init` will automate that has no runnable manual equivalent yet:
+
+- **Wrapper / pin:** Node repos add an exact `promptreceipts` dev dependency
+  (`npm install --save-dev --save-exact promptreceipts@<version>`); Python
+  repos pin `promptreceipts==<version>` in their dependency manifest; other
+  repos record the version in `.promptreceipts.json` and fetch the verified
+  binary.
+- **Repository config:** committed `.promptreceipts.json` (pinned `version`,
+  `ecosystem`, enabled `harnesses`, `reviewSkill`).
+- **Hooks:** per-clone `post-commit` (warn-only; never fails a commit) and
+  `pre-push` (notes push helper, warn-only) shims.
+- **Review skill:** installed into the harness at the pinned version; opt out
+  with `--no-review-skill` / `"reviewSkill": false`.
 
 ## Principles
 

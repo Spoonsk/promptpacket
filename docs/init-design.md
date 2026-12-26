@@ -1,0 +1,253 @@
+# `init` design — wrapper/pin install, git hooks, notes wiring, review skill
+
+*Status: **Proposal** for issue #4 (skeleton). `init` is currently a stub
+subcommand; this document specifies the behaviour a follow-up implementation
+issue should build. Nothing here is implemented yet beyond the stub command
+and its help text. Items under [Open questions](#open-questions) are not
+decided.*
+
+## Purpose
+
+`init` is the convenience entry point for adopting promptreceipts in one
+repository, per [ADR 0001](adr/0001-single-binary-core-thin-ecosystem-wrappers.md)
+and the Distribution section of [architecture.md](architecture.md). It can be
+invoked through the pinned wrapper (`npx promptreceipts init`, the pip
+wrapper) or directly from the binary, and it:
+
+1. installs the ecosystem-appropriate **thin wrapper / version pin** at the
+   same version as the running binary;
+2. wires the **git hooks** in the local clone, warn-only;
+3. wires the per-clone **git-notes configuration** (`refs/notes/promptreceipts`
+   fetch/push refspecs and `notes.rewriteRef`);
+4. writes the committed **repository config**;
+5. installs the **review skill** into the harness, version-pinned, with an
+   opt-out.
+
+The version pin is always per repository and exact — never a global install.
+`init` is idempotent and safe to re-run after upgrading the pinned version.
+
+Out of scope for this issue: capture, redaction, hook execution logic, notes
+transport mechanics (own issue), review-skill content/behaviour (own issue),
+and PR pipeline examples (own issues, copy-and-own examples).
+
+## Proposed CLI surface
+
+Flags below are design intent only; the skeleton `init` accepts only `--help`.
+
+| Flag | Purpose |
+| --- | --- |
+| `--dry-run` | Print the planned file writes, git config changes and hook commands without applying them. |
+| `--ecosystem auto\|npm\|pip\|config` | Override ecosystem detection. Default `auto`. |
+| `--no-review-skill` | Do not install the review skill; records the opt-out in repo config. |
+| `--review-skill` | Re-enable and install the review skill, overriding an existing opt-out. |
+| `--remote <name>` | Remote whose notes refspecs are wired. Default: the remote of the current branch, falling back to `origin`. |
+
+`init` locates the repository root with `git rev-parse --show-toplevel` and
+refuses to run outside a git work tree.
+
+## 1. Wrapper / pin installation
+
+Identity is the running binary's version (`promptreceipts --version`, i.e. the
+single product version shared by binary, wrappers and skill).
+
+| Ecosystem | Detection (proposed) | What `init` installs |
+| --- | --- | --- |
+| Node | `package.json` at repo root | Exact `promptreceipts` dev dependency: `npm install --save-dev --save-exact promptreceipts@<version>` (lockfile pins it). `node_modules/.bin/promptreceipts` is the invocation path hooks use. |
+| Python | `pyproject.toml` and/or `requirements*.txt` without `package.json` | Exact `promptreceipts==<version>` pin in the repository's existing dependency manifest, plus `pip install` instructions/execution for the active environment. The pip package is a thin wrapper that resolves the matching binary. |
+| Everything else (`config`) | No Node/Python manifest | Writes the pinned version into repository config (`.promptreceipts.json`, see below). The hook installer/launcher fetches the platform binary for that exact version from the GitHub release and verifies it against the release checksums (`SHA256SUMS`) before caching it outside the working tree (per-clone cache under `.git/promptreceipts/` or the user cache; not committed). |
+
+The wrapper packages themselves (binary selection/download, checksum
+verification, CLI forwarding) are implementation work in their own follow-up
+issues; `init` only pins them. For Node and Python repos the wrapper manifest
+is the authoritative pin; `.promptreceipts.json` mirrors the same version so
+all repos have one inspectable declaration (see open question about drift).
+
+## 2. Repository config (committed)
+
+Proposed file: `.promptreceipts.json` at the repository root, committed and
+updated through reviewed pull requests like the wrapper pin.
+
+```json
+{
+  "version": "0.1.0",
+  "ecosystem": "config",
+  "harnesses": ["copilot", "opencode"],
+  "reviewSkill": true
+}
+```
+
+- `version` — exact product version pinned for the repo (binary, wrapper,
+  skill). Matches the wrapper manifest for npm/pip ecosystems.
+- `ecosystem` — `npm`, `pip` or `config`.
+- `harnesses` — capture harnesses this repo enables (written for the
+  capture integration to read; no capture logic is part of this issue).
+- `reviewSkill` — whether `init` installs/updates the review skill. Set to
+  `false` by `--no-review-skill`; default `true`.
+
+The file has no separate format-version number in v1: the product keeps one
+version number (binary, wrappers, skill), and the config format stays
+additive/backward-compatible so older binaries ignore unknown fields.
+
+## 3. Git hooks (per clone)
+
+Hooks are installed in the local clone's git directory (shared across
+worktrees), not committed. `init` installs a small POSIX shell shim (Git for
+Windows ships the shell git uses to run hooks) that:
+
+- calls the pinned invocation path for the repository (`node_modules/.bin`,
+  pip entry point, or the verified cached binary launcher);
+- is **warn-only**: the shim always exits 0 and prints any failure as a
+  terminal banner. A commit or push is never blocked. Missing capture data,
+  a failed capture run, or a redaction failure prints a warning and attaches
+  nothing — never a raw prompt (see architecture §2–§3 and the hook
+  warn-only decision);
+- preserves any pre-existing user hook: if `.git/hooks/post-commit` already
+  exists and is not ours, `init` moves it aside (e.g.
+  `post-commit.pre-promptreceipts`) and the shim chains it, keeping its
+  output and never turning its failure into a block.
+
+Hooks `init` wires:
+
+- `post-commit` — the transport hook that attaches the redacted prompt log
+  for the commit (execution behaviour is the transport issue; `init` owns
+  installation).
+- `pre-push` — runs the notes-ref push helper (see below) and any future
+  push-time check; warn-only, always exits 0. Push never blocks.
+
+`init` marks its shim with a fixed sentinel comment so re-runs replace only
+its own shim and leave user hooks untouched.
+
+## 4. Git-notes wiring (per clone, `git config --local`)
+
+Notes do not travel by default, and this config is per-clone and not
+committable, so `init` applies it locally and the README documents the manual
+equivalent (see [Manual setup](#6-manual-setup-readme-documented)).
+
+- **Fetch refspec** — add to the remote's fetch refspecs, idempotently (skip
+  if the exact value is already present):
+
+  ```bash
+  git config --local --add remote.<remote>.fetch \
+    "+refs/notes/promptreceipts:refs/notes/promptreceipts"
+  ```
+
+  The `+` allows the notes ref to be updated on fetch when history was
+  rewritten (amend/rebase note copying or squashed notes), matching how the
+  Pro Git book wires notes refs. Trade-off: a forced fetch can overwrite
+  local unpushed notes; the transport issue should settle when notes are
+  pushed (the `pre-push` helper below pushes promptly) or whether a
+  non-forced refspec plus merge is preferable.
+
+- **Push** — the notes ref is `refs/notes/promptreceipts`. `init` wires the
+  `pre-push` hook helper to push it explicitly to the same remote:
+
+  ```bash
+  git push <remote> refs/notes/promptreceipts:refs/notes/promptreceipts
+  ```
+
+  run with an environment guard so the helper's nested push does not recurse
+  into the hook. The helper is warn-only: a notes push failure prints a
+  banner and still exits 0 so the branch push proceeds. A manual
+  `git push <remote> refs/notes/promptreceipts:refs/notes/promptreceipts`
+  remains the fallback and is documented in the README.
+
+  Alternative rejected for v1: adding the notes refspec to `remote.<remote>.push`.
+  Per git config semantics a configured `remote.<name>.push` replaces git's
+  default ref selection for a bare `git push`, so it would stop normal branch
+  pushes unless the default heads wildcard is also encoded, changing
+  push/delete behaviour in surprising ways. A notes-only remote is another
+  option if the hook helper proves awkward; the transport issue owns the final
+  mechanism.
+
+- **Rewrite following** — so amend/rebase copy notes to rewritten commits:
+
+  ```bash
+  git config --local notes.rewriteRef refs/notes/promptreceipts
+  git config --local notes.rewriteMode concatenate
+  ```
+
+  `notes.rewrite.amend` and `notes.rewrite.rebase` default to true in git;
+  `concatenate` matches the architecture decision that multiple notes landing
+  on one commit concatenate rather than overwrite. Cherry-pick note copying
+  remains an open question in the architecture and is not wired.
+
+Worktrees share the notes ref and the clone's git config/hooks, so running
+`init` once per clone covers all its worktrees.
+
+## 5. Review-skill install (opt-out)
+
+The review skill ships in this repository and must match the binary version
+(skill/schema drift breaks review silently), so it is installed, not an
+example (unlike pipeline files).
+
+- Default: `init` installs the skill into the harness skill directory using
+  the resolved binary's embedded skill payload, stamped with the product
+  version so drift is detected on the next `init` or upgrade. The installed
+  files are committed so the team upgrades the skill through reviewed pull
+  requests alongside the wrapper pin.
+- Proposed target paths per harness (verify against each harness's current
+  skill layout when implementing): OpenCode `.opencode/skills/<skill>/SKILL.md`,
+  Claude Code `.claude/skills/<skill>/SKILL.md`, VS Code/Copilot
+  `.github/skills/<skill>/SKILL.md`.
+- Opt-out: `--no-review-skill` (and `"reviewSkill": false` in
+  `.promptreceipts.json`) skips installing and updating the skill and leaves
+  any existing files untouched; `--review-skill` re-enables it. The opt-out
+  is recorded in committed config.
+- When the binary is upgraded and `init` is re-run, a version-mismatched
+  installed skill is updated to the binary's version; a user-edited skill
+  with local modifications prompts instead of being overwritten.
+
+The skill's content and review behaviour are a separate issue; `init` only
+installs and versions it.
+
+## 6. Manual setup (README-documented)
+
+`init` is a convenience over manual per-clone setup; the README documents the
+manual steps (and they double as CI setup). Until hooks and skill install
+land, the git config commands are usable as-is:
+
+```bash
+# Fetch/push the notes ref explicitly (notes do not travel by default).
+git config --add remote.origin.fetch "+refs/notes/promptreceipts:refs/notes/promptreceipts"
+git config notes.rewriteRef refs/notes/promptreceipts
+git config notes.rewriteMode concatenate
+
+# Push notes (also done by init's pre-push helper once installed).
+git push origin refs/notes/promptreceipts:refs/notes/promptreceipts
+```
+
+Remaining manual equivalents — installing the wrapper/pin, writing
+`.promptreceipts.json`, installing the hook shims, and installing the review
+skill — are summarised in the README's Manual setup section; they are not
+runnable until the corresponding implementation issues land.
+
+## 7. Idempotence, safety, output
+
+- Re-running `init` is safe: existing matching config, refspecs, hooks and
+  wrapper pins are no-ops; mismatches are updated; unknown user files are
+  never overwritten without being preserved/chained.
+- `--dry-run` lists every planned git config write, file write and external
+  command without applying any of them.
+- `init` never reads, writes or stores prompts; it touches repo config,
+  wrapper manifests, git hooks and git config only.
+- Output ends with next steps: commit the committed changes (config, wrapper
+  pin, skill) as a reviewed pull request; note that per-clone wiring (hooks,
+  notes config) must be run locally by each developer/CI checkout (or applied
+  manually per README).
+
+## Open questions
+
+- Notes push mechanism: `pre-push` helper vs notes-only remote vs
+  `remote.push` refspec (transport issue).
+- Forced (`+`) fetch refspec vs non-forced fetch plus notes merge; risk to
+  local unpushed notes (transport issue).
+- Which Python dependency manifest to pin when a repo has `pyproject.toml`
+  only; whether `init` runs the install or only writes the pin.
+- Reconfirm harness skill paths and whether installed skills should always be
+  committed or may be user-local for some harnesses.
+- Where the verified config-pin binary is cached (per-clone under `.git/`
+  vs user cache).
+- Drift handling when `.promptreceipts.json` `version` and the npm/pip pin
+  disagree.
+- Dev-container topology (host session files vs in-container repo) — a
+  separate documented question per architecture, not settled by `init`.
