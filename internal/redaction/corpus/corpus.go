@@ -211,10 +211,14 @@ func Validate(cases []Case) error {
 
 		for j, secret := range c.SyntheticSecrets {
 			switch {
-			case len(secret) < 4:
-				add("%s: syntheticSecrets[%d] is too short to be a meaningful check", ref, j)
+			case len(secret) < 6:
+				add("%s: syntheticSecrets[%d] is too short to be a meaningful check (minimum 6 characters)", ref, j)
 			case strings.Contains(secret, "[REDACTED:"):
 				add("%s: syntheticSecrets[%d] must be a synthetic value, not a placeholder", ref, j)
+			case overlapsPlaceholderVocabulary(secret):
+				add("%s: syntheticSecrets[%d] overlaps the placeholder vocabulary and could falsely appear to survive redaction", ref, j)
+			case overlapsSyntheticMarker(secret):
+				add("%s: syntheticSecrets[%d] overlaps a synthetic marker word and could falsely appear to survive redaction", ref, j)
 			case !strings.Contains(c.Prompt, secret):
 				add("%s: syntheticSecrets[%d] does not appear verbatim in the prompt", ref, j)
 			}
@@ -392,10 +396,70 @@ func diffCounts(expected, actual map[string]int) (missing, extra map[string]int)
 	return missing, extra
 }
 
+// overlapsPlaceholderVocabulary reports whether secret is a substring of any
+// placeholder rendering or type label (or mentions REDACTED/placeholder), in
+// which case its survival check would be meaningless: the placeholder text
+// could itself keep the synthetic secret "alive" after redaction.
+func overlapsPlaceholderVocabulary(secret string) bool {
+	lower := strings.ToLower(secret)
+	if lower == "" {
+		return false
+	}
+	if strings.Contains(lower, "redacted") || strings.Contains(lower, "placeholder") {
+		return true
+	}
+	for _, typ := range redaction.KnownTypes() {
+		if strings.Contains(strings.ToLower(string(typ)), lower) {
+			return true
+		}
+		if strings.Contains(strings.ToLower(redaction.Placeholder(typ)), lower) {
+			return true
+		}
+	}
+	return false
+}
+
+// overlapsSyntheticMarker reports whether secret is a substring of a synthetic
+// marker word (for example "exam" inside "example"), which would make the
+// marker word itself look like a surviving secret after redaction.
+func overlapsSyntheticMarker(secret string) bool {
+	lower := strings.ToLower(secret)
+	if lower == "" {
+		return false
+	}
+	for _, marker := range syntheticMarkers {
+		if strings.Contains(marker, lower) {
+			return true
+		}
+	}
+	return false
+}
+
+// stripPlaceholders removes our placeholder tokens from redacted output before
+// checking whether any synthetic literal survived. Placeholder text is
+// allowed to stay (it is our own marker), so a synthetic literal that happens
+// to match a placeholder label must not be reported as a surviving secret.
+func stripPlaceholders(text string) string {
+	var b strings.Builder
+	b.Grow(len(text))
+	for i := 0; i < len(text); {
+		if strings.HasPrefix(text[i:], "[REDACTED:") {
+			if end := strings.IndexByte(text[i:], ']'); end >= 0 {
+				i += end + 1
+				continue
+			}
+		}
+		b.WriteByte(text[i])
+		i++
+	}
+	return b.String()
+}
+
 func survivedSyntheticSecrets(redactedText string, secrets []string) int {
+	cleaned := stripPlaceholders(redactedText)
 	survived := 0
 	for _, secret := range secrets {
-		if secret != "" && strings.Contains(redactedText, secret) {
+		if secret != "" && strings.Contains(cleaned, secret) {
 			survived++
 		}
 	}

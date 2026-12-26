@@ -83,15 +83,16 @@ array of case objects:
 | `id` | yes | Stable unique slug: lowercase letters, digits, `.`, `_`, `-`, `/` (e.g. `api-keys/openai/project-key`). It is printed in reports and miss details; it must not contain a secret. |
 | `category` | yes | Lowercase slug grouping cases for catch-rate reporting (e.g. `api-keys/openai`, `near-misses/sha`). Categories starting with `near-misses/` are acceptable-loss categories. |
 | `description` | yes | Short human note on the shape. Not printed in the report. |
-| `prompt` | yes | The realistic synthetic prompt snippet run through the redactor. Must contain a synthetic marker word (case-insensitive: `synthetic`, `fake`, `example`, `corpus`, `placeholder`, `notreal`, `not-real`, `not a real`, `do-not-use`, `dummy`, `sample`, `fixture`) so a prompt copied from real use cannot pass validation by accident. |
+| `prompt` | yes | The realistic synthetic prompt snippet run through the redactor. Must contain a synthetic marker word (case-insensitive: `synthetic`, `fake`, `example`, `corpus`, `placeholder`, `notreal`, `not-real`, `not a real`, `do-not-use`, `dummy`, `sample`, `fixture`). This marker guard is a hygiene heuristic, **not proof** that a prompt is synthetic: never paste real session text or real secrets, and construct values for the corpus. |
 | `expectedPlaceholders` | secret-bearing cases only | Map of placeholder type -> minimum placeholder count that must appear in the redacted output. Every type must be in the vocabulary below and every count must be positive. Extra placeholders beyond the minimum are allowed (aggressive redaction). |
-| `syntheticSecrets` | optional (recommended) | List of synthetic literals that appear verbatim in `prompt` and must not survive verbatim in the redacted output. This strengthens the catch check without ever printing values. Not allowed on near-miss cases. Values must be at least 4 characters and must not be placeholder syntax. |
+| `syntheticSecrets` | optional (recommended) | List of synthetic literals that appear verbatim in `prompt` and must not survive verbatim in the redacted output after placeholder tokens are stripped. This strengthens the catch check without ever printing values. Not allowed on near-miss cases. Values must be at least 6 characters, must not be placeholder syntax, and must not overlap the placeholder vocabulary or a synthetic marker word (for example `password`, `api-key`, `example`, `exam`), because such values would falsely appear to survive after redaction. |
 | `acceptableLoss` | near-miss cases only | Set `true` for a `near-misses/` case. No expectations are declared: whether the engine redacts it or leaves it untouched is acceptable. Over-redaction is reported as an acceptable-loss metric. |
 
 Validation is strict: unknown JSON fields, trailing data, duplicate ids,
-malformed slugs, missing synthetic markers, unknown placeholder types or
-expectation fields on near-miss cases make the loader fail (exit 1) without
-echoing prompt text or synthetic values.
+malformed slugs, missing synthetic markers, unknown placeholder types,
+placeholder/marker-overlapping `syntheticSecrets`, or expectation fields on
+near-miss cases make the loader fail (exit 1) without echoing prompt text or
+synthetic values.
 
 ### Catch semantics
 
@@ -100,7 +101,8 @@ A secret-bearing case is **caught** when both hold:
 1. every type in `expectedPlaceholders` appears at least its declared minimum
    number of times in the redacted output; and
 2. none of the case's `syntheticSecrets` appears verbatim in the redacted
-   output.
+   output once placeholder tokens (`[REDACTED:...]`) are removed from the
+   output being checked.
 
 Anything else is reported as a miss with expected-vs-actual placeholder type
 counts and the count of synthetic literals that survived (never the literals).
@@ -133,18 +135,18 @@ opaque strings that no specific format or context keyword identifies is
 | type | emitted for |
 | --- | --- |
 | `api-key` | standard provider key formats: OpenAI `sk-`/`sk-proj-`, Anthropic `sk-ant-`, AWS `AKIA`/`ASIA` access key ids, GitHub `gh[pousr]_`/`github_pat_`, GitLab `glpat-`, Slack `xox*`, Stripe `sk_live_`/`rk_live_`, Google `AIza`, SendGrid `SG.`, npm `npm_`, PyPI `pypi-`, Hugging Face `hf_`; also api-key context keywords/headers/query params |
-| `password` | password/passphrase/pwd context keywords and keys (`PASSWORD=`, JSON/YAML `password`, "the password is ...", quoted passphrases) |
+| `password` | password/passphrase/pwd context keywords and keys (`PASSWORD=`, JSON/YAML `password`, JSON numeric values, XML `<password>`, phrase connectors, SQL `PASSWORD`/`IDENTIFIED BY`, password command flags, quoted passphrases) |
 | `secret` | generic secret keywords/keys (`*SECRET*`, client secret, "the secret is ...", `X-Secret`), and **entropy-only opaque strings** (the generic fallback) |
-| `token` | generic token/session/cookie/auth keywords, keys, raw `Authorization`/`Cookie`/`Set-Cookie`/`X-Auth-Token`/`X-Access-Token`/`X-API-Token` header values, token phrases |
+| `token` | generic token/session/cookie/auth keywords, keys (including `authorization` and concatenated uppercase names), raw `Authorization`/`Cookie`/`Set-Cookie`/`X-Auth-Token`/`X-Access-Token`/`X-API-Token` header values, quoted JSON `authorization` values, token phrases, `npm config set ...:_authToken <value>` |
 | `bearer-token` | the token after `Bearer` (scheme word survives) |
 | `basic-auth` | the base64 credential after `Authorization: Basic` / `Basic` |
 | `jwt` | three-part `eyJ...` JWT (outranks `bearer-token` when both match) |
 | `connection-string` | database/cache/broker URIs (`postgres(ql)://`, `mysql://`, `mariadb://`, `mongodb(+srv)://`, `redis(s)://`, `amqp(s)://`, `mssql://`, `sqlserver://`, `jdbc:<driver>://`, ...) and `Server=...;Password=...` key-value connection strings |
-| `credentialed-url` | any URL with `user:pass@` userinfo (e.g. `https://user:pass@host/...`, `ftp://...`); outranks provider formats inside the URL |
-| `credential` | `curl -u`/`--user` `user:pass` values and credential context keywords |
+| `credentialed-url` | any URL with userinfo: `user:pass@`, empty username `:pass@`, or token-only `token@` (e.g. `https://user:pass@host/...`, `https://:pass@host/...`, `ftp://...`); outranks provider formats inside the URL |
+| `credential` | `curl -u`/`--user` `user:pass` values (separate, attached `-u<user:pass>`, quoted, or `=`) and credential context keywords |
 | `private-key` | PEM/PGP private key blocks (`-----BEGIN ... PRIVATE KEY-----` ... `-----END ...`) and private-key keywords/phrases |
-| `username` | username/user/login keys and phrases (`USER=`, `DB_USER=`, `"userName"`, "the username is ...") |
-| `hostname` | internal hostnames (`*.internal`, `*.local`, `*.corp`, `*.lan`, `*.intranet`, `*.private`, `*.localdomain`, `*.svc`, `*.consul`, `*.home.arpa`), host/hostname keys and phrases |
+| `username` | username/user/login keys and phrases (`USER=`, `DB_USER=`, `PGUSER=`, `"userName"`, `the username is ...`, `the user is ...`, `log in as ...`) |
+| `hostname` | internal hostnames (`*.internal`, `*.local`, `*.corp`, `*.lan`, `*.intranet`, `*.private`, `*.localdomain`, `*.svc`, `*.consul`, `*.home.arpa`), host/hostname keys (including `DBHOST`) and phrases |
 | `ip-address` | private IPv4 addresses (10/8, 172.16/12, 192.168/16) |
 
 Typed placeholders preserve review signal (the reviewer still sees that a key,
@@ -161,8 +163,8 @@ placeholders are left alone.
 
 Secret-bearing categories (catch rates are reported per exact category):
 
-- `credentials/password` — natural phrase, quoted assignment, JSON/YAML
-  config, bare opaque high-entropy value
+- `credentials/password` — natural phrase, quoted assignment, escaped quoted
+  value, JSON/YAML config, bare opaque high-entropy value (16+ chars)
 - `api-keys/<provider>` — `openai`, `anthropic`, `aws`, `github`, `gitlab`,
   `slack`, `stripe`, `google`, `sendgrid`, `npm`, `huggingface`, `pypi`,
   `openrouter`
@@ -170,13 +172,30 @@ Secret-bearing categories (catch rates are reported per exact category):
   `tokens/cookie`
 - `connection-strings/postgres`, `mysql`, `mongodb`, `redis`, `amqp`, `jdbc`,
   `sqlserver`
-- `urls/credentialed`
-- `env-dump` — full `.env` file, shell exports, JSON env map
+- `urls/credentialed` — user:pass, empty-username `:pass@`, token-only
+  userinfo `token@`, provider tokens inside userinfo
+- `env-dump` — full `.env` file, shell exports, JSON env map, concatenated
+  uppercase keys (`env-dump/concatenated`: `PGPASSWORD`, `PGUSER`,
+  `DBPASSWORD`, `DBHOST`, `SECRETKEY`, `CLIENTSECRET`)
 - `tool-output/env` — `printenv`, `docker inspect`, `curl -v` headers, npmrc
-  auth token
+  auth token, `npm config set ...:_authToken`
 - `base64/opaque` — standalone base64, hex blob, base64 in JSON, data URI
 - `context-keyword` — natural phrases, query parameters, raw auth headers
-- `usernames` — natural phrase, env assignment, JSON config
+- `context-keyword/phrase` — connector variants (`is:`, `is :`, `for <label>
+  is`, `to <label> is`, `for <label>:`) and parenthesized/quoted parenthetical
+  values across keyword types
+- `context-keyword/assignment` — sensitive assignments on the same line after
+  a non-sensitive key (`config: password = ...`, `note: token=...`)
+- `context-keyword/delimiters` — Go `:=`, arrow `->`/`=>`
+- `context-keyword/sql` — SQL `PASSWORD '<value>'` and `IDENTIFIED BY`
+- `context-keyword/command-flags` — `sshpass -p`, `mysql -p` attached/separate,
+  `docker login -p`
+- `config/json` — numeric values for sensitive keys, quoted `authorization` key
+- `config/yaml` — value on next line, block scalar `|`, escaped quote
+- `config/yaml-list` — split `name: <key>` / `value: <value>` items
+- `config/xml` — `<password>`, `<host>` elements
+- `usernames` — natural phrase, `the user is`, `log in as`, env assignment,
+  JSON config
 - `internal-hostnames` — internal FQDN, host phrase, env host, URL host,
   private IPv4
 - `near-misses/sha`, `near-misses/uuid`, `near-misses/example-key`,

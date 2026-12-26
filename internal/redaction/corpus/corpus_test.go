@@ -37,7 +37,7 @@ func TestEmbeddedCorpusCoversRequiredCategories(t *testing.T) {
 	requiredTop := []string{
 		"credentials", "api-keys", "tokens", "connection-strings", "urls",
 		"env-dump", "tool-output", "base64", "context-keyword", "usernames",
-		"internal-hostnames", "near-misses",
+		"internal-hostnames", "config", "near-misses",
 	}
 	for _, top := range requiredTop {
 		if topCounts[top] < 2 {
@@ -349,10 +349,28 @@ func TestValidateRejectsMalformedCases(t *testing.T) {
 		{"synthetic-secret-too-short", mutate(func(c *Case) {
 			c.SyntheticSecrets = []string{"abc"}
 		}), "too short"},
+		{"synthetic-secret-too-short-five", mutate(func(c *Case) {
+			c.Prompt = "The password is SYNTHVALUE123 abcde for the synthetic example."
+			c.SyntheticSecrets = []string{"abcde"}
+		}), "minimum 6 characters"},
 		{"synthetic-secret-is-placeholder", mutate(func(c *Case) {
 			c.Prompt = "Example [REDACTED:password] SYNTHVALUE123"
 			c.SyntheticSecrets = []string{"[REDACTED:password]"}
 		}), "must be a synthetic value, not a placeholder"},
+		{"synthetic-secret-overlaps-placeholder-vocabulary", mutate(func(c *Case) {
+			c.SyntheticSecrets = []string{"password"}
+		}), "overlaps the placeholder vocabulary"},
+		{"synthetic-secret-overlaps-placeholder-substring", mutate(func(c *Case) {
+			c.Prompt = "The password is SYNTHVALUE123 for the synthetic example api-key."
+			c.SyntheticSecrets = []string{"api-key"}
+		}), "overlaps the placeholder vocabulary"},
+		{"synthetic-secret-overlaps-marker-word", mutate(func(c *Case) {
+			c.SyntheticSecrets = []string{"example"}
+		}), "overlaps a synthetic marker word"},
+		{"synthetic-secret-overlaps-marker-substring", mutate(func(c *Case) {
+			c.Prompt = "The password is SYNTHVALUE123 for the synthetic fixture example."
+			c.SyntheticSecrets = []string{"fixtur"}
+		}), "overlaps a synthetic marker word"},
 	}
 
 	for _, tt := range tests {
@@ -368,6 +386,58 @@ func TestValidateRejectsMalformedCases(t *testing.T) {
 				t.Errorf("Validate error leaked a prompt/synthetic value: %q", err.Error())
 			}
 		})
+	}
+}
+
+func TestSurvivedSyntheticSecretsIgnoresPlaceholderText(t *testing.T) {
+	if got := stripPlaceholders("a[REDACTED:api-key]b[REDACTED:secret]c"); got != "abc" {
+		t.Errorf("stripPlaceholders = %q, want %q", got, "abc")
+	}
+	// A synthetic literal that happens to be a substring of placeholder text
+	// must not count as surviving redaction.
+	if got := survivedSyntheticSecrets("[REDACTED:password]", []string{"password"}); got != 0 {
+		t.Errorf("survivedSyntheticSecrets(placeholder, password) = %d, want 0", got)
+	}
+	if got := survivedSyntheticSecrets("[REDACTED:api-key] and CORPUS-SECRET", []string{"CORPUS-SECRET"}); got != 1 {
+		t.Errorf("survivedSyntheticSecrets = %d, want 1", got)
+	}
+	if got := survivedSyntheticSecrets("plain text snippet", []string{"plain"}); got != 1 {
+		t.Errorf("survivedSyntheticSecrets(plain) = %d, want 1", got)
+	}
+}
+
+func TestValidateErrorDoesNotEchoOverlapValues(t *testing.T) {
+	cases := []Case{
+		{
+			ID:                   "credentials/echo-check",
+			Category:             "credentials/password",
+			Description:          "synthetic example",
+			Prompt:               "The password is SYNTHVALUE123 for the synthetic example password.",
+			ExpectedPlaceholders: map[string]int{"password": 1},
+			SyntheticSecrets:     []string{"password"},
+		},
+		{
+			ID:                   "credentials/echo-check-marker",
+			Category:             "credentials/password",
+			Description:          "synthetic example",
+			Prompt:               "The password is SYNTHVALUE123 for the synthetic example.",
+			ExpectedPlaceholders: map[string]int{"password": 1},
+			SyntheticSecrets:     []string{"example"},
+		},
+	}
+	for _, c := range cases {
+		err := Validate([]Case{c})
+		if err == nil {
+			t.Fatalf("%s: Validate = nil, want error", c.ID)
+		}
+		for _, secret := range c.SyntheticSecrets {
+			if strings.Contains(err.Error(), secret) {
+				t.Errorf("%s: Validate error echoes synthetic secret %q: %v", c.ID, secret, err)
+			}
+		}
+		if strings.Contains(err.Error(), "SYNTHVALUE123") {
+			t.Errorf("%s: Validate error echoes prompt value: %v", c.ID, err)
+		}
 	}
 }
 

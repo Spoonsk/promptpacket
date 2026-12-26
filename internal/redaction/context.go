@@ -10,25 +10,44 @@ import (
 // (password, token, api key, username, host, ...) next to a value and redact
 // the value only, keeping the label so review signal survives.
 
-// phraseValuePattern matches a quoted (double, single, backtick) or unquoted
-// value at the end of a phrase. It has four capture groups.
-const phraseValuePattern = `(?:\x60([^\x60\r\n]+)\x60|"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"'\x60()\[\]{}<>]+))`
+// phraseConnector matches the text between a keyword and its value:
+//
+//	keyword is X / keyword is: X / keyword is : X / keyword: X
+//	keyword for <label> is X / keyword to <label> is X / keyword for <label>: X
+const phraseConnector = `(?:[ \t]*(?:(?:is|was|are)[ \t]*:?|:)[ \t]*|[ \t]+(?:for|to)[ \t]+[^\r\n]{1,80}?(?:[ \t]+(?:is|was|are)[ \t]*:?[ \t]*|[ \t]*:[ \t]*))`
+
+func phraseRegex(keywords string) *regexp.Regexp {
+	return regexp.MustCompile(`(?i)\b(?:the[ \t]+|my[ \t]+|our[ \t]+|your[ \t]+)?(?:` + keywords + `)` + phraseConnector)
+}
 
 var (
-	reEnvAssignment     = regexp.MustCompile(`\b([A-Z][A-Z0-9_]{2,})[ \t]*=[ \t]*(?:"([^"\r\n]*)"|'([^'\r\n]*)'|([^\s"'\r\n]+))`)
-	reGeneralAssignment = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_.-]*)[ \t]*(?::|=)[ \t]*(?:"([^"\r\n]*)"|'([^'\r\n]*)'|([^\s"'\x60\r\n\)\]\}]+))`)
-	reJSONPair          = regexp.MustCompile(`"([A-Za-z0-9_.-]+)"[ \t]*:[ \t]*"((?:[^"\\\r\n]|\\.)*)"`)
-	reQueryParam        = regexp.MustCompile(`(?i)([?&]([A-Za-z0-9_.-]+)[ \t]*=)([^&\s'"#\r\n]+)`)
-	reAuthHeader        = regexp.MustCompile(`(?i)\b((?:proxy-)?authorization|x-api-key|x-auth-token|x-access-token|x-api-token|x-secret|cookie|set-cookie)[ \t]*:[ \t]*([^\r\n"']+)`)
+	rePhrasePassword = phraseRegex(`password|passwd|passphrase|pwd`)
+	rePhraseAPIKey   = phraseRegex(`api[ \t-]*key|apikey|access[ \t-]*key|secret[ \t-]*key`)
+	rePhraseToken    = phraseRegex(`bearer[ \t-]*token|auth[ \t-]*token|access[ \t-]*token|refresh[ \t-]*token|session[ \t-]*token|token`)
+	rePhraseSecret   = phraseRegex(`client[ \t-]*secret|secret`)
+	rePhrasePrivKey  = phraseRegex(`private[ \t-]*key`)
+	rePhraseCred     = phraseRegex(`credentials?`)
+	rePhraseUsername = phraseRegex(`username|user[ \t-]*name|user|login`)
+	rePhraseHostname = phraseRegex(`hostname|host|server`)
 
-	rePhrasePassword = regexp.MustCompile(`(?i)\b(?:the[ \t]+|my[ \t]+|our[ \t]+|your[ \t]+)?(password|passwd|passphrase|pwd)[ \t]*(?:is|was|are|:)[ \t]*` + phraseValuePattern)
-	rePhraseAPIKey   = regexp.MustCompile(`(?i)\b(?:the[ \t]+|my[ \t]+|our[ \t]+|your[ \t]+)?(api[ \t-]*key|apikey|access[ \t-]*key|secret[ \t-]*key)[ \t]*(?:is|was|are|:)[ \t]*` + phraseValuePattern)
-	rePhraseToken    = regexp.MustCompile(`(?i)\b(?:the[ \t]+|my[ \t]+|our[ \t]+|your[ \t]+)?(bearer[ \t-]*token|auth[ \t-]*token|access[ \t-]*token|refresh[ \t-]*token|session[ \t-]*token|token)[ \t]*(?:is|was|are|:)[ \t]*` + phraseValuePattern)
-	rePhraseSecret   = regexp.MustCompile(`(?i)\b(?:the[ \t]+|my[ \t]+|our[ \t]+|your[ \t]+)?(client[ \t-]*secret|secret)[ \t]*(?:is|was|are|:)[ \t]*` + phraseValuePattern)
-	rePhrasePrivKey  = regexp.MustCompile(`(?i)\b(?:the[ \t]+|my[ \t]+|our[ \t]+|your[ \t]+)?(private[ \t-]*key)[ \t]*(?:is|was|are|:)[ \t]*` + phraseValuePattern)
-	rePhraseCred     = regexp.MustCompile(`(?i)\b(?:the[ \t]+|my[ \t]+|our[ \t]+|your[ \t]+)?(credentials?)[ \t]*(?:is|was|are|:)[ \t]*` + phraseValuePattern)
-	rePhraseUsername = regexp.MustCompile(`(?i)\b(?:the[ \t]+|my[ \t]+|our[ \t]+|your[ \t]+)?(username|user[ \t-]*name|login)[ \t]*(?:is|was|are|:)[ \t]*` + phraseValuePattern)
-	rePhraseHostname = regexp.MustCompile(`(?i)\b(?:the[ \t]+|my[ \t]+|our[ \t]+|your[ \t]+)?(hostname|host|server)[ \t]*(?:is|was|are|:)[ \t]*` + phraseValuePattern)
+	rePhraseLogInAs         = regexp.MustCompile(`(?i)\b(?:log[ \t]*in|login|sign[ \t]*in|signin)[ \t]+as[ \t]+`)
+	reSQLPasswordPrefix     = regexp.MustCompile(`(?i)\b(?:password|passwd)[ \t]+`)
+	reSQLIdentifiedByPrefix = regexp.MustCompile(`(?i)\bidentified[ \t]+by[ \t]+`)
+
+	reAuthHeader     = regexp.MustCompile(`(?i)\b((?:proxy-)?authorization|x-api-key|x-auth-token|x-access-token|x-api-token|x-secret|cookie|set-cookie)[ \t]*:[ \t]*([^\r\n"']+)`)
+	reQueryParam     = regexp.MustCompile(`(?i)([?&]([A-Za-z0-9_.-]+)[ \t]*=)([^&\s'"#\r\n]+)`)
+	reJSONPair       = regexp.MustCompile(`"([A-Za-z0-9_.-]+)"[ \t]*:[ \t]*"((?:[^"\\\r\n]|\\.)*)"`)
+	reJSONNumber     = regexp.MustCompile(`"([A-Za-z0-9_.-]+)"[ \t]*:[ \t]*(-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)`)
+	reXMLElement     = regexp.MustCompile(`<([A-Za-z_][A-Za-z0-9_.-]*)(?:[ \t][^>]*)?>([^<\r\n]+)</([A-Za-z_][A-Za-z0-9_.-]*)[ \t]*>`)
+	reAssignmentHead = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_.-]*)[ \t]*(:[ \t]*=|->|=>|:|=)[ \t]*`)
+
+	reSshpassFlag     = regexp.MustCompile(`(?i)\bsshpass\b[^\r\n]*?[ \t]-p[ \t]*=?[ \t]*`)
+	reMySQLFlag       = regexp.MustCompile(`(?i)\b(?:mysql(?:dump|admin)?|mariadb)\b[^\r\n]*?[ \t]-p[ \t]*=?[ \t]*`)
+	reDockerLoginFlag = regexp.MustCompile(`(?i)\bdocker[ \t]+login\b[^\r\n]*?[ \t](?:-p[ \t]*=?[ \t]*|--password(?:[ \t]*=[ \t]*|[ \t]+))`)
+	reNpmAuthTokenSet = regexp.MustCompile(`(?i)\bnpm[ \t]+(?:config[ \t]+)?set\b[^\r\n]*?:_authToken[ \t]*(?:=[ \t]*)?`)
+
+	reNameField  = regexp.MustCompile(`(?i)(?:^|[\s\-])name[ \t]*:[ \t]*["']?([A-Za-z0-9_.-]+)["']?`)
+	reValueField = regexp.MustCompile(`(?i)\bvalue[ \t]*:[ \t]*`)
 )
 
 // Context-rule priorities inside tier 2. Higher wins on overlap.
@@ -36,20 +55,16 @@ const (
 	prioHeader        = 100
 	prioQueryParam    = 95
 	prioJSONPair      = 90
+	prioXML           = 88
+	prioSQL           = 86
+	prioCommandFlag   = 85
+	prioNameValue     = 85
 	prioPhrase        = 80
 	prioEnvAssignment = 75
 	prioAssignment    = 70
 )
 
 func collectContextKeywords(text string, out *[]span) {
-	emitValue := func(loc []int, groups []int, typ Type, priority int) {
-		value, start, end, ok := pickValue(text, loc, groups)
-		if !ok || strings.TrimSpace(value) == "" || containsPlaceholder(value) {
-			return
-		}
-		*out = append(*out, span{start, end, typ, tierContext, priority})
-	}
-
 	// Authorization / API-key / cookie headers: redact the value after the
 	// colon (the scheme word and header name survive). When a known-format
 	// match sits inside the value (Bearer/Basic/JWT/provider key), the tier-1
@@ -61,7 +76,6 @@ func collectContextKeywords(text string, out *[]span) {
 		if !ok || containsPlaceholder(value) {
 			continue
 		}
-		// Trim trailing horizontal whitespace from the value span.
 		for end > start && (text[end-1] == ' ' || text[end-1] == '\t') {
 			end--
 		}
@@ -79,82 +93,657 @@ func collectContextKeywords(text string, out *[]span) {
 		if !ok {
 			continue
 		}
-		emitValue(loc, []int{3}, typ, prioQueryParam)
+		emitValue(text, loc, []int{3}, typ, prioQueryParam, out)
 	}
 
-	// JSON string pairs: "password": "..." keeps the key and redacts the
-	// value inside the quotes.
+	// JSON string pairs (including escaped quotes): "password": "..." keeps
+	// the key and redacts the value inside the quotes.
 	for _, loc := range reJSONPair.FindAllStringSubmatchIndex(text, -1) {
 		key := text[loc[2]:loc[3]]
-		typ, ok := classifyKey(key, false)
+		typ, ok := classifyKey(key, isEnvStyleKey(key))
 		if !ok {
 			continue
 		}
-		emitValue(loc, []int{2}, typ, prioJSONPair)
+		emitValue(text, loc, []int{2}, typ, prioJSONPair, out)
 	}
 
-	// Natural-language phrases: "the password is ...", "my token is ...".
-	addPhraseMatches(text, rePhrasePassword, func(string) (Type, bool) { return TypePassword, true }, out)
-	addPhraseMatches(text, rePhraseAPIKey, func(string) (Type, bool) { return TypeAPIKey, true }, out)
-	addPhraseMatches(text, rePhraseToken, func(string) (Type, bool) { return TypeToken, true }, out)
-	addPhraseMatches(text, rePhraseSecret, func(string) (Type, bool) { return TypeSecret, true }, out)
-	addPhraseMatches(text, rePhrasePrivKey, func(string) (Type, bool) { return TypePrivateKey, true }, out)
-	addPhraseMatches(text, rePhraseCred, func(string) (Type, bool) { return TypeCredential, true }, out)
-	addPhraseMatches(text, rePhraseUsername, func(string) (Type, bool) { return TypeUsername, true }, out)
-	addPhraseMatches(text, rePhraseHostname, func(keyword string) (Type, bool) {
-		return TypeHostname, true
-	}, out)
-
-	// Uppercase .env / shell export assignments: KEY=value (value only; quotes
-	// stay). Bare PWD is a working directory, not a password, and is skipped.
-	for _, loc := range reEnvAssignment.FindAllStringSubmatchIndex(text, -1) {
+	// Numeric JSON values for sensitive keys: "password": 12345.
+	for _, loc := range reJSONNumber.FindAllStringSubmatchIndex(text, -1) {
 		key := text[loc[2]:loc[3]]
-		typ, ok := classifyKey(key, true)
+		typ, ok := classifyKey(key, isEnvStyleKey(key))
 		if !ok {
 			continue
 		}
-		emitValue(loc, []int{2, 3, 4}, typ, prioEnvAssignment)
+		emitValue(text, loc, []int{2}, typ, prioJSONPair, out)
 	}
 
-	// General key/value assignments: YAML, config files, code constants and
-	// lowercase env names (db_password=..., password: ..., "api_key"=...).
-	// All-uppercase env-style keys are left to the rule above.
-	for _, loc := range reGeneralAssignment.FindAllStringSubmatchIndex(text, -1) {
-		key := text[loc[2]:loc[3]]
-		if isEnvStyleKey(key) {
+	// Simple XML elements: <password>...</password>. Opening and closing tag
+	// names must match; the element content is redacted with the tag's type.
+	for _, loc := range reXMLElement.FindAllStringSubmatchIndex(text, -1) {
+		openTag := text[loc[2]:loc[3]]
+		closeTag := text[loc[6]:loc[7]]
+		if openTag != closeTag {
 			continue
 		}
-		typ, ok := classifyKey(key, false)
+		typ, ok := classifyKey(openTag, isEnvStyleKey(openTag))
 		if !ok {
 			continue
 		}
-		emitValue(loc, []int{2, 3, 4}, typ, prioAssignment)
+		start, end := loc[4], loc[5]
+		if end <= start || strings.TrimSpace(text[start:end]) == "" || containsPlaceholder(text[start:end]) {
+			continue
+		}
+		*out = append(*out, span{start, end, typ, tierContext, prioXML})
 	}
+
+	// Natural-language / connector phrases.
+	addPhraseMatches(text, rePhrasePassword, TypePassword, out)
+	addPhraseMatches(text, rePhraseAPIKey, TypeAPIKey, out)
+	addPhraseMatches(text, rePhraseToken, TypeToken, out)
+	addPhraseMatches(text, rePhraseSecret, TypeSecret, out)
+	addPhraseMatches(text, rePhrasePrivKey, TypePrivateKey, out)
+	addPhraseMatches(text, rePhraseCred, TypeCredential, out)
+	addPhraseMatches(text, rePhraseUsername, TypeUsername, out)
+	addPhraseMatches(text, rePhraseHostname, TypeHostname, out)
+	addPhraseMatches(text, rePhraseLogInAs, TypeUsername, out)
+
+	// SQL password clauses: PASSWORD '<value>' and IDENTIFIED BY "<value>".
+	for _, loc := range reSQLPasswordPrefix.FindAllStringIndex(text, -1) {
+		pos := loc[1]
+		if pos >= len(text) || (text[pos] != '\'' && text[pos] != '"') {
+			continue
+		}
+		start, end, _, ok := scanQuotedValue(text, pos, len(text))
+		if !ok || end <= start || containsPlaceholder(text[start:end]) {
+			continue
+		}
+		*out = append(*out, span{start, end, TypePassword, tierContext, prioSQL})
+	}
+	for _, loc := range reSQLIdentifiedByPrefix.FindAllStringIndex(text, -1) {
+		start, end, _, ok := scanPhraseValue(text, loc[1])
+		if !ok || end <= start || containsPlaceholder(text[start:end]) {
+			continue
+		}
+		*out = append(*out, span{start, end, TypePassword, tierContext, prioSQL})
+	}
+
+	// Command-line password/token flags.
+	addFlagMatches(text, reSshpassFlag, TypePassword, false, out)
+	addFlagMatches(text, reMySQLFlag, TypePassword, false, out)
+	addFlagMatches(text, reDockerLoginFlag, TypePassword, false, out)
+	addFlagMatches(text, reNpmAuthTokenSet, TypeToken, true, out)
+
+	// YAML name/value split items: "name: DB_PASSWORD" / "value: <value>".
+	collectNameValuePairs(text, out)
+
+	// Key/value assignments (env, YAML, JSON-ish, code, Go :=, arrows, SQL
+	// boundary newline/block scalars).
+	collectAssignments(text, out)
 }
 
-func addPhraseMatches(text string, re *regexp.Regexp, resolve func(string) (Type, bool), out *[]span) {
-	for _, loc := range re.FindAllStringSubmatchIndex(text, -1) {
-		keyword := text[loc[2]:loc[3]]
-		typ, ok := resolve(keyword)
+func emitValue(text string, loc []int, groups []int, typ Type, priority int, out *[]span) {
+	value, start, end, ok := pickValue(text, loc, groups)
+	if !ok || strings.TrimSpace(value) == "" || containsPlaceholder(value) {
+		return
+	}
+	*out = append(*out, span{start, end, typ, tierContext, priority})
+}
+
+func addPhraseMatches(text string, re *regexp.Regexp, typ Type, out *[]span) {
+	for _, loc := range re.FindAllStringIndex(text, -1) {
+		// Do not treat the ':' of ':=' (Go short declaration) or '=>' as a
+		// phrase connector; the assignment rules own those delimiters.
+		if loc[1] < len(text) && (text[loc[1]] == '=' || text[loc[1]] == '>') &&
+			strings.HasSuffix(strings.TrimRight(text[loc[0]:loc[1]], " \t"), ":") {
+			continue
+		}
+		start, end, _, ok := scanPhraseValue(text, loc[1])
 		if !ok {
 			continue
 		}
-		value, start, end, found := pickValue(text, loc, []int{2, 3, 4, 5})
-		if !found || strings.TrimSpace(value) == "" || containsPlaceholder(value) {
+		value := text[start:end]
+		if strings.TrimSpace(value) == "" || containsPlaceholder(value) {
 			continue
 		}
 		if typ == TypeHostname && !looksLikeHostnameValue(value) {
 			continue
 		}
-		// Trailing sentence punctuation is not part of the phrase's value.
-		for end > start && strings.ContainsRune(".,;:!?", rune(text[end-1])) {
-			end--
+		*out = append(*out, span{start, end, typ, tierContext, prioPhrase})
+	}
+}
+
+func addFlagMatches(text string, re *regexp.Regexp, typ Type, allowLeadingHyphen bool, out *[]span) {
+	for _, loc := range re.FindAllStringIndex(text, -1) {
+		start, end, _, quoted, ok := scanFlagValue(text, loc[1])
+		if !ok || end <= start {
+			continue
 		}
+		value := text[start:end]
+		if strings.TrimSpace(value) == "" || containsPlaceholder(value) {
+			continue
+		}
+		if !allowLeadingHyphen && !quoted && strings.HasPrefix(value, "-") {
+			continue
+		}
+		end = trimTrailingURLPunctuation(text, end)
 		if end <= start {
 			continue
 		}
-		*out = append(*out, span{start, end, typ, tierContext, prioPhrase})
+		*out = append(*out, span{start, end, typ, tierContext, prioCommandFlag})
 	}
+}
+
+// scanFlagValue parses a command-line flag's value starting at pos. Quoted
+// values (including spaces, punctuation and escaped quotes) are returned as
+// their interior span; unquoted values run to whitespace or a quote.
+func scanFlagValue(text string, pos int) (start, end, next int, quoted, ok bool) {
+	pos = skipHSpace(text, pos)
+	if pos >= len(text) || text[pos] == '\r' || text[pos] == '\n' {
+		return 0, 0, 0, false, false
+	}
+	if text[pos] == '"' || text[pos] == '\'' || text[pos] == '`' {
+		s, e, n, qok := scanQuotedValue(text, pos, lineEndIndex(text, pos))
+		if !qok {
+			return 0, 0, 0, false, false
+		}
+		return s, e, n, true, true
+	}
+	i := pos
+	for i < len(text) {
+		b := text[i]
+		if b == ' ' || b == '\t' || b == '\r' || b == '\n' || b == '"' || b == '\'' || b == '`' {
+			break
+		}
+		i++
+	}
+	start, end = pos, i
+	for end > start && strings.ContainsRune(".,;", rune(text[end-1])) {
+		end--
+	}
+	if end <= start {
+		return 0, 0, i, false, false
+	}
+	return start, end, i, false, true
+}
+
+// collectNameValuePairs handles YAML list items where a sensitive name is
+// split from its value:
+//
+//   - name: DB_PASSWORD
+//     value: ...
+func collectNameValuePairs(text string, out *[]span) {
+	nameMatches := reNameField.FindAllStringSubmatchIndex(text, -1)
+	for i, loc := range nameMatches {
+		name := text[loc[2]:loc[3]]
+		typ, ok := classifyKey(name, isEnvStyleKey(name))
+		if !ok {
+			continue
+		}
+		searchFrom := loc[1]
+		searchEnd := len(text)
+		if i+1 < len(nameMatches) && nameMatches[i+1][0] < searchEnd {
+			searchEnd = nameMatches[i+1][0]
+		}
+		if searchEnd-searchFrom > 400 {
+			searchEnd = searchFrom + 400
+		}
+		if searchEnd <= searchFrom {
+			continue
+		}
+		vloc := reValueField.FindStringSubmatchIndex(text[searchFrom:searchEnd])
+		if vloc == nil {
+			continue
+		}
+		valuePos := searchFrom + vloc[1]
+		start, end, _, found := scanAssignmentValue(text, valuePos)
+		if !found || end <= start {
+			continue
+		}
+		if strings.TrimSpace(text[start:end]) == "" || containsPlaceholder(text[start:end]) {
+			continue
+		}
+		*out = append(*out, span{start, end, typ, tierContext, prioNameValue})
+	}
+}
+
+// collectAssignments finds key/value assignments. It deliberately allows
+// overlapping matches: when a non-sensitive key such as "config:" or "note:"
+// is followed by a sensitive assignment on the same line, the search resumes
+// after the non-sensitive delimiter instead of consuming the sensitive key as
+// the non-sensitive value.
+func collectAssignments(text string, out *[]span) {
+	pos := 0
+	for pos < len(text) {
+		loc, base, ok := findAssignmentHead(text, pos)
+		if !ok {
+			break
+		}
+		matchStart := base + loc[0]
+		key := text[base+loc[2] : base+loc[3]]
+		delim := text[base+loc[4] : base+loc[5]]
+		headEnd := base + loc[1]
+		envStyle := isEnvStyleKey(key)
+
+		typ, sensitive := classifyKey(key, envStyle)
+		if !sensitive {
+			pos = headEnd
+			if pos <= matchStart {
+				pos = matchStart + 1
+			}
+			continue
+		}
+		if delim == "=" && headEnd < len(text) && text[headEnd] == '=' {
+			// Comparison operator, not an assignment.
+			pos = headEnd + 1
+			continue
+		}
+		// Unquoted colon headers are owned by the header rule (which keeps
+		// scheme words like Bearer/Basic/token intact); assignment parsing is
+		// only needed for quoted header values.
+		if delim == ":" && isHeaderLikeKey(key) {
+			ns := skipHSpace(text, headEnd)
+			if ns >= len(text) || (text[ns] != '"' && text[ns] != '\'' && text[ns] != '`') {
+				pos = headEnd
+				if pos <= matchStart {
+					pos = matchStart + 1
+				}
+				continue
+			}
+		}
+
+		start, end, next, found := scanAssignmentValue(text, headEnd)
+		if found && end > start {
+			if strings.TrimSpace(text[start:end]) != "" && !containsPlaceholder(text[start:end]) {
+				prio := prioAssignment
+				if envStyle {
+					prio = prioEnvAssignment
+				}
+				*out = append(*out, span{start, end, typ, tierContext, prio})
+			}
+		}
+		if next > headEnd {
+			pos = next
+		} else {
+			pos = headEnd
+		}
+		if pos <= matchStart {
+			pos = matchStart + 1
+		}
+	}
+}
+
+func findAssignmentHead(text string, from int) (loc []int, base int, ok bool) {
+	for from < len(text) {
+		loc = reAssignmentHead.FindStringSubmatchIndex(text[from:])
+		if loc == nil {
+			return nil, 0, false
+		}
+		// A slice starting at 'from' sees a synthetic word boundary at the
+		// slice start; reject a match there if the real preceding byte is a
+		// word character.
+		if loc[0] == 0 && from > 0 && isWordByte(text[from-1]) {
+			from++
+			continue
+		}
+		return loc, from, true
+	}
+	return nil, 0, false
+}
+
+func isWordByte(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+func isHeaderLikeKey(key string) bool {
+	switch strings.ToLower(key) {
+	case "authorization", "proxy-authorization", "x-api-key", "x-auth-token",
+		"x-access-token", "x-api-token", "x-secret", "cookie", "set-cookie":
+		return true
+	}
+	return false
+}
+
+// scanAssignmentValue parses a value after an assignment delimiter. It handles
+// same-line quoted/unquoted values, escaped quotes, YAML block scalars, and
+// values placed on the next line after the key.
+func scanAssignmentValue(text string, pos int) (start, end, next int, ok bool) {
+	if pos >= len(text) {
+		return 0, 0, pos, false
+	}
+	if text[pos] == '\r' || text[pos] == '\n' {
+		return scanNextLineValue(text, pos)
+	}
+	return scanSameLineValue(text, pos)
+}
+
+func scanSameLineValue(text string, pos int) (start, end, next int, ok bool) {
+	pos = skipHSpace(text, pos)
+	if pos >= len(text) || text[pos] == '\r' || text[pos] == '\n' {
+		return 0, 0, pos, false
+	}
+	lineEnd := lineEndIndex(text, pos)
+
+	if isBlockScalarLine(text[pos:lineEnd]) {
+		bs, be, bnext, bok := blockScalarSpan(text, pos, indentOfLineContaining(text, pos))
+		if bok {
+			return bs, be, bnext, true
+		}
+		return 0, 0, bnext, false
+	}
+
+	switch text[pos] {
+	case '"', '\'', '`':
+		if s, e, n, ok := scanQuotedValue(text, pos, lineEnd); ok {
+			return s, e, n, true
+		}
+		return 0, 0, pos, false
+	}
+
+	i := pos
+	for i < lineEnd {
+		b := text[i]
+		if b == ' ' || b == '\t' || b == '"' || b == '\'' || b == '`' {
+			break
+		}
+		i++
+	}
+	start, end = pos, i
+	for end > start && strings.ContainsRune(".,;:!?", rune(text[end-1])) {
+		end--
+	}
+	if end <= start {
+		return 0, 0, i, false
+	}
+	return start, end, i, true
+}
+
+// scanNextLineValue handles a sensitive key whose value starts on the next
+// non-empty line (YAML style). A following sensitive assignment is not eaten
+// as the value.
+func scanNextLineValue(text string, pos int) (start, end, next int, ok bool) {
+	p := pos
+	for p < len(text) && (text[p] == '\r' || text[p] == '\n' || text[p] == ' ' || text[p] == '\t') {
+		p++
+	}
+	if p >= len(text) {
+		return 0, 0, len(text), false
+	}
+	lineStart := p
+	lineEnd := lineEndIndex(text, lineStart)
+	trimmed := strings.TrimSpace(text[lineStart:lineEnd])
+	if trimmed == "" {
+		return 0, 0, skipNewline(text, lineEnd), false
+	}
+	if isBlockScalarLine(trimmed) {
+		bs, be, bnext, bok := blockScalarSpan(text, lineStart, indentOfLineContaining(text, lineStart))
+		if bok {
+			return bs, be, bnext, true
+		}
+		return 0, 0, bnext, false
+	}
+	// Do not consume a following sensitive assignment as this key's value.
+	if loc := reAssignmentHead.FindStringSubmatchIndex(text[lineStart:]); loc != nil && loc[0] == 0 {
+		candidate := text[lineStart+loc[2] : lineStart+loc[3]]
+		if _, sensitive := classifyKey(candidate, isEnvStyleKey(candidate)); sensitive {
+			return 0, 0, lineStart, false
+		}
+	}
+	switch text[lineStart] {
+	case '"', '\'', '`':
+		if s, e, n, ok := scanQuotedValue(text, lineStart, lineEnd); ok {
+			return s, e, n, true
+		}
+	}
+	end = lineEnd
+	for end > lineStart && (text[end-1] == ' ' || text[end-1] == '\t' || text[end-1] == '\r') {
+		end--
+	}
+	if end <= lineStart {
+		return 0, 0, lineEnd, false
+	}
+	return lineStart, end, lineEnd, true
+}
+
+func scanPhraseValue(text string, pos int) (start, end, next int, ok bool) {
+	pos = skipHSpace(text, pos)
+	if pos >= len(text) || text[pos] == '\r' || text[pos] == '\n' {
+		return 0, 0, 0, false
+	}
+	if text[pos] == '(' {
+		close := findClosingParen(text, pos)
+		if close < 0 {
+			return 0, 0, 0, false
+		}
+		inner := skipHSpace(text, pos+1)
+		if inner < close {
+			if s, e, n, ok2 := scanPhraseValueBounded(text, inner, close); ok2 {
+				if skipHSpace(text, n) == close {
+					return s, e, close + 1, true
+				}
+			}
+			e := close
+			for e > inner && (text[e-1] == ' ' || text[e-1] == '\t') {
+				e--
+			}
+			if e > inner {
+				return inner, e, close + 1, true
+			}
+		}
+		return 0, 0, 0, false
+	}
+	return scanPhraseValueBounded(text, pos, len(text))
+}
+
+func scanPhraseValueBounded(text string, pos, bound int) (start, end, next int, ok bool) {
+	pos = skipHSpace(text, pos)
+	if pos >= bound || pos >= len(text) {
+		return 0, 0, 0, false
+	}
+	switch text[pos] {
+	case '\r', '\n':
+		return 0, 0, 0, false
+	case '"', '\'', '`':
+		return scanQuotedValue(text, pos, bound)
+	}
+	i := pos
+	for i < bound && i < len(text) {
+		b := text[i]
+		if b == '\r' || b == '\n' || b == ' ' || b == '\t' || b == '"' || b == '\'' || b == '`' ||
+			b == '(' || b == ')' || b == '[' || b == ']' || b == '{' || b == '}' || b == '<' || b == '>' {
+			break
+		}
+		i++
+	}
+	start, end = pos, i
+	for end > start && strings.ContainsRune(".,;:!?", rune(text[end-1])) {
+		end--
+	}
+	if end <= start {
+		return 0, 0, 0, false
+	}
+	if isBlockScalarIndicator(text[start:end]) {
+		return 0, 0, 0, false
+	}
+	return start, end, i, true
+}
+
+// scanQuotedValue scans a quoted string starting at the opening quote and
+// returns the interior span. Backslash escapes and doubled quote characters
+// stay part of the value so an escaped quote never leaks the tail.
+func scanQuotedValue(text string, pos, bound int) (start, end, next int, ok bool) {
+	if pos >= bound || pos >= len(text) {
+		return 0, 0, 0, false
+	}
+	quote := text[pos]
+	if quote != '"' && quote != '\'' && quote != '`' {
+		return 0, 0, 0, false
+	}
+	i := pos + 1
+	for i < bound && i < len(text) {
+		c := text[i]
+		if c == '\r' || c == '\n' {
+			return 0, 0, 0, false
+		}
+		if c == '\\' && i+1 < bound && i+1 < len(text) {
+			i += 2
+			continue
+		}
+		if c == quote {
+			if i+1 < bound && i+1 < len(text) && text[i+1] == quote {
+				i += 2
+				continue
+			}
+			if i <= pos+1 {
+				return 0, 0, 0, false
+			}
+			return pos + 1, i, i + 1, true
+		}
+		i++
+	}
+	return 0, 0, 0, false
+}
+
+func findClosingParen(text string, open int) int {
+	depth := 0
+	var quote byte
+	for i := open; i < len(text); i++ {
+		c := text[i]
+		if c == '\r' || c == '\n' {
+			return -1
+		}
+		if quote != 0 {
+			if c == '\\' && i+1 < len(text) {
+				i++
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '"', '\'', '`':
+			quote = c
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func blockScalarSpan(text string, indicatorPos, parentIndent int) (start, end, next int, ok bool) {
+	lineEnd := lineEndIndex(text, indicatorPos)
+	p := skipNewline(text, lineEnd)
+	contentStart, contentEnd := -1, -1
+	lastNext := p
+	for p < len(text) {
+		lineStart := p
+		le := lineEndIndex(text, lineStart)
+		line := text[lineStart:le]
+		trimmed := strings.TrimSpace(line)
+		nextLine := skipNewline(text, le)
+		if trimmed == "" {
+			p = nextLine
+			lastNext = nextLine
+			continue
+		}
+		indent := 0
+		for indent < len(line) && (line[indent] == ' ' || line[indent] == '\t') {
+			indent++
+		}
+		if indent <= parentIndent {
+			lastNext = lineStart
+			break
+		}
+		contentBegin := lineStart + indent
+		contentFinish := le
+		for contentFinish > contentBegin && (text[contentFinish-1] == ' ' || text[contentFinish-1] == '\t') {
+			contentFinish--
+		}
+		if contentBegin < contentFinish {
+			if contentStart < 0 {
+				contentStart = contentBegin
+			}
+			contentEnd = contentFinish
+		}
+		p = nextLine
+		lastNext = nextLine
+	}
+	if contentStart < 0 || contentEnd <= contentStart {
+		if lastNext <= indicatorPos {
+			lastNext = lineEnd
+		}
+		return 0, 0, lastNext, false
+	}
+	return contentStart, contentEnd, lastNext, true
+}
+
+func isBlockScalarIndicator(s string) bool {
+	if s == "" || (s[0] != '|' && s[0] != '>') {
+		return false
+	}
+	rest := s[1:]
+	for len(rest) > 0 && (rest[0] == '+' || rest[0] == '-' || (rest[0] >= '0' && rest[0] <= '9')) {
+		rest = rest[1:]
+	}
+	return strings.TrimSpace(rest) == ""
+}
+
+// isBlockScalarLine is like isBlockScalarIndicator but also accepts a trailing
+// YAML comment after the indicator ("| # comment").
+func isBlockScalarLine(s string) bool {
+	t := strings.TrimSpace(s)
+	if t == "" || (t[0] != '|' && t[0] != '>') {
+		return false
+	}
+	rest := t[1:]
+	for len(rest) > 0 && (rest[0] == '+' || rest[0] == '-' || (rest[0] >= '0' && rest[0] <= '9')) {
+		rest = rest[1:]
+	}
+	rest = strings.TrimSpace(rest)
+	return rest == "" || strings.HasPrefix(rest, "#")
+}
+
+func skipHSpace(text string, pos int) int {
+	for pos < len(text) && (text[pos] == ' ' || text[pos] == '\t') {
+		pos++
+	}
+	return pos
+}
+
+func lineEndIndex(text string, pos int) int {
+	i := pos
+	for i < len(text) && text[i] != '\r' && text[i] != '\n' {
+		i++
+	}
+	return i
+}
+
+func skipNewline(text string, i int) int {
+	if i < len(text) && text[i] == '\r' {
+		i++
+	}
+	if i < len(text) && text[i] == '\n' {
+		i++
+	}
+	return i
+}
+
+func indentOfLineContaining(text string, pos int) int {
+	start := pos
+	for start > 0 && text[start-1] != '\n' && text[start-1] != '\r' {
+		start--
+	}
+	n := 0
+	for start+n < len(text) && (text[start+n] == ' ' || text[start+n] == '\t') {
+		n++
+	}
+	return n
 }
 
 // pickValue returns the first matched capture group among groups (1-based
@@ -252,12 +841,14 @@ func splitKeyTokens(key string) []string {
 // classifyKey maps a label (env var name, config key, JSON key, header-ish
 // name) to a placeholder type when it reads as sensitive. skipBarePWD is set
 // for env-style keys because a bare PWD variable is the shell working
-// directory.
+// directory. Concatenated uppercase names (PGPASSWORD, DBPASSWORD, DBHOST,
+// SECRETKEY, CLIENTSECRET, PGUSER) are classified too.
 func classifyKey(key string, skipBarePWD bool) (Type, bool) {
 	tokens := splitKeyTokens(key)
 	if len(tokens) == 0 {
 		return "", false
 	}
+	joined := strings.Join(tokens, "")
 	has := func(want ...string) bool {
 		for _, t := range tokens {
 			for _, w := range want {
@@ -276,25 +867,39 @@ func classifyKey(key string, skipBarePWD bool) (Type, bool) {
 		}
 		return false
 	}
-	hasPassword := has("password", "passwd", "passphrase", "pass") ||
-		(has("pwd") && !(skipBarePWD && len(tokens) == 1))
+	hasJoined := func(want ...string) bool {
+		for _, w := range want {
+			if strings.Contains(joined, w) {
+				return true
+			}
+		}
+		return false
+	}
+
+	barePWD := skipBarePWD && len(tokens) == 1 && joined == "pwd"
+	hasPassword := has("password", "passwd", "passphrase", "pass") || (has("pwd") && !barePWD) ||
+		hasJoined("password", "passwd", "passphrase") || (strings.Contains(joined, "pwd") && !barePWD)
+	hasAuth := has("token", "tokens", "session", "cookie", "auth", "authorization", "authorisation") ||
+		hasPair("auth", "token") ||
+		hasJoined("token", "session", "cookie", "authorization", "authorisation") ||
+		(strings.Contains(joined, "auth") && !strings.HasPrefix(joined, "author"))
 
 	switch {
 	case hasPassword:
 		return TypePassword, true
-	case hasPair("private", "key"):
+	case has("private", "privatekey") || hasPair("private", "key") || hasJoined("privatekey"):
 		return TypePrivateKey, true
-	case has("secret", "secrets"):
+	case has("secret", "secrets") || hasJoined("secret"):
 		return TypeSecret, true
-	case hasPair("api", "key") || hasPair("access", "key") || has("apikey", "accesskey"):
+	case hasPair("api", "key") || hasPair("access", "key") || has("apikey", "accesskey") || hasJoined("apikey", "accesskey"):
 		return TypeAPIKey, true
-	case has("credential", "credentials"):
+	case has("credential", "credentials") || hasJoined("credential"):
 		return TypeCredential, true
-	case has("token", "tokens", "session", "cookie", "auth"):
+	case hasAuth:
 		return TypeToken, true
-	case has("username") || hasPair("user", "name") || has("user", "users", "login"):
+	case has("username", "user", "users", "login") || hasPair("user", "name") || hasJoined("username", "user", "login"):
 		return TypeUsername, true
-	case has("hostname") || has("host", "hosts"):
+	case has("hostname", "host", "hosts") || hasJoined("hostname", "host"):
 		return TypeHostname, true
 	default:
 		return "", false

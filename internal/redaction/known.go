@@ -35,14 +35,17 @@ var providerKeyPatterns = []*regexp.Regexp{
 }
 
 var (
-	reJWT              = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)
-	reBearer           = regexp.MustCompile(`(?i)\bbearer[ \t]+([A-Za-z0-9._~+/=-]{8,})`)
-	reBasicHeader      = regexp.MustCompile(`(?i)\b(?:proxy-)?authorization[ \t]*:[ \t]*basic[ \t]+([A-Za-z0-9+/=]{8,})`)
-	reBasicBare        = regexp.MustCompile(`(?i)\bbasic[ \t]+([A-Za-z0-9+/=]{12,})`)
-	reCurlUser         = regexp.MustCompile(`(?i)\bcurl\b[^\r\n]*?[ \t](?:-u|--user)(?:[ \t]+|=)["']?([^\[\]\s"']+)`)
-	reConnectionURI    = regexp.MustCompile(`(?i)\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|mssql|sqlserver|clickhouse|oracle|jdbc:[a-z0-9]+|cockroachdb|neo4j(?:\+s)?|cassandra|couchdb|elasticsearch|memcached|influxdb)://[^\s'"<>\x60)\]]+`)
-	reKeyValueConn     = regexp.MustCompile(`(?i)[A-Za-z_][A-Za-z0-9 _-]*[ \t]*=[ \t]*[^;\r\n'"]+(?:;[ \t]*[A-Za-z_][A-Za-z0-9 _-]*[ \t]*=[ \t]*[^;\r\n'"]+)+`)
-	reCredentialedURL  = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^/\s:@'"<>\x60]+:[^/\s@'"<>\x60]+@[^\s'"<>\x60)\]]+`)
+	reJWT           = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)
+	reBearer        = regexp.MustCompile(`(?i)\bbearer[ \t]+([A-Za-z0-9._~+/=-]{8,})`)
+	reBasicHeader   = regexp.MustCompile(`(?i)\b(?:proxy-)?authorization[ \t]*:[ \t]*basic[ \t]+([A-Za-z0-9+/=]{8,})`)
+	reBasicBare     = regexp.MustCompile(`(?i)\bbasic[ \t]+([A-Za-z0-9+/=]{8,})`)
+	reCurlUserShort = regexp.MustCompile(`(?i)\bcurl\b[^\r\n]*?[ \t]-u[ \t]*=?[ \t]*`)
+	reCurlUserLong  = regexp.MustCompile(`(?i)\bcurl\b[^\r\n]*?[ \t]--user(?:[ \t]*=[ \t]*|[ \t]+)`)
+	reConnectionURI = regexp.MustCompile(`(?i)\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|mssql|sqlserver|clickhouse|oracle|jdbc:[a-z0-9]+|cockroachdb|neo4j(?:\+s)?|cassandra|couchdb|elasticsearch|memcached|influxdb)://[^\s'"<>\x60)\]]+`)
+	reKeyValueConn  = regexp.MustCompile(`(?i)[A-Za-z_][A-Za-z0-9 _-]*[ \t]*=[ \t]*[^;\r\n'"]+(?:;[ \t]*[A-Za-z_][A-Za-z0-9 _-]*[ \t]*=[ \t]*[^;\r\n'"]+)+`)
+	// Credentialed URLs: user:password@ (user may be empty), or token-only
+	// userinfo user@. Both are redacted whole as credentialed-url.
+	reCredentialedURL  = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://(?:[^/\s:@'"<>\x60]*:[^/\s@'"<>\x60]+|[^/\s:@'"<>\x60]+)@[^\s'"<>\x60)\]]+`)
 	reInternalHostname = regexp.MustCompile(`(?i)\b(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:internal|local|corp|lan|intranet|private|localdomain|svc|consul|home\.arpa)\b`)
 	reIPv4             = regexp.MustCompile(`\b\d{1,3}(?:\.\d{1,3}){3}\b`)
 )
@@ -110,16 +113,21 @@ func collectKnownFormats(text string, out *[]span) {
 		*out = append(*out, span{start, end, TypeBasicAuth, tierKnownFormat, prioBasicAuth})
 	}
 
-	for _, loc := range reCurlUser.FindAllStringSubmatchIndex(text, -1) {
-		start, end := loc[2], loc[3]
-		if start < 0 || end <= start {
-			continue
+	for _, re := range []*regexp.Regexp{reCurlUserShort, reCurlUserLong} {
+		for _, loc := range re.FindAllStringIndex(text, -1) {
+			start, end, _, quoted, ok := scanFlagValue(text, loc[1])
+			if !ok || end <= start {
+				continue
+			}
+			value := text[start:end]
+			if !strings.Contains(value, ":") || containsPlaceholder(value) {
+				continue
+			}
+			if !quoted && strings.HasPrefix(value, "-") {
+				continue
+			}
+			*out = append(*out, span{start, end, TypeCredential, tierKnownFormat, prioCurlCredential})
 		}
-		value := text[start:end]
-		if !strings.Contains(value, ":") || containsPlaceholder(value) {
-			continue
-		}
-		*out = append(*out, span{start, end, TypeCredential, tierKnownFormat, prioCurlCredential})
 	}
 
 	emitWhole(reConnectionURI, prioConnectionString, TypeConnectionString)

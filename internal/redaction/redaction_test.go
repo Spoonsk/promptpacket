@@ -439,6 +439,429 @@ func TestRedactExactAndIdempotent(t *testing.T) {
 	}
 }
 
+func TestRedactReviewCycleOneShapes(t *testing.T) {
+	tests := []struct {
+		name       string
+		in         string
+		want       string
+		wantCounts map[Type]int
+	}{
+		{
+			name:       "phrase-is-colon-after",
+			in:         "The password is: CORPUSpass99 for the synthetic test.",
+			want:       "The password is: [REDACTED:password] for the synthetic test.",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "phrase-is-space-colon-after",
+			in:         "The password is : CORPUSpass99 for the synthetic test.",
+			want:       "The password is : [REDACTED:password] for the synthetic test.",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "phrase-password-for-label-is",
+			in:         "The password for the staging DB is CORPUSpass99 for the synthetic test.",
+			want:       "The password for the staging DB is [REDACTED:password] for the synthetic test.",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "phrase-password-to-label-is-colon",
+			in:         "password to the shared vault is: CORPUSpass99 (synthetic example)",
+			want:       "password to the shared vault is: [REDACTED:password] (synthetic example)",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "phrase-password-for-label-colon",
+			in:         "password for DB: CORPUSpass99 (synthetic example)",
+			want:       "password for DB: [REDACTED:password] (synthetic example)",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "phrase-api-key-for-label-is",
+			in:         "The API key for the billing service is CORPUSapiKey99 for the synthetic test.",
+			want:       "The API key for the billing service is [REDACTED:api-key] for the synthetic test.",
+			wantCounts: map[Type]int{TypeAPIKey: 1},
+		},
+		{
+			name:       "phrase-client-secret-is-colon",
+			in:         "The client secret is: synthclient9 for the synthetic test.",
+			want:       "The client secret is: [REDACTED:secret] for the synthetic test.",
+			wantCounts: map[Type]int{TypeSecret: 1},
+		},
+		{
+			name:       "phrase-token-is-space-colon",
+			in:         "The token is : CORPUStoken99 for the synthetic test.",
+			want:       "The token is : [REDACTED:token] for the synthetic test.",
+			wantCounts: map[Type]int{TypeToken: 1},
+		},
+		{
+			name:       "phrase-username-is-colon",
+			in:         "The username is: corpususer1 for the synthetic test.",
+			want:       "The username is: [REDACTED:username] for the synthetic test.",
+			wantCounts: map[Type]int{TypeUsername: 1},
+		},
+		{
+			name:       "phrase-credential-is-space-colon",
+			in:         "The credential is : CORPUScred99 for the synthetic test.",
+			want:       "The credential is : [REDACTED:credential] for the synthetic test.",
+			wantCounts: map[Type]int{TypeCredential: 1},
+		},
+		{
+			name:       "phrase-host-is-colon",
+			in:         "The host is: db-01.staging for the synthetic test.",
+			want:       "The host is: [REDACTED:hostname] for the synthetic test.",
+			wantCounts: map[Type]int{TypeHostname: 1},
+		},
+		{
+			name:       "phrase-parenthesized-value",
+			in:         "The password is (CORPUSpass99) for the synthetic test.",
+			want:       "The password is ([REDACTED:password]) for the synthetic test.",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "phrase-quoted-parenthesized-value",
+			in:         "The password is (\"CORPUSpass99\") for the synthetic test.",
+			want:       "The password is (\"[REDACTED:password]\") for the synthetic test.",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "phrase-parenthesized-multiword-value",
+			in:         "my token is (CORPUS token multi) for the synthetic test.",
+			want:       "my token is ([REDACTED:token]) for the synthetic test.",
+			wantCounts: map[Type]int{TypeToken: 1},
+		},
+		{
+			name:       "assignment-after-non-sensitive-key-password",
+			in:         "config: password = CORPUSpass99",
+			want:       "config: password = [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "assignment-after-non-sensitive-key-token",
+			in:         "note: token=CORPUStoken99",
+			want:       "note: token=[REDACTED:token]",
+			wantCounts: map[Type]int{TypeToken: 1},
+		},
+		{
+			name:       "assignment-after-non-sensitive-key-username",
+			in:         "note: username=corpususer1",
+			want:       "note: username=[REDACTED:username]",
+			wantCounts: map[Type]int{TypeUsername: 1},
+		},
+		{
+			name:       "go-short-declaration",
+			in:         "password := CORPUSpass99",
+			want:       "password := [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "arrow-assignment",
+			in:         "api_key -> CORPUSapiKey99",
+			want:       "api_key -> [REDACTED:api-key]",
+			wantCounts: map[Type]int{TypeAPIKey: 1},
+		},
+		{
+			name:       "fat-arrow-assignment",
+			in:         "token => CORPUStoken99",
+			want:       "token => [REDACTED:token]",
+			wantCounts: map[Type]int{TypeToken: 1},
+		},
+		{
+			name:       "sql-password-clause",
+			in:         "CREATE USER app WITH PASSWORD 'CORPUSpass99';",
+			want:       "CREATE USER app WITH PASSWORD '[REDACTED:password]';",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "sql-identified-by-clause",
+			in:         "ALTER USER app IDENTIFIED BY \"CORPUSpass99\";",
+			want:       "ALTER USER app IDENTIFIED BY \"[REDACTED:password]\";",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "curl-attached-short-user-flag",
+			in:         "curl -udeploy:CORPUSpass99 https://api.example.com/deploy",
+			want:       "curl -u[REDACTED:credential] https://api.example.com/deploy",
+			wantCounts: map[Type]int{TypeCredential: 1},
+		},
+		{
+			name:       "curl-attached-quoted-user-flag",
+			in:         "curl -u'deploy:CORPUSpass99' https://api.example.com/deploy",
+			want:       "curl -u'[REDACTED:credential]' https://api.example.com/deploy",
+			wantCounts: map[Type]int{TypeCredential: 1},
+		},
+		{
+			name:       "curl-user-flag-equals-quoted",
+			in:         "curl --user='deploy:CORPUSpass99' https://api.example.com/deploy",
+			want:       "curl --user='[REDACTED:credential]' https://api.example.com/deploy",
+			wantCounts: map[Type]int{TypeCredential: 1},
+		},
+		{
+			name:       "curl-user-agent-flag-not-credential",
+			in:         "curl --user-agent foo https://api.example.com/deploy (synthetic example)",
+			want:       "curl --user-agent foo https://api.example.com/deploy (synthetic example)",
+			wantCounts: map[Type]int{},
+		},
+		{
+			name:       "credentialed-url-empty-username",
+			in:         "https://:CORPUSpass99@deploy.example.com/app",
+			want:       "[REDACTED:credentialed-url]",
+			wantCounts: map[Type]int{TypeCredentialedURL: 1},
+		},
+		{
+			name:       "credentialed-url-token-only-userinfo",
+			in:         "https://CORPUSshorttoken@files.example.org/repo.git",
+			want:       "[REDACTED:credentialed-url]",
+			wantCounts: map[Type]int{TypeCredentialedURL: 1},
+		},
+		{
+			name:       "concatenated-pgpassword",
+			in:         "PGPASSWORD=CORPUSpass99",
+			want:       "PGPASSWORD=[REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "concatenated-pguser",
+			in:         "PGUSER=corpususer1",
+			want:       "PGUSER=[REDACTED:username]",
+			wantCounts: map[Type]int{TypeUsername: 1},
+		},
+		{
+			name:       "concatenated-dbpassword",
+			in:         "DBPASSWORD=CORPUSpass99",
+			want:       "DBPASSWORD=[REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "concatenated-dbhost",
+			in:         "DBHOST=db.internal",
+			want:       "DBHOST=[REDACTED:hostname]",
+			wantCounts: map[Type]int{TypeHostname: 1},
+		},
+		{
+			name:       "concatenated-secretkey",
+			in:         "SECRETKEY=CORPUSsecret99",
+			want:       "SECRETKEY=[REDACTED:secret]",
+			wantCounts: map[Type]int{TypeSecret: 1},
+		},
+		{
+			name:       "concatenated-clientsecret",
+			in:         "CLIENTSECRET=CORPUSclientSecret99",
+			want:       "CLIENTSECRET=[REDACTED:secret]",
+			wantCounts: map[Type]int{TypeSecret: 1},
+		},
+		{
+			name:       "json-quoted-authorization",
+			in:         "Example JSON: {\"authorization\": \"shortCORPUStoken\"}",
+			want:       "Example JSON: {\"authorization\": \"[REDACTED:token]\"}",
+			wantCounts: map[Type]int{TypeToken: 1},
+		},
+		{
+			name:       "escaped-quote-in-quoted-env-value",
+			in:         `PASSWORD="CORPUSpre\"CORPUStail"`,
+			want:       `PASSWORD="[REDACTED:password]"`,
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "escaped-quote-in-quoted-config-value",
+			in:         `password: "CORPUSpre\"CORPUStail"`,
+			want:       `password: "[REDACTED:password]"`,
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "newline-after-key",
+			in:         "password:\n  CORPUSpass99\nhost: db.internal\n",
+			want:       "password:\n  [REDACTED:password]\nhost: [REDACTED:hostname]\n",
+			wantCounts: map[Type]int{TypePassword: 1, TypeHostname: 1},
+		},
+		{
+			name:       "yaml-block-scalar",
+			in:         "password: |\n  CORPUSpass99\n  CORPUStail99\nhost: db.internal\n",
+			want:       "password: |\n  [REDACTED:password]\nhost: [REDACTED:hostname]\n",
+			wantCounts: map[Type]int{TypePassword: 1, TypeHostname: 1},
+		},
+		{
+			name:       "numeric-json-values",
+			in:         "Example JSON: {\"password\": 4728103, \"username\": 884201}",
+			want:       "Example JSON: {\"password\": [REDACTED:password], \"username\": [REDACTED:username]}",
+			wantCounts: map[Type]int{TypePassword: 1, TypeUsername: 1},
+		},
+		{
+			name:       "xml-sensitive-elements",
+			in:         "Synthetic XML: <config><password>CORPUSpass99</password><host>db.internal</host></config>",
+			want:       "Synthetic XML: <config><password>[REDACTED:password]</password><host>[REDACTED:hostname]</host></config>",
+			wantCounts: map[Type]int{TypePassword: 1, TypeHostname: 1},
+		},
+		{
+			name:       "yaml-name-value-list-split",
+			in:         "- name: DB_PASSWORD\n  value: CORPUSpass99\n- name: DB_HOST\n  value: db.internal\n",
+			want:       "- name: DB_PASSWORD\n  value: [REDACTED:password]\n- name: DB_HOST\n  value: [REDACTED:hostname]\n",
+			wantCounts: map[Type]int{TypePassword: 1, TypeHostname: 1},
+		},
+		{
+			name:       "username-user-is-phrase",
+			in:         "The user is corpususer1 for the synthetic test.",
+			want:       "The user is [REDACTED:username] for the synthetic test.",
+			wantCounts: map[Type]int{TypeUsername: 1},
+		},
+		{
+			name:       "username-log-in-as-phrase",
+			in:         "log in as corpususer1 on the synthetic example host",
+			want:       "log in as [REDACTED:username] on the synthetic example host",
+			wantCounts: map[Type]int{TypeUsername: 1},
+		},
+		{
+			name:       "sshpass-password-flag-attached",
+			in:         "sshpass -pCORPUSpass99 ssh deploy@example.com (synthetic example)",
+			want:       "sshpass -p[REDACTED:password] ssh deploy@example.com (synthetic example)",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "sshpass-password-flag-separate",
+			in:         "sshpass -p 'CORPUSpass99' ssh deploy@example.com (synthetic example)",
+			want:       "sshpass -p '[REDACTED:password]' ssh deploy@example.com (synthetic example)",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "mysql-password-flag-attached",
+			in:         "mysql -pCORPUSpass99 -h db.internal (synthetic example)",
+			want:       "mysql -p[REDACTED:password] -h [REDACTED:hostname] (synthetic example)",
+			wantCounts: map[Type]int{TypePassword: 1, TypeHostname: 1},
+		},
+		{
+			name:       "mysql-password-flag-separate",
+			in:         "mysql -p 'CORPUSpass99' (synthetic example)",
+			want:       "mysql -p '[REDACTED:password]' (synthetic example)",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "docker-login-password-flag",
+			in:         "docker login -p CORPUSpass99 -u deploy (synthetic example)",
+			want:       "docker login -p [REDACTED:password] -u deploy (synthetic example)",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "docker-login-password-stdin-not-redacted",
+			in:         "docker login --password-stdin --username corpususer1 (synthetic example)",
+			want:       "docker login --password-stdin --username corpususer1 (synthetic example)",
+			wantCounts: map[Type]int{},
+		},
+		{
+			name:       "npm-config-set-auth-token",
+			in:         "npm config set //registry.example.com/:_authToken CORPUStoken99 (synthetic example)",
+			want:       "npm config set //registry.example.com/:_authToken [REDACTED:token] (synthetic example)",
+			wantCounts: map[Type]int{TypeToken: 1},
+		},
+		{
+			name:       "arrow-assignment-no-spaces",
+			in:         "api_key->CORPUSapiKeyArrow2",
+			want:       "api_key->[REDACTED:api-key]",
+			wantCounts: map[Type]int{TypeAPIKey: 1},
+		},
+		{
+			name:       "go-short-declaration-no-spaces",
+			in:         "password:=CORPUSpass99",
+			want:       "password:=[REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "go-short-declaration-spaced-colon-equals",
+			in:         "password : = CORPUSpass99",
+			want:       "password : = [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "curl-quoted-user-flag-with-space",
+			in:         "curl -u'deploy:CORPUS pass spaced' https://api.example.com/deploy",
+			want:       "curl -u'[REDACTED:credential]' https://api.example.com/deploy",
+			wantCounts: map[Type]int{TypeCredential: 1},
+		},
+		{
+			name:       "mysql-password-flag-quoted-with-space",
+			in:         "mysql -p 'CORPUS pass spaced' (synthetic example)",
+			want:       "mysql -p '[REDACTED:password]' (synthetic example)",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "sshpass-password-flag-quoted-with-space",
+			in:         "sshpass -p 'CORPUS pass spaced' ssh deploy@example.com (synthetic example)",
+			want:       "sshpass -p '[REDACTED:password]' ssh deploy@example.com (synthetic example)",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "yaml-block-scalar-with-comment",
+			in:         "password: | # synthetic example\n  CORPUSpass99\nhost: db.internal\n",
+			want:       "password: | # synthetic example\n  [REDACTED:password]\nhost: [REDACTED:hostname]\n",
+			wantCounts: map[Type]int{TypePassword: 1, TypeHostname: 1},
+		},
+		{
+			name:       "xml-sensitive-element-with-attribute",
+			in:         "Synthetic XML: <password type=\"text\">CORPUSpass99</password>",
+			want:       "Synthetic XML: <password type=\"text\">[REDACTED:password]</password>",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "bare-short-basic-credential",
+			in:         "Basic Y29ycHVz",
+			want:       "Basic [REDACTED:basic-auth]",
+			wantCounts: map[Type]int{TypeBasicAuth: 1},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Redact(tt.in)
+			if err != nil {
+				t.Fatalf("Redact(%q) error = %v", tt.in, err)
+			}
+			if got.Text != tt.want {
+				t.Fatalf("Redact(%q)\n got: %q\nwant: %q", tt.in, got.Text, tt.want)
+			}
+			if !reflect.DeepEqual(got.Counts, tt.wantCounts) {
+				t.Fatalf("Counts = %v, want %v", got.Counts, tt.wantCounts)
+			}
+			again, err := Redact(got.Text)
+			if err != nil {
+				t.Fatalf("Redact(redacted) error = %v", err)
+			}
+			if again.Text != got.Text {
+				t.Fatalf("Redact is not idempotent:\n first: %q\nsecond: %q", got.Text, again.Text)
+			}
+			if again.Total() != 0 {
+				t.Fatalf("second pass inserted %d placeholders (%v), want 0", again.Total(), again.Counts)
+			}
+		})
+	}
+}
+
+func TestClassifyKeyConcatenatedAndAuthorization(t *testing.T) {
+	tests := []struct {
+		key         string
+		skipBarePWD bool
+		wantType    Type
+		wantOK      bool
+	}{
+		{"PGPASSWORD", true, TypePassword, true},
+		{"PGUSER", true, TypeUsername, true},
+		{"DBPASSWORD", true, TypePassword, true},
+		{"DBHOST", true, TypeHostname, true},
+		{"SECRETKEY", true, TypeSecret, true},
+		{"CLIENTSECRET", true, TypeSecret, true},
+		{"AUTHORIZATION", false, TypeToken, true},
+		{"authorization", false, TypeToken, true},
+		{"AUTHOR", false, "", false},
+		{"PWD", true, "", false},
+		{"pwd", false, TypePassword, true},
+		{"DB_PWD", true, TypePassword, true},
+	}
+	for _, tt := range tests {
+		gotType, gotOK := classifyKey(tt.key, tt.skipBarePWD)
+		if gotType != tt.wantType || gotOK != tt.wantOK {
+			t.Errorf("classifyKey(%q, %v) = (%q, %v), want (%q, %v)", tt.key, tt.skipBarePWD, gotType, gotOK, tt.wantType, tt.wantOK)
+		}
+	}
+}
+
 func TestEmptyInput(t *testing.T) {
 	got, err := Redact("")
 	if err != nil {
@@ -517,5 +940,13 @@ func TestKnownTypeVocabulary(t *testing.T) {
 		if IsKnownType(bad) {
 			t.Errorf("IsKnownType(%q) = true, want false", bad)
 		}
+	}
+	types := KnownTypes()
+	if !reflect.DeepEqual(types, knownTypes) {
+		t.Errorf("KnownTypes() = %v, want %v", types, knownTypes)
+	}
+	types[0] = "mutated"
+	if KnownTypes()[0] == "mutated" {
+		t.Errorf("KnownTypes() returned a slice shared with package state")
 	}
 }

@@ -76,6 +76,14 @@ func IsKnownType(t string) bool {
 	return false
 }
 
+// KnownTypes returns the controlled placeholder vocabulary in deterministic
+// order. Callers must not mutate the returned slice.
+func KnownTypes() []Type {
+	out := make([]Type, len(knownTypes))
+	copy(out, knownTypes)
+	return out
+}
+
 // Placeholder renders the placeholder text for a placeholder type.
 func Placeholder(t Type) string {
 	return "[REDACTED:" + string(t) + "]"
