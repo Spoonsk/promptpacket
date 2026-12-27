@@ -176,24 +176,32 @@ Secret-bearing categories (catch rates are reported per exact category):
   userinfo `token@`, provider tokens inside userinfo
 - `env-dump` — full `.env` file, shell exports, JSON env map, concatenated
   uppercase keys (`env-dump/concatenated`: `PGPASSWORD`, `PGUSER`,
-  `DBPASSWORD`, `DBHOST`, `SECRETKEY`, `CLIENTSECRET`)
+  `DBPASSWORD`, `DBHOST`, `SECRETKEY`, `CLIENTSECRET`), long numbered key
+  idempotence (`env-dump/long-numbered`)
 - `tool-output/env` — `printenv`, `docker inspect`, `curl -v` headers, npmrc
   auth token, `npm config set ...:_authToken`
 - `base64/opaque` — standalone base64, hex blob, base64 in JSON, data URI
 - `context-keyword` — natural phrases, query parameters, raw auth headers
-- `context-keyword/phrase` — connector variants (`is:`, `is :`, `for <label>
-  is`, `to <label> is`, `for <label>:`) and parenthesized/quoted parenthetical
-  values across keyword types
+- `context-keyword/phrase` — connector variants (`is:`, `is :`, `is =`,
+  `: is`, `for <label> is`, `to <label> is`, `for <label>:`) and
+  parenthesized/quoted/curly-quoted parenthetical values across keyword types;
+  unquoted multi-word passphrase values are redacted through the end of the
+  clause/line (recall-first)
 - `context-keyword/assignment` — sensitive assignments on the same line after
   a non-sensitive key (`config: password = ...`, `note: token=...`)
 - `context-keyword/delimiters` — Go `:=`, arrow `->`/`=>`
+- `context-keyword/comparison` — `==`, `===`, `!=`, `!==` with sensitive keys
 - `context-keyword/sql` — SQL `PASSWORD '<value>'` and `IDENTIFIED BY`
 - `context-keyword/command-flags` — `sshpass -p`, `mysql -p` attached/separate,
   `docker login -p`
+- `tokens/curl` — separate/attached/quoted `-u`/`--user`, including
+  provider-shaped usernames where the whole credential placeholder wins
 - `config/json` — numeric values for sensitive keys, quoted `authorization` key
-- `config/yaml` — value on next line, block scalar `|`, escaped quote
+- `config/yaml` — value on next line, block scalar `|`, escaped quote,
+  comment-then-next-line value
 - `config/yaml-list` — split `name: <key>` / `value: <value>` items
-- `config/xml` — `<password>`, `<host>` elements
+- `config/xml` — `<password>`, `<host>` elements (including mixed-case
+  open/close tags)
 - `usernames` — natural phrase, `the user is`, `log in as`, env assignment,
   JSON config
 - `internal-hostnames` — internal FQDN, host phrase, env host, URL host,

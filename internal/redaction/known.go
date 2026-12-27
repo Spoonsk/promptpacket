@@ -59,7 +59,7 @@ const (
 	prioJWT              = 85
 	prioBasicAuth        = 80
 	prioBearer           = 75
-	prioCurlCredential   = 70
+	prioCurlCredential   = 95
 	prioInternalHostname = 50
 	prioIPAddress        = 40
 )

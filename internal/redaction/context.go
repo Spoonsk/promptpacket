@@ -13,8 +13,12 @@ import (
 // phraseConnector matches the text between a keyword and its value:
 //
 //	keyword is X / keyword is: X / keyword is : X / keyword: X
-//	keyword for <label> is X / keyword to <label> is X / keyword for <label>: X
-const phraseConnector = `(?:[ \t]*(?:(?:is|was|are)[ \t]*:?|:)[ \t]*|[ \t]+(?:for|to)[ \t]+[^\r\n]{1,80}?(?:[ \t]+(?:is|was|are)[ \t]*:?[ \t]*|[ \t]*:[ \t]*))`
+//	keyword is = X / keyword: is X / keyword for <label> is X / keyword to <label> is X
+const (
+	phraseIsPart    = `(?:is|was|are)\b[ \t]*(?:[:=][ \t]*){0,2}`
+	phraseColonPart = `:[ \t]*(?:(?:is|was|are)\b[ \t]*)?(?:[:=][ \t]*){0,2}`
+	phraseConnector = `(?:[ \t]*(?:` + phraseIsPart + `|` + phraseColonPart + `)|[ \t]+(?:for|to)[ \t]+[^\r\n]{1,80}?(?:[ \t]+` + phraseIsPart + `|[ \t]*` + phraseColonPart + `))`
+)
 
 func phraseRegex(keywords string) *regexp.Regexp {
 	return regexp.MustCompile(`(?i)\b(?:the[ \t]+|my[ \t]+|our[ \t]+|your[ \t]+)?(?:` + keywords + `)` + phraseConnector)
@@ -39,7 +43,7 @@ var (
 	reJSONPair       = regexp.MustCompile(`"([A-Za-z0-9_.-]+)"[ \t]*:[ \t]*"((?:[^"\\\r\n]|\\.)*)"`)
 	reJSONNumber     = regexp.MustCompile(`"([A-Za-z0-9_.-]+)"[ \t]*:[ \t]*(-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)`)
 	reXMLElement     = regexp.MustCompile(`<([A-Za-z_][A-Za-z0-9_.-]*)(?:[ \t][^>]*)?>([^<\r\n]+)</([A-Za-z_][A-Za-z0-9_.-]*)[ \t]*>`)
-	reAssignmentHead = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_.-]*)[ \t]*(:[ \t]*=|->|=>|:|=)[ \t]*`)
+	reAssignmentHead = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_.-]*)[ \t]*(===|!==|==|!=|:[ \t]*=|->|=>|:|=)[ \t]*`)
 
 	reSshpassFlag     = regexp.MustCompile(`(?i)\bsshpass\b[^\r\n]*?[ \t]-p[ \t]*=?[ \t]*`)
 	reMySQLFlag       = regexp.MustCompile(`(?i)\b(?:mysql(?:dump|admin)?|mariadb)\b[^\r\n]*?[ \t]-p[ \t]*=?[ \t]*`)
@@ -122,7 +126,7 @@ func collectContextKeywords(text string, out *[]span) {
 	for _, loc := range reXMLElement.FindAllStringSubmatchIndex(text, -1) {
 		openTag := text[loc[2]:loc[3]]
 		closeTag := text[loc[6]:loc[7]]
-		if openTag != closeTag {
+		if !strings.EqualFold(openTag, closeTag) {
 			continue
 		}
 		typ, ok := classifyKey(openTag, isEnvStyleKey(openTag))
@@ -160,7 +164,7 @@ func collectContextKeywords(text string, out *[]span) {
 		*out = append(*out, span{start, end, TypePassword, tierContext, prioSQL})
 	}
 	for _, loc := range reSQLIdentifiedByPrefix.FindAllStringIndex(text, -1) {
-		start, end, _, ok := scanPhraseValue(text, loc[1])
+		start, end, _, ok := scanPhraseValue(text, loc[1], false)
 		if !ok || end <= start || containsPlaceholder(text[start:end]) {
 			continue
 		}
@@ -189,15 +193,21 @@ func emitValue(text string, loc []int, groups []int, typ Type, priority int, out
 	*out = append(*out, span{start, end, typ, tierContext, priority})
 }
 
+// phraseTypeAllowsMultiWord reports whether an unquoted phrase value may be a
+// multi-word passphrase. Recall-first: for these core secret phrases the value
+// runs to the end of the clause/line, not just the first word.
+func phraseTypeAllowsMultiWord(typ Type) bool {
+	switch typ {
+	case TypePassword, TypeSecret, TypeToken, TypeCredential, TypeAPIKey, TypePrivateKey:
+		return true
+	}
+	return false
+}
+
 func addPhraseMatches(text string, re *regexp.Regexp, typ Type, out *[]span) {
+	multiWord := phraseTypeAllowsMultiWord(typ)
 	for _, loc := range re.FindAllStringIndex(text, -1) {
-		// Do not treat the ':' of ':=' (Go short declaration) or '=>' as a
-		// phrase connector; the assignment rules own those delimiters.
-		if loc[1] < len(text) && (text[loc[1]] == '=' || text[loc[1]] == '>') &&
-			strings.HasSuffix(strings.TrimRight(text[loc[0]:loc[1]], " \t"), ":") {
-			continue
-		}
-		start, end, _, ok := scanPhraseValue(text, loc[1])
+		start, end, _, ok := scanPhraseValue(text, loc[1], multiWord)
 		if !ok {
 			continue
 		}
@@ -332,11 +342,6 @@ func collectAssignments(text string, out *[]span) {
 			}
 			continue
 		}
-		if delim == "=" && headEnd < len(text) && text[headEnd] == '=' {
-			// Comparison operator, not an assignment.
-			pos = headEnd + 1
-			continue
-		}
 		// Unquoted colon headers are owned by the header rule (which keeps
 		// scheme words like Bearer/Basic/token intact); assignment parsing is
 		// only needed for quoted header values.
@@ -423,6 +428,12 @@ func scanSameLineValue(text string, pos int) (start, end, next int, ok bool) {
 	}
 	lineEnd := lineEndIndex(text, pos)
 
+	// A YAML comment after the key ("password: # comment") is not the value;
+	// look for a next-line value instead.
+	if text[pos] == '#' && pos > 0 && (text[pos-1] == ' ' || text[pos-1] == '\t') {
+		return scanNextLineValue(text, lineEnd)
+	}
+
 	if isBlockScalarLine(text[pos:lineEnd]) {
 		bs, be, bnext, bok := blockScalarSpan(text, pos, indentOfLineContaining(text, pos))
 		if bok {
@@ -431,6 +442,16 @@ func scanSameLineValue(text string, pos int) (start, end, next int, ok bool) {
 		return 0, 0, bnext, false
 	}
 
+	// Skip redundant connector noise after the delimiter ("key: is value",
+	// "key: = value") so the actual value is redacted once rather than "is".
+	pos = skipAssignmentConnectorNoise(text, pos, lineEnd)
+	if pos >= lineEnd {
+		return 0, 0, lineEnd, false
+	}
+
+	if s, e, n, ok := scanCurlyQuoted(text, pos, lineEnd); ok {
+		return s, e, n, true
+	}
 	switch text[pos] {
 	case '"', '\'', '`':
 		if s, e, n, ok := scanQuotedValue(text, pos, lineEnd); ok {
@@ -455,6 +476,33 @@ func scanSameLineValue(text string, pos int) (start, end, next int, ok bool) {
 		return 0, 0, i, false
 	}
 	return start, end, i, true
+}
+
+func skipAssignmentConnectorNoise(text string, pos, lineEnd int) int {
+	for {
+		p := skipHSpace(text, pos)
+		if p >= lineEnd {
+			return p
+		}
+		if (text[p] == '=' || text[p] == ':') && p+1 < lineEnd && (text[p+1] == ' ' || text[p+1] == '\t') {
+			pos = p + 1
+			continue
+		}
+		matched := false
+		for _, word := range []string{"is", "was", "are"} {
+			after := p + len(word)
+			if after < lineEnd && strings.EqualFold(text[p:after], word) &&
+				(text[after] == ' ' || text[after] == '\t') {
+				pos = after
+				matched = true
+				break
+			}
+		}
+		if matched {
+			continue
+		}
+		return p
+	}
 }
 
 // scanNextLineValue handles a sensitive key whose value starts on the next
@@ -488,6 +536,9 @@ func scanNextLineValue(text string, pos int) (start, end, next int, ok bool) {
 			return 0, 0, lineStart, false
 		}
 	}
+	if s, e, n, ok := scanCurlyQuoted(text, lineStart, lineEnd); ok {
+		return s, e, n, true
+	}
 	switch text[lineStart] {
 	case '"', '\'', '`':
 		if s, e, n, ok := scanQuotedValue(text, lineStart, lineEnd); ok {
@@ -504,10 +555,21 @@ func scanNextLineValue(text string, pos int) (start, end, next int, ok bool) {
 	return lineStart, end, lineEnd, true
 }
 
-func scanPhraseValue(text string, pos int) (start, end, next int, ok bool) {
+func scanPhraseValue(text string, pos int, multiWord bool) (start, end, next int, ok bool) {
 	pos = skipHSpace(text, pos)
 	if pos >= len(text) || text[pos] == '\r' || text[pos] == '\n' {
 		return 0, 0, 0, false
+	}
+	lineEnd := lineEndIndex(text, pos)
+	// YAML block scalars and comments are not phrase values.
+	if isBlockScalarLine(text[pos:lineEnd]) {
+		return 0, 0, 0, false
+	}
+	if text[pos] == '#' && (pos+1 >= len(text) || text[pos+1] == ' ' || text[pos+1] == '\t' || text[pos+1] == '\r' || text[pos+1] == '\n') {
+		return 0, 0, 0, false
+	}
+	if s, e, n, ok := scanCurlyQuoted(text, pos, lineEnd); ok {
+		return s, e, n, true
 	}
 	if text[pos] == '(' {
 		close := findClosingParen(text, pos)
@@ -516,7 +578,7 @@ func scanPhraseValue(text string, pos int) (start, end, next int, ok bool) {
 		}
 		inner := skipHSpace(text, pos+1)
 		if inner < close {
-			if s, e, n, ok2 := scanPhraseValueBounded(text, inner, close); ok2 {
+			if s, e, n, ok2 := scanPhraseValueBounded(text, inner, close, multiWord); ok2 {
 				if skipHSpace(text, n) == close {
 					return s, e, close + 1, true
 				}
@@ -531,19 +593,40 @@ func scanPhraseValue(text string, pos int) (start, end, next int, ok bool) {
 		}
 		return 0, 0, 0, false
 	}
-	return scanPhraseValueBounded(text, pos, len(text))
+	return scanPhraseValueBounded(text, pos, len(text), multiWord)
 }
 
-func scanPhraseValueBounded(text string, pos, bound int) (start, end, next int, ok bool) {
+func scanPhraseValueBounded(text string, pos, bound int, multiWord bool) (start, end, next int, ok bool) {
 	pos = skipHSpace(text, pos)
 	if pos >= bound || pos >= len(text) {
 		return 0, 0, 0, false
 	}
-	switch text[pos] {
-	case '\r', '\n':
+	if text[pos] == '\r' || text[pos] == '\n' {
 		return 0, 0, 0, false
+	}
+	if s, e, n, ok := scanCurlyQuoted(text, pos, bound); ok {
+		return s, e, n, true
+	}
+	switch text[pos] {
 	case '"', '\'', '`':
 		return scanQuotedValue(text, pos, bound)
+	}
+	if multiWord {
+		i := pos
+		for i < bound && i < len(text) && text[i] != '\r' && text[i] != '\n' {
+			i++
+		}
+		start, end = pos, i
+		for end > start && strings.ContainsRune(" \t.,;:!?", rune(text[end-1])) {
+			end--
+		}
+		if end <= start {
+			return 0, 0, 0, false
+		}
+		if isBlockScalarIndicator(text[start:end]) {
+			return 0, 0, 0, false
+		}
+		return start, end, end, true
 	}
 	i := pos
 	for i < bound && i < len(text) {
@@ -599,6 +682,42 @@ func scanQuotedValue(text string, pos, bound int) (start, end, next int, ok bool
 			return pos + 1, i, i + 1, true
 		}
 		i++
+	}
+	return 0, 0, 0, false
+}
+
+// scanCurlyQuoted scans a typographic (curly) quoted value starting at pos and
+// returns the interior span so quote tails never leak.
+func scanCurlyQuoted(text string, pos, bound int) (start, end, next int, ok bool) {
+	if pos >= bound || pos >= len(text) {
+		return 0, 0, 0, false
+	}
+	pairs := [][2]string{
+		{"\u201c", "\u201d"}, // “ ”
+		{"\u2018", "\u2019"}, // ‘ ’
+		{"\u00ab", "\u00bb"}, // « »
+		{"\u201e", "\u201c"}, // „ “
+	}
+	rest := text[pos:]
+	searchLimit := bound
+	if searchLimit > len(text) {
+		searchLimit = len(text)
+	}
+	for _, pair := range pairs {
+		if !strings.HasPrefix(rest, pair[0]) {
+			continue
+		}
+		contentStart := pos + len(pair[0])
+		lineEnd := contentStart
+		for lineEnd < searchLimit && text[lineEnd] != '\r' && text[lineEnd] != '\n' {
+			lineEnd++
+		}
+		idx := strings.Index(text[contentStart:lineEnd], pair[1])
+		if idx <= 0 {
+			return 0, 0, 0, false
+		}
+		endPos := contentStart + idx
+		return contentStart, endPos, endPos + len(pair[1]), true
 	}
 	return 0, 0, 0, false
 }

@@ -3,6 +3,7 @@ package redaction
 import (
 	"math"
 	"regexp"
+	"strings"
 )
 
 // Tier 3 — entropy-only opaque strings. Any long, high-entropy token is
@@ -21,11 +22,38 @@ const (
 
 func collectEntropy(text string, out *[]span) {
 	for _, m := range reOpaqueToken.FindAllStringIndex(text, -1) {
+		if followedByPlaceholderContext(text, m[1]) {
+			continue
+		}
 		token := text[m[0]:m[1]]
 		if isOpaqueSecret(token) {
 			*out = append(*out, span{m[0], m[1], genericType, tierEntropy, 10})
 		}
 	}
+}
+
+// followedByPlaceholderContext reports whether a token ends immediately before
+// an existing placeholder, allowing assignment-ish separators in between
+// (KEY=[REDACTED:password], KEY: "[REDACTED]", KEY -> ...). Such a token is an
+// assignment key/prefix, not an opaque secret; skipping it keeps Redact
+// idempotent on already-redacted output.
+func followedByPlaceholderContext(text string, pos int) bool {
+	i := pos
+	for i < len(text) {
+		c := text[i]
+		if c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '"' || c == '\'' || c == '`' ||
+			c == ':' || c == '=' || c == '-' || c == '<' || c == '>' {
+			i++
+			continue
+		}
+		if strings.HasPrefix(text[i:], "\u201c") || strings.HasPrefix(text[i:], "\u201d") ||
+			strings.HasPrefix(text[i:], "\u2018") || strings.HasPrefix(text[i:], "\u2019") {
+			i += len("\u201c")
+			continue
+		}
+		break
+	}
+	return strings.HasPrefix(text[i:], "[REDACTED:")
 }
 
 func isOpaqueSecret(token string) bool {

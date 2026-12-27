@@ -226,7 +226,7 @@ func TestRedactExactAndIdempotent(t *testing.T) {
 		{
 			name:       "password-natural-phrase",
 			in:         "The password is CORPUS-pass-4821 for the staging login.",
-			want:       "The password is [REDACTED:password] for the staging login.",
+			want:       "The password is [REDACTED:password].",
 			wantCounts: map[Type]int{TypePassword: 1},
 		},
 		{
@@ -238,7 +238,7 @@ func TestRedactExactAndIdempotent(t *testing.T) {
 		{
 			name:       "passphrase-phrase",
 			in:         "my passphrase is CORPUSphrase99 for the synthetic key",
-			want:       "my passphrase is [REDACTED:password] for the synthetic key",
+			want:       "my passphrase is [REDACTED:password]",
 			wantCounts: map[Type]int{TypePassword: 1},
 		},
 		{
@@ -273,14 +273,14 @@ func TestRedactExactAndIdempotent(t *testing.T) {
 		},
 		{
 			name:       "natural-secret-and-token-phrases",
-			in:         "The secret is CORPUSsecretValue12345 and my token is CORPUSphraseValue67890.",
-			want:       "The secret is [REDACTED:secret] and my token is [REDACTED:token].",
+			in:         "The secret is CORPUSsecretValue12345.\nmy token is CORPUSphraseValue67890.",
+			want:       "The secret is [REDACTED:secret].\nmy token is [REDACTED:token].",
 			wantCounts: map[Type]int{TypeSecret: 1, TypeToken: 1},
 		},
 		{
 			name:       "api-key-phrase-with-opaque-value",
 			in:         "The API key is CORPUSphraseApiKey12345 for the synthetic endpoint.",
-			want:       "The API key is [REDACTED:api-key] for the synthetic endpoint.",
+			want:       "The API key is [REDACTED:api-key].",
 			wantCounts: map[Type]int{TypeAPIKey: 1},
 		},
 		{
@@ -449,49 +449,49 @@ func TestRedactReviewCycleOneShapes(t *testing.T) {
 		{
 			name:       "phrase-is-colon-after",
 			in:         "The password is: CORPUSpass99 for the synthetic test.",
-			want:       "The password is: [REDACTED:password] for the synthetic test.",
+			want:       "The password is: [REDACTED:password].",
 			wantCounts: map[Type]int{TypePassword: 1},
 		},
 		{
 			name:       "phrase-is-space-colon-after",
 			in:         "The password is : CORPUSpass99 for the synthetic test.",
-			want:       "The password is : [REDACTED:password] for the synthetic test.",
+			want:       "The password is : [REDACTED:password].",
 			wantCounts: map[Type]int{TypePassword: 1},
 		},
 		{
 			name:       "phrase-password-for-label-is",
 			in:         "The password for the staging DB is CORPUSpass99 for the synthetic test.",
-			want:       "The password for the staging DB is [REDACTED:password] for the synthetic test.",
+			want:       "The password for the staging DB is [REDACTED:password].",
 			wantCounts: map[Type]int{TypePassword: 1},
 		},
 		{
 			name:       "phrase-password-to-label-is-colon",
 			in:         "password to the shared vault is: CORPUSpass99 (synthetic example)",
-			want:       "password to the shared vault is: [REDACTED:password] (synthetic example)",
+			want:       "password to the shared vault is: [REDACTED:password]",
 			wantCounts: map[Type]int{TypePassword: 1},
 		},
 		{
 			name:       "phrase-password-for-label-colon",
 			in:         "password for DB: CORPUSpass99 (synthetic example)",
-			want:       "password for DB: [REDACTED:password] (synthetic example)",
+			want:       "password for DB: [REDACTED:password]",
 			wantCounts: map[Type]int{TypePassword: 1},
 		},
 		{
 			name:       "phrase-api-key-for-label-is",
 			in:         "The API key for the billing service is CORPUSapiKey99 for the synthetic test.",
-			want:       "The API key for the billing service is [REDACTED:api-key] for the synthetic test.",
+			want:       "The API key for the billing service is [REDACTED:api-key].",
 			wantCounts: map[Type]int{TypeAPIKey: 1},
 		},
 		{
 			name:       "phrase-client-secret-is-colon",
 			in:         "The client secret is: synthclient9 for the synthetic test.",
-			want:       "The client secret is: [REDACTED:secret] for the synthetic test.",
+			want:       "The client secret is: [REDACTED:secret].",
 			wantCounts: map[Type]int{TypeSecret: 1},
 		},
 		{
 			name:       "phrase-token-is-space-colon",
 			in:         "The token is : CORPUStoken99 for the synthetic test.",
-			want:       "The token is : [REDACTED:token] for the synthetic test.",
+			want:       "The token is : [REDACTED:token].",
 			wantCounts: map[Type]int{TypeToken: 1},
 		},
 		{
@@ -503,7 +503,7 @@ func TestRedactReviewCycleOneShapes(t *testing.T) {
 		{
 			name:       "phrase-credential-is-space-colon",
 			in:         "The credential is : CORPUScred99 for the synthetic test.",
-			want:       "The credential is : [REDACTED:credential] for the synthetic test.",
+			want:       "The credential is : [REDACTED:credential].",
 			wantCounts: map[Type]int{TypeCredential: 1},
 		},
 		{
@@ -831,6 +831,184 @@ func TestRedactReviewCycleOneShapes(t *testing.T) {
 				t.Fatalf("second pass inserted %d placeholders (%v), want 0", again.Total(), again.Counts)
 			}
 		})
+	}
+}
+
+func TestRedactReviewCycleTwoShapes(t *testing.T) {
+	tests := []struct {
+		name       string
+		in         string
+		want       string
+		wantCounts map[Type]int
+	}{
+		{
+			name:       "multiword-password-phrase",
+			in:         "The password is: corpuspassalpha corpuspassbeta",
+			want:       "The password is: [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "multiword-password-phrase-trailing-period",
+			in:         "The password is: corpuspassalpha corpuspassbeta.",
+			want:       "The password is: [REDACTED:password].",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "multiword-client-secret-phrase",
+			in:         "The client secret is corpussecalpha corpussecbeta",
+			want:       "The client secret is [REDACTED:secret]",
+			wantCounts: map[Type]int{TypeSecret: 1},
+		},
+		{
+			name:       "multiword-token-phrase",
+			in:         "the token is corpustokalpha corpustokbeta",
+			want:       "the token is [REDACTED:token]",
+			wantCounts: map[Type]int{TypeToken: 1},
+		},
+		{
+			name:       "multiword-credential-phrase",
+			in:         "The credential is corpuscredalpha corpuscredbeta",
+			want:       "The credential is [REDACTED:credential]",
+			wantCounts: map[Type]int{TypeCredential: 1},
+		},
+		{
+			name:       "multiword-api-key-phrase",
+			in:         "The API key is corpuskeyalpha corpuskeybeta",
+			want:       "The API key is [REDACTED:api-key]",
+			wantCounts: map[Type]int{TypeAPIKey: 1},
+		},
+		{
+			name:       "curl-provider-shaped-username-quoted",
+			in:         "curl -u 'sk-CORPUSfakeCORPUSfakeCORPUSfake:synthpass91' https://api.example.com/deploy (synthetic example)",
+			want:       "curl -u '[REDACTED:credential]' https://api.example.com/deploy (synthetic example)",
+			wantCounts: map[Type]int{TypeCredential: 1},
+		},
+		{
+			name:       "curl-provider-shaped-username-attached",
+			in:         "curl -usk-CORPUSfakeCORPUSfakeCORPUSfake:synthpass92 https://api.example.com/deploy",
+			want:       "curl -u[REDACTED:credential] https://api.example.com/deploy",
+			wantCounts: map[Type]int{TypeCredential: 1},
+		},
+		{
+			name:       "comparison-equality-operator",
+			in:         "if password == 'CORPUSpassEq1':",
+			want:       "if password == '[REDACTED:password]':",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "comparison-strict-equality-operator",
+			in:         "assert token === CORPUStokenStrict1",
+			want:       "assert token === [REDACTED:token]",
+			wantCounts: map[Type]int{TypeToken: 1},
+		},
+		{
+			name:       "comparison-not-equal-operator",
+			in:         "check secret != corpussecretne1",
+			want:       "check secret != [REDACTED:secret]",
+			wantCounts: map[Type]int{TypeSecret: 1},
+		},
+		{
+			name:       "comparison-strict-not-equal-operator",
+			in:         "check secret !== corpussecretne2",
+			want:       "check secret !== [REDACTED:secret]",
+			wantCounts: map[Type]int{TypeSecret: 1},
+		},
+		{
+			name:       "phrase-is-equals-connector",
+			in:         "The password is = synthpassis1",
+			want:       "The password is = [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "phrase-is-colon-equals-connector",
+			in:         "The password is: = synthpassis3",
+			want:       "The password is: = [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "phrase-colon-is-connector",
+			in:         "password: is synthpassis2",
+			want:       "password: is [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "phrase-colon-is-equals-connector",
+			in:         "password: is = synthpassis4",
+			want:       "password: is = [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "curly-quoted-phrase-value",
+			in:         "The password is: \u201cCORPUSpassCurly1\u201d for the synthetic test.",
+			want:       "The password is: \u201c[REDACTED:password]\u201d for the synthetic test.",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "xml-mixed-case-open-close-tag",
+			in:         "Synthetic XML: <PASSWORD>CORPUSpassXML1</password>",
+			want:       "Synthetic XML: <PASSWORD>[REDACTED:password]</password>",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "yaml-comment-then-next-line-value",
+			in:         "password: # synthetic comment\n  CORPUSpassComment1\n",
+			want:       "password: # synthetic comment\n  [REDACTED:password]\n",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Redact(tt.in)
+			if err != nil {
+				t.Fatalf("Redact(%q) error = %v", tt.in, err)
+			}
+			if got.Text != tt.want {
+				t.Fatalf("Redact(%q)\n got: %q\nwant: %q", tt.in, got.Text, tt.want)
+			}
+			if !reflect.DeepEqual(got.Counts, tt.wantCounts) {
+				t.Fatalf("Counts = %v, want %v", got.Counts, tt.wantCounts)
+			}
+			again, err := Redact(got.Text)
+			if err != nil {
+				t.Fatalf("Redact(redacted) error = %v", err)
+			}
+			if again.Text != got.Text {
+				t.Fatalf("Redact is not idempotent:\n first: %q\nsecond: %q", got.Text, again.Text)
+			}
+			if again.Total() != 0 {
+				t.Fatalf("second pass inserted %d placeholders (%v), want 0", again.Total(), again.Counts)
+			}
+		})
+	}
+}
+
+func TestRedactIdempotentLongNumberedSensitiveKey(t *testing.T) {
+	const key = "APP_DB_PASSWORD_PROD_2026_R8K4M2="
+	if !isOpaqueSecret(key) {
+		t.Fatalf("test setup: key+delimiter %q does not clear entropy thresholds; strong corpus case would not exercise the bug", key)
+	}
+	in := "APP_DB_PASSWORD_PROD_2026_R8K4M2=synthvalue1"
+	first, err := Redact(in)
+	if err != nil {
+		t.Fatalf("Redact error = %v", err)
+	}
+	want := "APP_DB_PASSWORD_PROD_2026_R8K4M2=[REDACTED:password]"
+	if first.Text != want {
+		t.Fatalf("first pass = %q, want %q", first.Text, want)
+	}
+	if !reflect.DeepEqual(first.Counts, map[Type]int{TypePassword: 1}) {
+		t.Fatalf("first pass Counts = %v, want password=1", first.Counts)
+	}
+	second, err := Redact(first.Text)
+	if err != nil {
+		t.Fatalf("second Redact error = %v", err)
+	}
+	if second.Text != first.Text {
+		t.Fatalf("second pass changed output:\n first: %q\nsecond: %q", first.Text, second.Text)
+	}
+	if second.Total() != 0 {
+		t.Fatalf("second pass inserted %d placeholders (%v), want 0", second.Total(), second.Counts)
 	}
 }
 
