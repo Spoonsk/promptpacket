@@ -143,24 +143,54 @@ Each log entry may carry two optional additive fields (`promptreceipts-log/0.2`)
 **Validation:** `branchBasis` must be `reflog`, `capture` or `unknown`;
 `unknown` requires `branch` absent; `reflog`/`capture` require a non-empty
 trimmed valid short branch name (no whitespace/control characters, git
-ref-format-invalid shapes rejected, valid git names not over-rejected);
-`branch` without a non-unknown `branchBasis` is invalid; `unknown` alone is
-valid. Error messages name the field only and never echo the value.
+ref-format-invalid shapes rejected, valid git names not over-rejected —
+including `@`, hex-looking names such as `cafe`/`deadbeef` and
+`refs/heads/`-shaped names); `branch` without a non-unknown `branchBasis` is
+invalid; `unknown` alone is valid. Error messages name the field only and
+never echo the value.
 
 **Attach-time attribution (shared and deterministic):** both `commit-msg` and
 `post-commit` derive unattributed entries' branches by correlating each
 entry's `timestamp` against **this worktree's** HEAD reflog
 (`<git-dir>/logs/HEAD`; for a linked worktree that is
 `.git/worktrees/<name>/logs/HEAD`). It never falls back to another worktree's
-or the main repository's reflog and never guesses from the commit's current
-branch. The inference is deliberately conservative — a branch is used only
-when the interval is unambiguous from the reflog; everything else becomes the
-explicit `unknown` value:
+or the main repository's reflog and never guesses an earlier interval from the
+commit's current branch: the worktree's attached branch (only when HEAD
+resolves to a commit, not detached or unborn/orphan) anchors only the newest
+reflog segment where no branch change is recorded after its last event, and the
+origin segment only when the reflog starts at repo/worktree origin and no other
+evidence fixes it. The inference is deliberately conservative — a branch is
+used only when the interval is unambiguous from the reflog; everything else
+becomes the explicit `unknown` value:
 
 - detached HEAD intervals, checkout destinations that cannot be confirmed
   (for example `checkout --detach <branch>` produces the same message as a
   normal checkout until a later checkout/current state confirms it, and a
   same-branch no-op/detach `moving from X to X` remains ambiguous);
+- a checkout `from` branch that is not an established local branch (current
+  local refs or a branch name introduced by an earlier reflog destination,
+  rename or rebase return): leaving an unborn orphan branch logs
+  `checkout: moving from <orphan> to <branch>` even though the orphan branch
+  never existed as a ref/history, so that prior interval is unknown rather
+  than guessed from the name;
+- branch renames (`Branch: renamed refs/heads/<old> to refs/heads/<new>`,
+  written as two HEAD reflog lines when the checked-out branch is renamed):
+  treated as confirmed `old` → `new` transitions, so prompts before the
+  rename attribute to the old branch (never the post-rename current branch)
+  and prompts after the second line attribute to the new branch; the
+  conservative interval between the two lines (or their same-second window)
+  is unknown;
+- orphan branches (`git checkout --orphan` writes no HEAD reflog line): a
+  later root `commit (initial)` event is an orphan-start boundary. When it
+  follows prior history, the unlogged orphan switch makes the interval after
+  the previous event ambiguous (unknown); prompts after the orphan commit are
+  attributed to the new branch only from later/confirmed reflog evidence or an
+  attached current branch at/after that commit, never backwards across the
+  boundary. During `commit-msg` for the orphan's first commit HEAD is unborn
+  (`HEAD^{commit}` cannot resolve), so attribution is unknown; `post-commit`
+  drops the new orphan commit's own event but reproduces that unborn view
+  (including removing the just-created branch ref from establishment
+  evidence), keeping the trailer hash matched;
 - missing, empty, unreadable or malformed reflog; out-of-order (clock-skewed)
   reflog timestamps; a prompt timestamp before the oldest reflog record
   (expired/trimmed coverage);
@@ -168,19 +198,25 @@ explicit `unknown` value:
   state-changing transition is attributed only when every candidate state in
   that second agrees, otherwise unknown;
 - unrecognized/ambiguous transition actions (rebase internals and other
-  actions not known to preserve branch state); `rebase (finish): returning to
-  refs/heads/<branch>` may restore a known branch afterwards.
+  actions not known to preserve branch state); `rebase (finish|abort|quit):
+  returning to refs/heads/<branch>` (and other explicit rebase return forms)
+  restores a known branch afterwards.
 
-State-preserving reflog actions (`commit*`, `merge*`, `reset:`, `pull`,
-`cherry-pick:`, `revert:`, `am:`, `clone:`, the message-less worktree initial
-line) keep the surrounding branch; a checkout event's `from` field
-authoritatively names the prior branch (or a detached full OID/`HEAD`, which
-is unknown); the newest event is anchored by the worktree's current attached
-branch (or detached/unknown). Conflicting candidates resolve to unknown.
+State-preserving reflog actions (`commit*` except initial root commits,
+`merge*`, `reset:`, `pull`, `cherry-pick:`, `revert:`, `am:`, `clone:`, the
+message-less worktree initial line) keep the surrounding branch; a checkout
+event's `from` field names the prior branch when it resolves to a valid
+established branch (or a detached full 40- or 64-hex OID or `HEAD`, which is
+unknown; abbreviated hex-looking names such as `cafe`/`deadbeef`, `@`, and
+`refs/heads/<name>` forms are handled via `resolveBranchDescriptor` and never
+mistaken for detached OIDs); the newest event is anchored by the worktree's
+current attached branch only where confirmed (or unknown when detached/unborn).
+Conflicting candidates resolve to unknown.
 
 `post-commit` ignores the new commit's own HEAD reflog event (the newest event
 whose `newOID` is the commit) so it sees the same reflog state `commit-msg`
-saw before the commit existed; entry fields and the note container are
+saw before the commit existed; for an orphan initial commit it also reproduces
+the pre-commit unborn-HEAD view. Entry fields and the note container are
 byte-identical and the trailer hash matches with no false mismatch warning.
 Entries that already carry an explicit valid `branchBasis` (for example a
 future capture-time `capture` stamp or an explicit `unknown`) are preserved;
@@ -508,11 +544,18 @@ Real-git tests build the binary and exercise temporary repositories:
   warning, legacy 0.1 compatibility (no warning, no branch fields), malformed
   note error, invalid range;
 - branch attribution: real-git branch-switch session with per-entry attribution
-  and trailer hash match, detached HEAD / missing / expired-or-trimmed reflog
-  resolving to unknown, linked worktree using its own reflog (never the main
-  reflog), spanning-switch warning once in post-commit, legacy 0.1 pending
-  upgrade, reflog parsing/conservative-state/warning unit coverage, and
-  review-table Branch column/JSON plus legacy no-column checks;
+  and trailer hash match, real-git `git branch -m` rename fixture (entries
+  before/between/after the two rename reflog lines), real-git `checkout
+  --orphan` fixtures (direct-from-main, after another branch, leaving an unborn
+  orphan) proving pre-orphan intervals are unknown/prior-branch and never the
+  orphan branch, real-git hex-named branch (`cafe`) attribution, detached HEAD
+  / missing / expired-or-trimmed reflog resolving to unknown, linked worktree
+  using its own reflog (never the main reflog), spanning-switch warning once in
+  post-commit, legacy 0.1 pending upgrade, reflog parsing/conservative-state/
+  warning unit coverage (including rename transitions, orphan-start boundaries,
+  rebase abort/quit/finish returns, and `@`/hex/`refs/heads` branch-name
+  descriptors), and review-table Branch column/JSON plus legacy no-column
+  checks;
 - pre-push warn-only failure, recursion guard, guarded dry-run mitigation,
   existing user-hook chaining.
 

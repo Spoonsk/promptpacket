@@ -98,10 +98,11 @@ func validateBranchAttribution(branch, basis string) error {
 // IsValidBranchName reports whether name is a reasonable short git branch name
 // (the rules of git check-ref-format --branch minus git's own ref store
 // lookup). It intentionally accepts any valid UTF-8 git branch shape rather
-// than a narrow ASCII allow-list, while rejecting whitespace, control
-// characters, revision syntax and ref-format-invalid names.
+// than a narrow ASCII allow-list, including names such as `@`, hex-looking
+// names (`cafe`, `deadbeef`) and refs/heads-shaped names, while rejecting
+// whitespace, control characters, revision syntax and ref-format-invalid names.
 func IsValidBranchName(name string) bool {
-	if name == "" || name == "@" || name == "HEAD" {
+	if name == "" || name == "HEAD" {
 		return false
 	}
 	if strings.HasPrefix(name, "-") || strings.HasPrefix(name, "/") || strings.HasSuffix(name, "/") {

@@ -529,6 +529,281 @@ func TestE2ELegacyV01NoteCompatibility(t *testing.T) {
 	}
 }
 
+func TestE2EBranchRenameAttribution(t *testing.T) {
+	env := newE2EEnv(t)
+	r := newTestRepo(t, env)
+	r.addBareRemote("origin")
+	r.initWired()
+
+	r.commit("Base commit on main", map[string]string{"base.txt": "base\n"})
+	r.git("branch", "-m", "topic")
+	times := rewriteReflog(t, reflogPathOf(r), 1700000000, 100, 0)
+	if len(times) != 3 {
+		t.Fatalf("expected initial commit + two rename reflog lines, got %d (%v)", len(times), times)
+	}
+	if _, err := os.Stat(filepath.Join(r.gitDir(), "logs", "HEAD")); err != nil {
+		t.Fatalf("HEAD reflog missing after rename: %v", err)
+	}
+
+	eMain := branchEntry("rename-main-entry", "opencode", "ses_rename", 1,
+		"Synthetic prompt typed before branch rename", entryTimestampAt(times[0]+50, 0))
+	eBetween := branchEntry("rename-between-entry", "opencode", "ses_rename", 2,
+		"Synthetic prompt between the two rename reflog lines", entryTimestampAt(times[1]+50, 0))
+	eTopic := branchEntry("rename-topic-entry", "opencode", "ses_rename", 3,
+		"Synthetic prompt typed after branch rename", entryTimestampAt(times[2]+50, 0))
+	r.writePending(eMain, eBetween, eTopic)
+
+	sha, res := r.commitRes("Commit on renamed topic branch", map[string]string{"topic.txt": "t\n"})
+	if res.code != 0 {
+		t.Fatalf("commit after branch rename failed: %s", res.stderr)
+	}
+	noteBody, ok := r.note(sha)
+	if !ok {
+		t.Fatalf("no note attached to renamed-branch commit")
+	}
+	entries, err := logschema.ParseStream([]byte(noteBody))
+	if err != nil || len(entries) != 3 {
+		t.Fatalf("rename note parse = %+v err=%v", entries, err)
+	}
+	byID := entriesByID(t, entries)
+	if got := byID["rename-main-entry"]; got.Branch != "main" || got.BranchBasis != logschema.BranchBasisReflog {
+		t.Errorf("pre-rename entry = %q/%q, want main/reflog (never current topic)", got.Branch, got.BranchBasis)
+	}
+	if got := byID["rename-between-entry"]; got.Branch != "" || got.BranchBasis != logschema.BranchBasisUnknown {
+		t.Errorf("between-rename-lines entry = %q/%q, want unknown", got.Branch, got.BranchBasis)
+	}
+	if got := byID["rename-topic-entry"]; got.Branch != "topic" || got.BranchBasis != logschema.BranchBasisReflog {
+		t.Errorf("post-rename entry = %q/%q, want topic/reflog", got.Branch, got.BranchBasis)
+	}
+	if byID["rename-main-entry"].Branch == "topic" {
+		t.Errorf("pre-rename entry fell back to current branch topic")
+	}
+	trailers := transport.ParseTrailers(r.commitMessage(sha))
+	if got := trailers[transport.TrailerHash]; len(got) != 1 || got[0] != logschema.HashNoteBody([]byte(noteBody)) {
+		t.Errorf("rename commit trailer hash = %v, want note body hash", got)
+	}
+	if strings.Contains(res.stderr, "does not match") {
+		t.Errorf("false trailer mismatch warning on rename commit:\n%s", res.stderr)
+	}
+}
+
+func TestE2EOrphanBranchAttributionDirectFromMain(t *testing.T) {
+	env := newE2EEnv(t)
+	r := newTestRepo(t, env)
+	r.addBareRemote("origin")
+	r.initWired()
+
+	r.commit("Base commit on main", map[string]string{"base.txt": "base\n"})
+	times := rewriteReflog(t, reflogPathOf(r), 1700000000, 100, 0)
+	r.git("checkout", "-q", "--orphan", "docs")
+
+	// No HEAD reflog line is written for checkout --orphan, so both prompts
+	// (one conceptually on main before the unlogged switch, one on the orphan
+	// branch before its first commit) are ambiguous and must be unknown, never
+	// the orphan/current branch docs.
+	ePreMain := branchEntry("orphan-pre-main", "opencode", "ses_orphan_direct", 1,
+		"Synthetic prompt on main before orphan switch", entryTimestampAt(times[0]+30, 0))
+	eOrphanPending := branchEntry("orphan-pending", "opencode", "ses_orphan_direct", 2,
+		"Synthetic prompt on orphan branch before first commit", entryTimestampAt(times[0]+60, 0))
+	r.writePending(ePreMain, eOrphanPending)
+
+	sha, res := r.commitRes("Orphan initial commit", map[string]string{"orphan.txt": "o\n"})
+	if res.code != 0 {
+		t.Fatalf("orphan commit failed: %s", res.stderr)
+	}
+	noteBody, ok := r.note(sha)
+	if !ok {
+		t.Fatalf("no note attached to orphan commit")
+	}
+	entries, err := logschema.ParseStream([]byte(noteBody))
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("orphan note parse = %+v err=%v", entries, err)
+	}
+	byID := entriesByID(t, entries)
+	for _, id := range []string{"orphan-pre-main", "orphan-pending"} {
+		got := byID[id]
+		if got.Branch == "docs" {
+			t.Errorf("pre-orphan entry %s wrongly attributed to orphan/current branch docs", id)
+		}
+		if got.Branch != "" || got.BranchBasis != logschema.BranchBasisUnknown {
+			t.Errorf("pre-orphan entry %s = %q/%q, want unknown", id, got.Branch, got.BranchBasis)
+		}
+	}
+	trailers := transport.ParseTrailers(r.commitMessage(sha))
+	if got := trailers[transport.TrailerHash]; len(got) != 1 || got[0] != logschema.HashNoteBody([]byte(noteBody)) {
+		t.Errorf("orphan initial commit trailer hash = %v, want note body hash", got)
+	}
+	if strings.Contains(res.stderr, "does not match") {
+		t.Errorf("false trailer mismatch warning on orphan commit:\n%s", res.stderr)
+	}
+
+	// Continuing on the orphan branch after its initial commit: reflog now has
+	// prior history plus the orphan initial commit event, so later prompts are
+	// confirmed as docs while the pre-orphan interval stays unknown.
+	times2 := rewriteReflog(t, reflogPathOf(r), 1700000000, 100, 0)
+	if len(times2) != 2 {
+		t.Fatalf("expected prior initial + orphan initial reflog lines, got %d (%v)", len(times2), times2)
+	}
+	r.writePending(branchEntry("orphan-after-initial", "opencode", "ses_orphan_direct", 3,
+		"Synthetic prompt after orphan initial commit", entryTimestampAt(times2[1]+50, 0)))
+	sha2, res2 := r.commitRes("Second commit on orphan docs", map[string]string{"orphan2.txt": "o2\n"})
+	if res2.code != 0 {
+		t.Fatalf("second orphan-branch commit failed: %s", res2.stderr)
+	}
+	noteBody2, ok := r.note(sha2)
+	if !ok {
+		t.Fatalf("no note attached to second orphan commit")
+	}
+	entries2, err := logschema.ParseStream([]byte(noteBody2))
+	if err != nil || len(entries2) != 1 {
+		t.Fatalf("second orphan note parse = %+v err=%v", entries2, err)
+	}
+	if got := entries2[0]; got.Branch != "docs" || got.BranchBasis != logschema.BranchBasisReflog {
+		t.Errorf("post-orphan-initial entry = %q/%q, want docs/reflog", got.Branch, got.BranchBasis)
+	}
+	trailers2 := transport.ParseTrailers(r.commitMessage(sha2))
+	if got := trailers2[transport.TrailerHash]; len(got) != 1 || got[0] != logschema.HashNoteBody([]byte(noteBody2)) {
+		t.Errorf("second orphan commit trailer hash = %v, want note body hash", got)
+	}
+	if strings.Contains(res2.stderr, "does not match") {
+		t.Errorf("false trailer mismatch warning on second orphan commit:\n%s", res2.stderr)
+	}
+}
+
+func TestE2EOrphanBranchAttributionAfterAnotherBranch(t *testing.T) {
+	env := newE2EEnv(t)
+	r := newTestRepo(t, env)
+	r.addBareRemote("origin")
+	r.initWired()
+
+	r.commit("Base commit on main", map[string]string{"base.txt": "base\n"})
+	r.git("checkout", "-q", "-b", "feature/login")
+	times := rewriteReflog(t, reflogPathOf(r), 1700000000, 100, 0)
+	if len(times) != 2 {
+		t.Fatalf("expected initial commit + feature checkout reflog lines, got %d (%v)", len(times), times)
+	}
+	r.git("checkout", "-q", "--orphan", "docs")
+
+	eMain := branchEntry("orphan-after-branch-main", "opencode", "ses_orphan_feature", 1,
+		"Synthetic prompt on main before feature checkout", entryTimestampAt(times[0]+50, 0))
+	eFeature := branchEntry("orphan-after-branch-feature", "opencode", "ses_orphan_feature", 2,
+		"Synthetic prompt after feature checkout before orphan switch", entryTimestampAt(times[1]+50, 0))
+	r.writePending(eMain, eFeature)
+
+	sha, res := r.commitRes("Orphan after feature branch", map[string]string{"orphan.txt": "o\n"})
+	if res.code != 0 {
+		t.Fatalf("orphan-after-branch commit failed: %s", res.stderr)
+	}
+	noteBody, ok := r.note(sha)
+	if !ok {
+		t.Fatalf("no note attached to orphan-after-branch commit")
+	}
+	entries, err := logschema.ParseStream([]byte(noteBody))
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("orphan-after-branch note parse = %+v err=%v", entries, err)
+	}
+	byID := entriesByID(t, entries)
+	if got := byID["orphan-after-branch-main"]; got.Branch != "main" || got.BranchBasis != logschema.BranchBasisReflog {
+		t.Errorf("confirmed prior branch entry = %q/%q, want main/reflog", got.Branch, got.BranchBasis)
+	}
+	if got := byID["orphan-after-branch-feature"]; got.Branch == "docs" {
+		t.Errorf("pre-orphan feature entry wrongly attributed to orphan/current branch docs")
+	} else if got.Branch != "" || got.BranchBasis != logschema.BranchBasisUnknown {
+		t.Errorf("ambiguous pre-orphan feature entry = %q/%q, want unknown", got.Branch, got.BranchBasis)
+	}
+	trailers := transport.ParseTrailers(r.commitMessage(sha))
+	if got := trailers[transport.TrailerHash]; len(got) != 1 || got[0] != logschema.HashNoteBody([]byte(noteBody)) {
+		t.Errorf("orphan-after-branch trailer hash = %v, want note body hash", got)
+	}
+	if strings.Contains(res.stderr, "does not match") {
+		t.Errorf("false trailer mismatch warning on orphan-after-branch commit:\n%s", res.stderr)
+	}
+}
+
+func TestE2EOrphanLeaveWithoutCommitUnknown(t *testing.T) {
+	env := newE2EEnv(t)
+	r := newTestRepo(t, env)
+	r.addBareRemote("origin")
+	r.initWired()
+
+	r.commit("Base commit on main", map[string]string{"base.txt": "base\n"})
+	times := rewriteReflog(t, reflogPathOf(r), 1700000000, 100, 0)
+	r.git("checkout", "-q", "--orphan", "docs")
+	// Leaving an unborn orphan branch logs `checkout: moving from docs to main`
+	// even though docs was never established in the reflog/refs.
+	r.git("checkout", "-q", "main")
+	r.writePending(branchEntry("orphan-leave-entry", "opencode", "ses_orphan_leave", 1,
+		"Synthetic prompt around orphan leave", entryTimestampAt(times[0]+50, 0)))
+
+	sha, res := r.commitRes("Main commit after orphan leave", map[string]string{"main2.txt": "m\n"})
+	if res.code != 0 {
+		t.Fatalf("commit after orphan leave failed: %s", res.stderr)
+	}
+	noteBody, ok := r.note(sha)
+	if !ok {
+		t.Fatalf("no note attached after orphan leave")
+	}
+	entries, err := logschema.ParseStream([]byte(noteBody))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("orphan-leave note parse = %+v err=%v", entries, err)
+	}
+	got := entries[0]
+	if got.Branch == "docs" {
+		t.Errorf("entry around orphan leave wrongly attributed to unestablished orphan branch docs")
+	}
+	if got.Branch != "" || got.BranchBasis != logschema.BranchBasisUnknown {
+		t.Errorf("entry around orphan leave = %q/%q, want unknown", got.Branch, got.BranchBasis)
+	}
+	trailers := transport.ParseTrailers(r.commitMessage(sha))
+	if gotHash := trailers[transport.TrailerHash]; len(gotHash) != 1 || gotHash[0] != logschema.HashNoteBody([]byte(noteBody)) {
+		t.Errorf("orphan-leave trailer hash = %v, want note body hash", gotHash)
+	}
+	if strings.Contains(res.stderr, "does not match") {
+		t.Errorf("false trailer mismatch warning after orphan leave:\n%s", res.stderr)
+	}
+}
+
+func TestE2EHexNamedBranchAttribution(t *testing.T) {
+	env := newE2EEnv(t)
+	r := newTestRepo(t, env)
+	r.addBareRemote("origin")
+	r.initWired()
+
+	r.commit("Base commit on main", map[string]string{"base.txt": "base\n"})
+	r.git("branch", "cafe")
+	r.git("checkout", "-q", "cafe")
+	times := rewriteReflog(t, reflogPathOf(r), 1700000000, 100, 0)
+	if len(times) != 2 {
+		t.Fatalf("expected initial commit + cafe checkout reflog lines, got %d (%v)", len(times), times)
+	}
+	r.git("checkout", "-q", "main")
+	r.writePending(branchEntry("cafe-branch-entry", "opencode", "ses_hex_branch", 1,
+		"Synthetic prompt on hex-named branch cafe", entryTimestampAt(times[1]+50, 0)))
+
+	sha, res := r.commitRes("Main commit after cafe branch", map[string]string{"main3.txt": "m\n"})
+	if res.code != 0 {
+		t.Fatalf("commit after cafe branch failed: %s", res.stderr)
+	}
+	noteBody, ok := r.note(sha)
+	if !ok {
+		t.Fatalf("no note attached after cafe branch")
+	}
+	entries, err := logschema.ParseStream([]byte(noteBody))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("cafe branch note parse = %+v err=%v", entries, err)
+	}
+	if got := entries[0]; got.Branch != "cafe" || got.BranchBasis != logschema.BranchBasisReflog {
+		t.Errorf("hex-named branch entry = %q/%q, want cafe/reflog", got.Branch, got.BranchBasis)
+	}
+	trailers := transport.ParseTrailers(r.commitMessage(sha))
+	if got := trailers[transport.TrailerHash]; len(got) != 1 || got[0] != logschema.HashNoteBody([]byte(noteBody)) {
+		t.Errorf("cafe branch trailer hash = %v, want note body hash", got)
+	}
+	if strings.Contains(res.stderr, "does not match") {
+		t.Errorf("false trailer mismatch warning after cafe branch:\n%s", res.stderr)
+	}
+}
+
 func TestE2EReviewTableBranchColumnAndJSON(t *testing.T) {
 	env := newE2EEnv(t)
 	r := newTestRepo(t, env)

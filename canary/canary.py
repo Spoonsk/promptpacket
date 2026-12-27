@@ -749,7 +749,7 @@ def write_file(path, data):
 
 def synthetic_entry(prompt):
     return {
-        "schemaVersion": "promptreceipts-log/0.1",
+        "schemaVersion": "promptreceipts-log/0.2",
         "entryId": "canary-entry-1",
         "conversation": {"source": CONVERSATION_SOURCE, "id": CONVERSATION_ID},
         "sequence": 1,

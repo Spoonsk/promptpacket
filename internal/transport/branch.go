@@ -17,14 +17,16 @@ import (
 // as a stub with no prompt-time watcher, so prompt-time stamping (schema
 // branchBasis "capture") is deferred and remains a capture-time obligation;
 // attach-time reflog correlation is best-effort and never guesses: ambiguous,
-// detached, expired, unreadable or out-of-range intervals become the explicit
-// "unknown" value.
+// detached, renamed, orphan-switched, expired, unreadable or out-of-range
+// intervals become the explicit "unknown" value.
 
 type reflogEventKind int
 
 const (
 	reflogPreserve reflogEventKind = iota
 	reflogCheckout
+	reflogRename
+	reflogOrphanStart
 	reflogSetBranch
 	reflogBarrier
 )
@@ -35,13 +37,16 @@ type reflogEvent struct {
 	timestamp   time.Time
 	action      string
 	kind        reflogEventKind
-	fromBranch  string // reflogCheckout: branch active before the checkout, "" when detached/unknown
-	afterBranch string // reflogSetBranch: branch returned to (e.g. rebase finish)
+	fromRaw     string // reflogCheckout: raw "from" token from the reflog message
+	toRaw       string // reflogCheckout: raw "to" token from the reflog message
+	fromBranch  string // reflogRename: old branch name from the rename action
+	afterBranch string // reflogSetBranch / reflogRename: branch now active
 }
 
 const (
-	reflogCheckoutPrefix     = "checkout: moving from "
-	reflogRebaseFinishPrefix = "rebase (finish): returning to refs/heads/"
+	reflogCheckoutPrefix  = "checkout: moving from "
+	reflogRenamePrefix    = "Branch: renamed refs/heads/"
+	reflogRebaseRefsHeads = "): returning to refs/heads/"
 )
 
 // AttributeBranches returns a copy of entries stamped with the current schema
@@ -52,20 +57,33 @@ const (
 // excludeHeadCommit is the post-commit commit SHA: its own HEAD reflog event
 // is ignored so attribution is identical to what commit-msg saw before the
 // commit (and therefore the trailer hash matches). commit-msg passes "".
+// When the excluded event is an orphan branch's initial commit, attribution
+// reproduces the pre-commit unborn-HEAD view (current branch cannot anchor the
+// orphan branch, and the unlogged orphan switch makes the prior interval
+// ambiguous) so commit-msg and post-commit still agree.
 func AttributeBranches(r gitutil.Repo, entries []logschema.Entry, excludeHeadCommit string) []logschema.Entry {
 	if len(entries) == 0 {
 		return make([]logschema.Entry, 0)
 	}
 	stateNow := currentBranchName(r)
-	events, reflogOK := readWorktreeHeadReflog(r, excludeHeadCommit)
-	return attributeEntriesFromReflog(entries, events, reflogOK, stateNow)
+	localBranches := localBranchNames(r)
+	events, reflogOK, droppedOrphanStart := readWorktreeHeadReflog(r, excludeHeadCommit)
+	if droppedOrphanStart {
+		// Pre-commit HEAD was unborn on the orphan branch; the branch ref did
+		// not exist yet, and the current branch/ref must not leak backwards.
+		if stateNow != "" {
+			delete(localBranches, stateNow)
+		}
+		stateNow = ""
+	}
+	return attributeEntriesFromReflog(entries, events, reflogOK, stateNow, localBranches)
 }
 
 // attributeEntriesFromReflog is the pure attribution core shared by
 // commit-msg and post-commit (post-commit excludes its own HEAD event before
 // calling it). reflogOK false means the reflog was missing/unreadable and all
 // entries resolve to explicit unknown.
-func attributeEntriesFromReflog(entries []logschema.Entry, events []reflogEvent, reflogOK bool, stateNow string) []logschema.Entry {
+func attributeEntriesFromReflog(entries []logschema.Entry, events []reflogEvent, reflogOK bool, stateNow string, localBranches map[string]bool) []logschema.Entry {
 	out := make([]logschema.Entry, len(entries))
 	copy(out, entries)
 	if len(out) == 0 {
@@ -73,7 +91,7 @@ func attributeEntriesFromReflog(entries []logschema.Entry, events []reflogEvent,
 	}
 	var postStates []string
 	if reflogOK && len(events) > 0 {
-		postStates = computeReflogStates(events, stateNow)
+		postStates = computeReflogStates(events, stateNow, localBranches)
 	}
 	for i := range out {
 		e := &out[i]
@@ -139,7 +157,13 @@ func branchAttributionWarning(entries []logschema.Entry, commitBranch string) st
 	return b.String()
 }
 
+// currentBranchName returns the worktree's attached branch only when HEAD
+// resolves to a commit. A detached HEAD and an unborn/orphan branch both
+// return "", so neither can be used to guess earlier interval attribution.
 func currentBranchName(r gitutil.Repo) string {
+	if _, err := r.RunString("rev-parse", "--verify", "--quiet", "HEAD^{commit}"); err != nil {
+		return ""
+	}
 	out, err := r.RunString("symbolic-ref", "-q", "HEAD")
 	if err != nil {
 		return ""
@@ -156,6 +180,24 @@ func currentBranchName(r gitutil.Repo) string {
 	return name
 }
 
+// localBranchNames returns the repository's current local branch short names.
+// It is used only as evidence that a reflog checkout "from" branch actually
+// exists/was established (an orphan branch left while unborn never does).
+func localBranchNames(r gitutil.Repo) map[string]bool {
+	out, err := r.RunString("for-each-ref", "--format=%(refname)", "refs/heads")
+	if err != nil {
+		return map[string]bool{}
+	}
+	names := map[string]bool{}
+	for _, raw := range strings.Split(out, "\n") {
+		line := strings.TrimSpace(raw)
+		if strings.HasPrefix(line, "refs/heads/") {
+			names[strings.TrimPrefix(line, "refs/heads/")] = true
+		}
+	}
+	return names
+}
+
 // readWorktreeHeadReflog reads this worktree's own HEAD reflog. In a normal
 // clone that is .git/logs/HEAD; in a linked worktree r.GitDir is
 // .git/worktrees/<name> so this resolves to its per-worktree log and never
@@ -166,42 +208,52 @@ func currentBranchName(r gitutil.Repo) string {
 // When excludeHeadCommit is set (post-commit), the trailing reflog line whose
 // new OID is that commit is dropped before parsing so the new commit's own
 // HEAD event is invisible to attribution and validation (including monotonic
-// timestamp checks) sees exactly the reflog commit-msg saw.
-func readWorktreeHeadReflog(r gitutil.Repo, excludeHeadCommit string) ([]reflogEvent, bool) {
+// timestamp checks) sees exactly the reflog commit-msg saw. droppedOrphanStart
+// reports that the dropped event was an orphan branch's initial commit, which
+// post-commit must treat as the pre-commit unborn-HEAD boundary.
+func readWorktreeHeadReflog(r gitutil.Repo, excludeHeadCommit string) (events []reflogEvent, ok bool, droppedOrphanStart bool) {
 	path := filepath.Join(r.GitDir, "logs", "HEAD")
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, false
+		return nil, false, false
 	}
 	if excludeHeadCommit != "" {
-		data = dropTrailingReflogEventForCommit(data, excludeHeadCommit)
+		data, droppedOrphanStart = dropTrailingReflogEventForCommit(data, excludeHeadCommit)
 	}
-	return parseHeadReflog(data)
+	events, ok = parseHeadReflog(data)
+	if !ok {
+		return nil, false, droppedOrphanStart
+	}
+	return events, true, droppedOrphanStart
 }
 
-func dropTrailingReflogEventForCommit(data []byte, headCommit string) []byte {
+// dropTrailingReflogEventForCommit removes the trailing reflog line whose new
+// OID matches headCommit and reports whether that event was an initial
+// (orphan/root) commit.
+func dropTrailingReflogEventForCommit(data []byte, headCommit string) ([]byte, bool) {
 	lines := strings.Split(string(data), "\n")
 	end := len(lines)
 	for end > 0 && strings.TrimSpace(lines[end-1]) == "" {
 		end--
 	}
 	if end == 0 {
-		return data
+		return data, false
 	}
 	last := strings.TrimSuffix(lines[end-1], "\r")
-	meta, _, _ := strings.Cut(last, "\t")
+	meta, action, _ := strings.Cut(last, "\t")
 	fields := strings.Fields(meta)
 	if len(fields) < 2 || !strings.EqualFold(fields[1], headCommit) {
-		return data
+		return data, false
 	}
+	droppedOrphanStart := isInitialCommitAction(action)
 	kept := lines[:end-1]
 	for len(kept) > 0 && strings.TrimSpace(kept[len(kept)-1]) == "" {
 		kept = kept[:len(kept)-1]
 	}
 	if len(kept) == 0 {
-		return nil
+		return nil, droppedOrphanStart
 	}
-	return []byte(strings.Join(kept, "\n") + "\n")
+	return []byte(strings.Join(kept, "\n") + "\n"), droppedOrphanStart
 }
 
 func parseHeadReflog(data []byte) ([]reflogEvent, bool) {
@@ -236,13 +288,18 @@ func parseHeadReflog(data []byte) ([]reflogEvent, bool) {
 			// attribution ambiguous; treat the whole reflog as unusable.
 			return nil, false
 		}
-		kind, fromBranch, afterBranch := classifyReflogAction(action)
+		kind, fromRaw, toRaw, fromBranch, afterBranch := classifyReflogAction(action)
+		if kind == reflogPreserve && isInitialCommitAction(action) {
+			kind = reflogOrphanStart
+		}
 		events = append(events, reflogEvent{
 			oldOID:      oldOID,
 			newOID:      newOID,
 			timestamp:   ts,
 			action:      action,
 			kind:        kind,
+			fromRaw:     fromRaw,
+			toRaw:       toRaw,
 			fromBranch:  fromBranch,
 			afterBranch: afterBranch,
 		})
@@ -256,7 +313,7 @@ func isFullOID(s string) bool {
 	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
 			return false
 		}
 	}
@@ -275,27 +332,32 @@ func isReflogTZ(tz string) bool {
 	return true
 }
 
-func looksLikeHexOID(s string) bool {
-	if len(s) < 4 {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
-			return false
-		}
-	}
-	return true
-}
-
-// branchDescriptor resolves the "from" field of a checkout reflog message to
-// a branch name. Git writes the full object id (or HEAD) when HEAD was
-// detached, so anything that is not a valid branch shape resolves to unknown.
-func branchDescriptor(raw string) string {
-	if raw == "" || raw == "HEAD" || raw == "@" {
+// resolveBranchDescriptor resolves a checkout reflog token ("from" or "to")
+// to a short branch name. Detached HEAD tokens are full object ids (40 or 64
+// hex) or HEAD and resolve to unknown; valid branch names such as `@`,
+// hex-looking names (`cafe`, `deadbeef`) and refs/heads-shaped names are not
+// over-rejected. A literal branch named `refs/heads/<x>` (whose short name is
+// that string) is preferred when it exists; otherwise `refs/heads/<x>` parses
+// to branch `<x>`. Other refs namespaces (tags/remotes) are conservative
+// unknown.
+func resolveBranchDescriptor(raw string, localBranches map[string]bool) string {
+	if raw == "" || raw == "HEAD" {
 		return ""
 	}
-	if strings.HasPrefix(raw, "refs/") || looksLikeHexOID(raw) {
+	if isFullOID(raw) {
+		return ""
+	}
+	if strings.HasPrefix(raw, "refs/heads/") {
+		if localBranches[raw] {
+			return raw
+		}
+		name := strings.TrimPrefix(raw, "refs/heads/")
+		if logschema.IsValidBranchName(name) {
+			return name
+		}
+		return ""
+	}
+	if strings.HasPrefix(raw, "refs/") {
 		return ""
 	}
 	if !logschema.IsValidBranchName(raw) {
@@ -304,35 +366,53 @@ func branchDescriptor(raw string) string {
 	return raw
 }
 
-func classifyReflogAction(action string) (kind reflogEventKind, fromBranch, afterBranch string) {
+func classifyReflogAction(action string) (kind reflogEventKind, fromRaw, toRaw, fromBranch, afterBranch string) {
 	if action == "" {
 		// git worktree add writes an initial message-less HEAD reflog line; it
 		// establishes HEAD state without naming a branch, so it preserves state
 		// (and neighboring evidence or the current branch supplies the name).
-		return reflogPreserve, "", ""
+		return reflogPreserve, "", "", "", ""
 	}
 	if strings.HasPrefix(action, "checkout:") {
 		if strings.HasPrefix(action, reflogCheckoutPrefix) {
 			rest := strings.TrimPrefix(action, reflogCheckoutPrefix)
 			parts := strings.Fields(rest)
 			if len(parts) == 3 && parts[1] == "to" {
-				return reflogCheckout, branchDescriptor(parts[0]), ""
+				return reflogCheckout, parts[0], parts[2], "", ""
 			}
 		}
-		return reflogBarrier, "", ""
+		return reflogBarrier, "", "", "", ""
 	}
-	if strings.HasPrefix(action, reflogRebaseFinishPrefix) {
-		branch := strings.TrimSpace(strings.TrimPrefix(action, reflogRebaseFinishPrefix))
-		if logschema.IsValidBranchName(branch) {
-			return reflogSetBranch, "", branch
+	if strings.HasPrefix(action, reflogRenamePrefix) {
+		rest := strings.TrimPrefix(action, reflogRenamePrefix)
+		parts := strings.SplitN(rest, " to refs/heads/", 2)
+		if len(parts) == 2 {
+			oldBranch := strings.TrimSpace(parts[0])
+			newBranch := strings.TrimSpace(parts[1])
+			if logschema.IsValidBranchName(oldBranch) && logschema.IsValidBranchName(newBranch) {
+				return reflogRename, "", "", oldBranch, newBranch
+			}
 		}
-		return reflogBarrier, "", ""
+		return reflogBarrier, "", "", "", ""
+	}
+	if strings.HasPrefix(action, "Branch:") {
+		return reflogBarrier, "", "", "", ""
 	}
 	if strings.HasPrefix(action, "rebase") {
-		return reflogBarrier, "", ""
+		// finish/abort/quit (and any form that explicitly reports returning to
+		// the original branch) restore a confirmed branch; other rebase
+		// transitions (start/pick/squash/edit) keep the detached rebase
+		// interval ambiguous.
+		if idx := strings.Index(action, reflogRebaseRefsHeads); idx > 0 {
+			branch := strings.TrimSpace(action[idx+len(reflogRebaseRefsHeads):])
+			if logschema.IsValidBranchName(branch) {
+				return reflogSetBranch, "", "", "", branch
+			}
+		}
+		return reflogBarrier, "", "", "", ""
 	}
 	if strings.HasPrefix(action, "pull") && strings.Contains(action, "rebase") {
-		return reflogBarrier, "", ""
+		return reflogBarrier, "", "", "", ""
 	}
 	switch {
 	case isCommitAction(action),
@@ -341,9 +421,9 @@ func classifyReflogAction(action string) (kind reflogEventKind, fromBranch, afte
 		strings.HasPrefix(action, "pull:"), strings.HasPrefix(action, "pull "),
 		strings.HasPrefix(action, "cherry-pick:"), strings.HasPrefix(action, "revert:"),
 		strings.HasPrefix(action, "am:"), strings.HasPrefix(action, "clone:"):
-		return reflogPreserve, "", ""
+		return reflogPreserve, "", "", "", ""
 	default:
-		return reflogBarrier, "", ""
+		return reflogBarrier, "", "", "", ""
 	}
 }
 
@@ -354,6 +434,10 @@ func isCommitAction(action string) bool {
 	return strings.HasPrefix(action, "commit (") && strings.Contains(action, "):")
 }
 
+func isInitialCommitAction(action string) bool {
+	return strings.HasPrefix(action, "commit (initial)")
+}
+
 func isOriginReflogAction(action string) bool {
 	return strings.HasPrefix(action, "commit (initial):") || strings.HasPrefix(action, "clone:")
 }
@@ -361,13 +445,23 @@ func isOriginReflogAction(action string) bool {
 // computeReflogStates returns the conservatively inferred branch active after
 // each reflog event ("" means unknown). State-preserving events (commits,
 // merges, resets, pulls, cherry-picks, clones) share a segment with the
-// preceding event, so the same inferred branch covers the whole segment;
-// checkout events are separated but constrain the segment before them via
-// their authoritative "from" descriptor; unknown transitions (rebase and
-// unrecognized actions) and detached/ambiguous states force unknown; the
-// newest event is anchored by the worktree's current attached branch (or
-// detached/unknown). Conflicting non-empty candidates also resolve to unknown.
-func computeReflogStates(events []reflogEvent, stateNow string) []string {
+// preceding event, so the same inferred branch covers the whole segment.
+// Checkout events are separated but constrain the segment before them via
+// their authoritative "from" descriptor, which must be an established local
+// branch (or a currently existing ref); detached/full-OID tokens and
+// unestablished branch names (notably an unborn orphan branch being left)
+// force unknown rather than guess. Branch renames ("Branch: renamed
+// refs/heads/<old> to refs/heads/<new>", written twice for the checked-out
+// branch) are confirmed old->new transitions. An initial/root commit
+// (`commit (initial)`) is an orphan-start boundary: when it follows prior
+// history, the unlogged `checkout --orphan` switch makes the interval after
+// the previous event ambiguous (unknown), and its own segment is anchored
+// only by later reflog evidence or the attached current branch at/after that
+// commit. Unknown transitions (rebase internals and unrecognized actions),
+// detached/ambiguous states, and conflicting candidates force unknown; the
+// newest event is anchored by the worktree's current attached branch only
+// where it is attached to a commit and confirmed for that segment.
+func computeReflogStates(events []reflogEvent, stateNow string, localBranches map[string]bool) []string {
 	n := len(events)
 	if n == 0 {
 		return nil
@@ -383,6 +477,46 @@ func computeReflogStates(events []reflogEvent, stateNow string) []string {
 			segCount++
 		}
 	}
+
+	// Branch-name evidence established before each event: current local refs
+	// plus names introduced by earlier reflog events (checkout destinations,
+	// renames, rebase returns). A checkout "from" branch that was never
+	// established (for example an unborn orphan branch) cannot confirm state.
+	established := make(map[string]bool, len(localBranches))
+	for b := range localBranches {
+		established[b] = true
+	}
+	fromResolved := make([]string, n)
+	fromEstablished := make([]bool, n)
+	for i := 0; i < n; i++ {
+		ev := events[i]
+		switch ev.kind {
+		case reflogCheckout:
+			fromBranch := resolveBranchDescriptor(ev.fromRaw, localBranches)
+			fromResolved[i] = fromBranch
+			if fromBranch != "" && established[fromBranch] {
+				fromEstablished[i] = true
+			}
+			if toBranch := resolveBranchDescriptor(ev.toRaw, localBranches); toBranch != "" {
+				established[toBranch] = true
+			}
+			if fromEstablished[i] {
+				established[fromBranch] = true
+			}
+		case reflogRename:
+			if ev.fromBranch != "" {
+				established[ev.fromBranch] = true
+			}
+			if ev.afterBranch != "" {
+				established[ev.afterBranch] = true
+			}
+		case reflogSetBranch:
+			if ev.afterBranch != "" {
+				established[ev.afterBranch] = true
+			}
+		}
+	}
+
 	candidates := make([]map[string]bool, segCount)
 	for i := range candidates {
 		candidates[i] = map[string]bool{}
@@ -397,21 +531,23 @@ func computeReflogStates(events []reflogEvent, stateNow string) []string {
 		forcedUnknown[idx] = true
 	}
 
-	// The newest event leaves HEAD in the worktree's current state.
+	// The newest event leaves HEAD in the worktree's current state only when
+	// that state is confirmed for the newest segment.
+	last := events[n-1]
 	lastSeg := seg[n-1]
-	switch events[n-1].kind {
-	case reflogSetBranch:
-		if events[n-1].afterBranch != "" {
-			addBranch(lastSeg, events[n-1].afterBranch)
-			if stateNow != "" && stateNow != events[n-1].afterBranch {
+	switch last.kind {
+	case reflogSetBranch, reflogRename:
+		if last.afterBranch == "" {
+			forceUnknown(lastSeg)
+		} else {
+			addBranch(lastSeg, last.afterBranch)
+			if stateNow != last.afterBranch {
 				forceUnknown(lastSeg)
 			}
-		} else {
-			forceUnknown(lastSeg)
 		}
 	case reflogBarrier:
 		forceUnknown(lastSeg)
-	default: // preserve or checkout
+	default: // preserve, checkout, orphanStart
 		if stateNow != "" {
 			addBranch(lastSeg, stateNow)
 		} else {
@@ -420,20 +556,39 @@ func computeReflogStates(events []reflogEvent, stateNow string) []string {
 	}
 
 	// Each checkout event authoritatively states the branch/state just before
-	// it: a branch name when attached, a full OID or HEAD when detached.
+	// it: a branch name when attached and established, a full OID or HEAD when
+	// detached, or an unconfirmed orphan name (unknown). A rename event is a
+	// confirmed old -> new transition. An initial/root commit after prior
+	// history marks an unlogged orphan switch whose timing makes the interval
+	// after the previous event ambiguous.
 	for i := 1; i < n; i++ {
-		if events[i].kind != reflogCheckout {
-			continue
-		}
-		if events[i].fromBranch != "" {
-			addBranch(seg[i-1], events[i].fromBranch)
-		} else {
+		ev := events[i]
+		switch ev.kind {
+		case reflogCheckout:
+			if fromResolved[i] != "" && fromEstablished[i] {
+				addBranch(seg[i-1], fromResolved[i])
+			} else {
+				forceUnknown(seg[i-1])
+			}
+		case reflogRename:
+			if ev.fromBranch != "" {
+				addBranch(seg[i-1], ev.fromBranch)
+			} else {
+				forceUnknown(seg[i-1])
+			}
+		case reflogOrphanStart:
 			forceUnknown(seg[i-1])
 		}
 	}
 	for i := 0; i < n; i++ {
 		switch events[i].kind {
 		case reflogSetBranch:
+			if events[i].afterBranch != "" {
+				addBranch(seg[i], events[i].afterBranch)
+			} else {
+				forceUnknown(seg[i])
+			}
+		case reflogRename:
 			if events[i].afterBranch != "" {
 				addBranch(seg[i], events[i].afterBranch)
 			} else {
@@ -447,7 +602,9 @@ func computeReflogStates(events []reflogEvent, stateNow string) []string {
 	// If the reflog starts at repo/worktree origin (initial commit or clone)
 	// and no other evidence fixes the starting segment, the current attached
 	// branch is the branch throughout that initial segment.
-	if events[0].kind == reflogPreserve && isOriginReflogAction(events[0].action) && stateNow != "" {
+	originStart := events[0].kind == reflogOrphanStart ||
+		(events[0].kind == reflogPreserve && isOriginReflogAction(events[0].action))
+	if originStart && stateNow != "" {
 		s := seg[0]
 		if !forcedUnknown[s] && len(candidates[s]) == 0 {
 			addBranch(s, stateNow)

@@ -203,9 +203,9 @@ per-clone fetch refspec, rewrite configuration and warn-only hooks (details in
   attach). Transport validates entries, runs the redaction engine defensively
   over prompt text before storing, derives each entry's branch from this
   worktree's HEAD reflog at attach time (conservative explicit `unknown` when
-  detached/ambiguous/expired/missing — never guessed; `branch`, `branchBasis`,
-  writer stamps v0.2), and never writes raw prompt data; invalid entries are
-  rejected with a warning and attach nothing. A valid zero-entry container
+  detached/ambiguous/expired/missing/renamed-transition/orphan-switched — never
+  guessed; `branch`, `branchBasis`, writer stamps v0.2), and never writes raw
+  prompt data; invalid entries are rejected with a warning and attach nothing. A valid zero-entry container
   (`{"entries":[]}`) or blank spool is warned (if no trailer) and drained
   rather than left stale. A warn-only spanning-switch banner fires once in
   post-commit when pending entries span a branch switch or include off-branch

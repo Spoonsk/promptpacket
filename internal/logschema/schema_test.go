@@ -163,6 +163,14 @@ func TestSchemaVersionCompatibility(t *testing.T) {
 			t.Errorf("unsupported schema version %q accepted", bad)
 		}
 	}
+	for _, name := range []string{"@", "cafe", "deadbeef", "refs/heads/foo", "feature/a.b-c"} {
+		if !IsValidBranchName(name) {
+			t.Errorf("valid git branch name %q rejected", name)
+		}
+	}
+	if IsValidBranchName("HEAD") {
+		t.Errorf("reserved HEAD accepted as branch name")
+	}
 }
 
 func TestValidateEntryRejectsInvalidEntriesWithoutQuotingPrompt(t *testing.T) {

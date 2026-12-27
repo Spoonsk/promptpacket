@@ -6,8 +6,10 @@ bumps minor, generic `[REDACTED:secret]`) were approved 2026-12-26; D1–D12
 decisions were recorded 2026-12-27 (see §7 and §10). Writer schema version is
 now `promptreceipts-log/0.2` (2026-12-27, issue #25): additive optional
 per-entry branch attribution (`branch`, `branchBasis`); readers accept legacy
-`promptreceipts-log/0.1` and `0.2` without warning. Proposal only: no
-implementation code. [ADR 0002](adr/0002-capture-integration.md) was accepted
+`promptreceipts-log/0.1` and `0.2` without warning. This document is the schema
+design and decision record; the implementation lives in `internal/logschema`,
+`internal/transport` and `internal/reviewtable` (issue #2 itself added no
+implementation code). [ADR 0002](adr/0002-capture-integration.md) was accepted
 2026-12-26; this document derives the schema from the overlaps and disagreements
 between the capture sources surveyed below; where they disagree, the decision is
 recorded in
@@ -577,12 +579,15 @@ versioning choices were approved 2026-12-26 (see §6 and V1 below).
   timestamp against **this worktree's** HEAD reflog at attach time with
   conservative unknown outcomes (detached HEAD, missing/expired/unreadable
   reflog, timestamp before oldest record, same-second transition ambiguity,
-  unsupported/ambiguous transition syntax, a checkout whose destination cannot
-  be confirmed, never guessed); make `branchBasis: "unknown"` a first-class
-  explicit value and omit `branch`, never `null`; keep old 0.1 logs parsing
-  without change; keep attribution deterministic between `commit-msg` and
-  `post-commit` so the trailer hash matches after the new commit's reflog event
-  exists (the post-commit run ignores the commit's own event); warn warn-only
+  unsupported/ambiguous transition syntax, a checkout from an unconfirmed or
+  unestablished branch, orphan-switch intervals before a root `commit
+  (initial)`, never guessed); branch renames are confirmed old-to-new
+  transitions; make `branchBasis: "unknown"` a first-class explicit value and
+  omit `branch`, never `null`; keep old 0.1 logs parsing without change; keep
+  attribution deterministic between `commit-msg` and `post-commit` so the
+  trailer hash matches after the new commit's reflog event exists (the
+  post-commit run ignores the commit's own event and reproduces the pre-commit
+  unborn view for an orphan initial commit); warn warn-only
   when pending entries span a branch switch or include off-branch entries
   (attributed individually, unknown marked) while attaching all entries — no
   split/hold/drop in this slice, prompts are never lost; surface an optional
@@ -592,10 +597,16 @@ versioning choices were approved 2026-12-26 (see §6 and V1 below).
   capture stamps the current branch and basis `capture` (which attach-time
   attribution preserves instead of overwriting).
 - **Decision (2026-12-27):** accepted as recommended. Schema `0.2` additive
-  fields; attach-time conservative per-worktree HEAD reflog correlation; explicit
-  `unknown`; deterministic shared attribution (trailer hash match); warn-only
-  spanning-switch warning; no split/hold/drop yet; capture-time stamping
-  deferred as a capture obligation for future capture work.
+  fields; attach-time conservative per-worktree HEAD reflog correlation; branch
+  renames (`Branch: renamed refs/heads/<old> to refs/heads/<new>`) are confirmed
+  old-to-new transitions, while orphan switches (`git checkout --orphan` logs no
+  HEAD reflog line, so a later root `commit (initial)` makes the preceding
+  interval ambiguous) and checkouts leaving an unestablished/unborn orphan
+  branch resolve to unknown rather than the current branch; explicit `unknown`;
+  deterministic shared attribution (trailer hash match, including orphan
+  initial commits); warn-only spanning-switch warning; no split/hold/drop yet;
+  capture-time stamping deferred as a capture obligation for future capture
+  work.
 
 ### V1 — Versioning choices (approved 2026-12-26; not a source disagreement; see §6)
 

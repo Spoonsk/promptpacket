@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Spoonsk/promptreceipts/internal/logschema"
 )
@@ -22,6 +23,18 @@ func syntheticReflogLine(oldDigit, newDigit string, sec int64, action string) st
 
 func syntheticReflog(events ...string) []byte {
 	return []byte(strings.Join(events, "\n") + "\n")
+}
+
+func branchSet(names ...string) map[string]bool {
+	set := make(map[string]bool, len(names))
+	for _, name := range names {
+		set[name] = true
+	}
+	return set
+}
+
+func entryAtEpoch(id string, sec int64) logschema.Entry {
+	return entryAt(id, time.Unix(sec, 0).UTC().Format(time.RFC3339Nano))
 }
 
 func entryAt(id, ts string) logschema.Entry {
@@ -64,7 +77,7 @@ func TestAttachTimeAttributionAttributesBranchSwitchPerEntry(t *testing.T) {
 	explicitUnknown.BranchBasis = logschema.BranchBasisUnknown
 	entries = append(entries, legacy, capture, explicitUnknown)
 
-	out := attributeEntriesFromReflog(entries, events, true, "feature/x")
+	out := attributeEntriesFromReflog(entries, events, true, "feature/x", branchSet("main", "feature/x"))
 	byID := map[string]logschema.Entry{}
 	for _, e := range out {
 		byID[e.EntryID] = e
@@ -132,7 +145,7 @@ func TestDetachedHeadAndAmbiguousCheckoutsResolveUnknown(t *testing.T) {
 	out := attributeEntriesFromReflog([]logschema.Entry{
 		entryAt("on-main", "2023-11-14T22:14:10Z"),
 		entryAt("detached", "2023-11-14T22:15:50Z"),
-	}, events, true, "")
+	}, events, true, "", branchSet("main"))
 	if out[0].Branch != "main" || out[0].BranchBasis != logschema.BranchBasisReflog {
 		t.Errorf("entry before detached checkout = %q/%q, want main/reflog", out[0].Branch, out[0].BranchBasis)
 	}
@@ -154,7 +167,7 @@ func TestDetachedHeadAndAmbiguousCheckoutsResolveUnknown(t *testing.T) {
 	back := attributeEntriesFromReflog([]logschema.Entry{
 		entryAt("detached-interval", "2023-11-14T22:15:50Z"),
 		entryAt("back-on-main", "2023-11-14T22:19:00Z"),
-	}, eventsBack, true, "main")
+	}, eventsBack, true, "main", branchSet("main"))
 	if back[0].Branch != "" || back[0].BranchBasis != logschema.BranchBasisUnknown {
 		t.Errorf("detached interval = %q/%q, want unknown", back[0].Branch, back[0].BranchBasis)
 	}
@@ -175,7 +188,7 @@ func TestDetachedHeadAndAmbiguousCheckoutsResolveUnknown(t *testing.T) {
 	ambOut := attributeEntriesFromReflog([]logschema.Entry{
 		entryAt("before", "2023-11-14T22:14:10Z"),
 		entryAt("after", "2023-11-14T22:15:50Z"),
-	}, eventsAmbiguous, true, "")
+	}, eventsAmbiguous, true, "", branchSet("main"))
 	if ambOut[0].Branch != "main" {
 		t.Errorf("entry before ambiguous checkout = %q, want main", ambOut[0].Branch)
 	}
@@ -185,7 +198,7 @@ func TestDetachedHeadAndAmbiguousCheckoutsResolveUnknown(t *testing.T) {
 	// The same message with an attached current state resolves to the branch.
 	attachedOut := attributeEntriesFromReflog([]logschema.Entry{
 		entryAt("after-attached", "2023-11-14T22:15:50Z"),
-	}, eventsAmbiguous, true, "main")
+	}, eventsAmbiguous, true, "main", branchSet("main"))
 	if attachedOut[0].Branch != "main" {
 		t.Errorf("entry after attached no-op checkout = %q, want main", attachedOut[0].Branch)
 	}
@@ -200,7 +213,10 @@ func TestDropTrailingCommitReflogEventMakesPostCommitDeterministic(t *testing.T)
 		syntheticReflogLine("0", "1", 1700000200, "commit (initial): init"),
 		syntheticReflogLine("1", "9", 1700000100, "commit: after clock skew"),
 	)
-	kept := dropTrailingReflogEventForCommit(raw, commitOID)
+	kept, droppedOrphan := dropTrailingReflogEventForCommit(raw, commitOID)
+	if droppedOrphan {
+		t.Errorf("skewed normal commit event misidentified as orphan start")
+	}
 	events, ok := parseHeadReflog(kept)
 	if !ok {
 		t.Fatalf("reflog after dropping trailing commit event did not parse")
@@ -209,14 +225,14 @@ func TestDropTrailingCommitReflogEventMakesPostCommitDeterministic(t *testing.T)
 		t.Fatalf("events after dropping trailing commit = %+v", events)
 	}
 	// A non-matching trailing event is left untouched.
-	untouched := dropTrailingReflogEventForCommit(raw, syntheticOID("8"))
-	if string(untouched) != string(raw) {
-		t.Errorf("unrelated trailing event dropped: %q", untouched)
+	untouched, orphan := dropTrailingReflogEventForCommit(raw, syntheticOID("8"))
+	if string(untouched) != string(raw) || orphan {
+		t.Errorf("unrelated trailing event dropped: %q orphan=%v", untouched, orphan)
 	}
 	// Dropping the only event leaves an empty reflog (all unknown).
-	single := dropTrailingReflogEventForCommit(syntheticReflog(syntheticReflogLine("0", "9", 1700000000, "commit (initial): init")), commitOID)
-	if len(single) != 0 {
-		t.Errorf("single trailing commit event not fully dropped: %q", single)
+	single, orphan := dropTrailingReflogEventForCommit(syntheticReflog(syntheticReflogLine("0", "9", 1700000000, "commit (initial): orphan")), commitOID)
+	if len(single) != 0 || !orphan {
+		t.Errorf("single trailing orphan commit event not fully dropped/recognized: %q orphan=%v", single, orphan)
 	}
 }
 
@@ -237,7 +253,7 @@ func TestUnsupportedReflogTransitionsAreUnknownAndRebaseFinishReturnsToBranch(t 
 		entryAt("during-rebase-pick", "2023-11-14T22:16:50Z"),
 		entryAt("after-rebase-finish", "2023-11-14T22:19:00Z"),
 		entryAt("after-later-commit", "2023-11-14T22:21:00Z"),
-	}, events, true, "topic")
+	}, events, true, "topic", branchSet("topic"))
 	if out[0].Branch != "" || out[0].BranchBasis != logschema.BranchBasisUnknown {
 		t.Errorf("rebase start interval = %q/%q, want unknown", out[0].Branch, out[0].BranchBasis)
 	}
@@ -262,7 +278,7 @@ func TestUnsupportedReflogTransitionsAreUnknownAndRebaseFinishReturnsToBranch(t 
 	}
 	unknownOut := attributeEntriesFromReflog([]logschema.Entry{
 		entryAt("after-unknown-action", "2023-11-14T22:15:50Z"),
-	}, eventsUnknown, true, "main")
+	}, eventsUnknown, true, "main", branchSet("main"))
 	if unknownOut[0].Branch != "" || unknownOut[0].BranchBasis != logschema.BranchBasisUnknown {
 		t.Errorf("after unknown action = %q/%q, want unknown", unknownOut[0].Branch, unknownOut[0].BranchBasis)
 	}
@@ -271,8 +287,8 @@ func TestUnsupportedReflogTransitionsAreUnknownAndRebaseFinishReturnsToBranch(t 
 func TestMissingMalformedAndExpiredReflogResolveUnknown(t *testing.T) {
 	entries := []logschema.Entry{entryAt("e1", "2023-11-14T22:15:50Z"), entryAt("e2", "2023-11-14T22:16:50Z")}
 	for _, out := range [][]logschema.Entry{
-		attributeEntriesFromReflog(entries, nil, false, "main"),
-		attributeEntriesFromReflog(entries, nil, true, "main"),
+		attributeEntriesFromReflog(entries, nil, false, "main", nil),
+		attributeEntriesFromReflog(entries, nil, true, "main", nil),
 	} {
 		for _, e := range out {
 			if e.Branch != "" || e.BranchBasis != logschema.BranchBasisUnknown {
@@ -295,7 +311,7 @@ func TestMissingMalformedAndExpiredReflogResolveUnknown(t *testing.T) {
 	}
 	trimOut := attributeEntriesFromReflog([]logschema.Entry{
 		entryAt("older-than-oldest-retained", "2023-11-14T22:15:50Z"),
-	}, events, true, "main")
+	}, events, true, "main", nil)
 	if trimOut[0].Branch != "" || trimOut[0].BranchBasis != logschema.BranchBasisUnknown {
 		t.Errorf("entry before oldest retained record = %q/%q, want unknown", trimOut[0].Branch, trimOut[0].BranchBasis)
 	}
@@ -311,6 +327,145 @@ func TestMissingMalformedAndExpiredReflogResolveUnknown(t *testing.T) {
 	for name, raw := range badReflogs {
 		if _, ok := parseHeadReflog(raw); ok {
 			t.Errorf("malformed reflog %q accepted", name)
+		}
+	}
+}
+
+func TestBranchRenameActionTransitionsWithoutStateNowFallback(t *testing.T) {
+	raw := syntheticReflog(
+		syntheticReflogLine("0", "1", 1700000000, "commit (initial): base"),
+		syntheticReflogLine("1", "0", 1700000100, "Branch: renamed refs/heads/main to refs/heads/topic"),
+		syntheticReflogLine("0", "1", 1700000200, "Branch: renamed refs/heads/main to refs/heads/topic"),
+	)
+	events, ok := parseHeadReflog(raw)
+	if !ok || len(events) != 3 {
+		t.Fatalf("rename synthetic reflog parse = %+v ok=%v", events, ok)
+	}
+	if events[1].kind != reflogRename || events[1].fromBranch != "main" || events[1].afterBranch != "topic" {
+		t.Fatalf("rename event 1 = %+v", events[1])
+	}
+	if events[2].kind != reflogRename || events[2].afterBranch != "topic" {
+		t.Fatalf("rename event 2 = %+v", events[2])
+	}
+	// main no longer exists as a local ref after the rename; the action itself
+	// confirms the old branch, so pre-rename entries must stay on main and must
+	// never fall back to the current branch topic.
+	out := attributeEntriesFromReflog([]logschema.Entry{
+		entryAtEpoch("before-rename", 1700000050),
+		entryAtEpoch("between-rename-lines", 1700000150),
+		entryAtEpoch("after-rename", 1700000250),
+	}, events, true, "topic", branchSet("topic"))
+	if out[0].Branch != "main" || out[0].BranchBasis != logschema.BranchBasisReflog {
+		t.Errorf("pre-rename entry = %q/%q, want main/reflog", out[0].Branch, out[0].BranchBasis)
+	}
+	if out[1].Branch != "" || out[1].BranchBasis != logschema.BranchBasisUnknown {
+		t.Errorf("interval between two rename lines = %q/%q, want unknown", out[1].Branch, out[1].BranchBasis)
+	}
+	if out[2].Branch != "topic" || out[2].BranchBasis != logschema.BranchBasisReflog {
+		t.Errorf("post-rename entry = %q/%q, want topic/reflog", out[2].Branch, out[2].BranchBasis)
+	}
+}
+
+func TestOrphanStartCommitForcesPreOrphanIntervalUnknown(t *testing.T) {
+	raw := syntheticReflog(
+		syntheticReflogLine("0", "1", 1700000000, "commit (initial): base"),
+		syntheticReflogLine("0", "2", 1700000200, "commit (initial): orphan"),
+		syntheticReflogLine("2", "3", 1700000300, "commit: later"),
+	)
+	events, ok := parseHeadReflog(raw)
+	if !ok || len(events) != 3 {
+		t.Fatalf("orphan synthetic reflog parse = %+v ok=%v", events, ok)
+	}
+	if events[1].kind != reflogOrphanStart {
+		t.Fatalf("orphan initial commit kind = %v, want orphanStart", events[1].kind)
+	}
+	out := attributeEntriesFromReflog([]logschema.Entry{
+		entryAtEpoch("pre-orphan", 1700000100),
+		entryAtEpoch("after-orphan", 1700000250),
+		entryAtEpoch("after-later-commit", 1700000350),
+	}, events, true, "docs", branchSet("main", "docs"))
+	if out[0].Branch != "" || out[0].BranchBasis != logschema.BranchBasisUnknown {
+		t.Errorf("pre-orphan entry = %q/%q, want unknown (wrap: never current branch docs)", out[0].Branch, out[0].BranchBasis)
+	}
+	if out[0].Branch == "docs" {
+		t.Errorf("pre-orphan entry wrongly attributed to orphan current branch docs")
+	}
+	if out[1].Branch != "docs" || out[1].BranchBasis != logschema.BranchBasisReflog {
+		t.Errorf("after-orphan entry = %q/%q, want docs/reflog", out[1].Branch, out[1].BranchBasis)
+	}
+	if out[2].Branch != "docs" || out[2].BranchBasis != logschema.BranchBasisReflog {
+		t.Errorf("after-later-commit entry = %q/%q, want docs/reflog", out[2].Branch, out[2].BranchBasis)
+	}
+
+	// Direct-from-main unborn/current-HEAD-unknown during commit-msg: without an
+	// orphan event yet, the previous segment must be unknown, not the prior
+	// branch guessed from an unlogged orphan switch.
+	preCommit := attributeEntriesFromReflog([]logschema.Entry{
+		entryAtEpoch("pre-orphan-commit-msg", 1700000100),
+	}, events[:1], true, "", branchSet("main"))
+	if preCommit[0].Branch != "" || preCommit[0].BranchBasis != logschema.BranchBasisUnknown {
+		t.Errorf("pre-orphan commit-msg view = %q/%q, want unknown", preCommit[0].Branch, preCommit[0].BranchBasis)
+	}
+}
+
+func TestRebaseAbortAndQuitReturnRecognizedLikeFinish(t *testing.T) {
+	for _, verb := range []string{"finish", "abort", "quit"} {
+		t.Run(verb, func(t *testing.T) {
+			raw := syntheticReflog(
+				syntheticReflogLine("0", "1", 1700000000, "commit (initial): base"),
+				syntheticReflogLine("1", "1", 1700000100, "rebase (start): checkout main"),
+				syntheticReflogLine("1", "2", 1700000200, "rebase (pick): work"),
+				syntheticReflogLine("2", "2", 1700000300, "rebase ("+verb+"): returning to refs/heads/topic"),
+				syntheticReflogLine("2", "3", 1700000400, "commit: after"),
+			)
+			events, ok := parseHeadReflog(raw)
+			if !ok || len(events) != 5 {
+				t.Fatalf("rebase %s synthetic reflog parse = %+v ok=%v", verb, events, ok)
+			}
+			if events[3].kind != reflogSetBranch || events[3].afterBranch != "topic" {
+				t.Fatalf("rebase %s return event = %+v, want setBranch topic", verb, events[3])
+			}
+			out := attributeEntriesFromReflog([]logschema.Entry{
+				entryAtEpoch("during-start", 1700000150),
+				entryAtEpoch("during-pick", 1700000250),
+				entryAtEpoch("after-return", 1700000350),
+				entryAtEpoch("after-commit", 1700000450),
+			}, events, true, "topic", branchSet("topic"))
+			for i := 0; i < 2; i++ {
+				if out[i].Branch != "" || out[i].BranchBasis != logschema.BranchBasisUnknown {
+					t.Errorf("during-rebase entry %d = %q/%q, want unknown", i, out[i].Branch, out[i].BranchBasis)
+				}
+			}
+			for i := 2; i < 4; i++ {
+				if out[i].Branch != "topic" || out[i].BranchBasis != logschema.BranchBasisReflog {
+					t.Errorf("post-rebase-%s entry %d = %q/%q, want topic/reflog", verb, i, out[i].Branch, out[i].BranchBasis)
+				}
+			}
+		})
+	}
+}
+
+func TestResolveBranchDescriptorHandlesValidGitNamesAndDetachedOIDs(t *testing.T) {
+	local := branchSet("cafe", "deadbeef", "@", "refs/heads/foo", "foo")
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{"cafe", "cafe"},
+		{"deadbeef", "deadbeef"},
+		{"@", "@"},
+		{"refs/heads/foo", "refs/heads/foo"}, // literal branch short name exists
+		{"refs/heads/cafe", "cafe"},          // refs/heads/<name> parses to branch
+		{"refs/heads/missing", "missing"},
+		{"refs/tags/v1", ""},
+		{"refs/remotes/origin/main", ""},
+		{"HEAD", ""},
+		{syntheticOID("1"), ""},
+		{syntheticOID("a"), ""},
+	}
+	for _, tt := range cases {
+		if got := resolveBranchDescriptor(tt.raw, local); got != tt.want {
+			t.Errorf("resolveBranchDescriptor(%q) = %q, want %q", tt.raw, got, tt.want)
 		}
 	}
 }
