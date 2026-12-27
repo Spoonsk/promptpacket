@@ -14,10 +14,11 @@ model. promptreceipts keeps the receipts:
    `[REDACTED:api-key]` at capture time. The raw prompt is never written
    anywhere — the signal (they knew where the database lives, they set the
    agent up to test locally) survives; the secret does not.
-3. **Attach the log to the commits it produced** via a post-commit hook:
-   identifiers in a commit trailer, the full redacted transcript in git
-   notes. The log travels with the code, and the commit
-   message stays clean.
+3. **Attach the log to the commits it produced** via git hooks
+   (`commit-msg` writes the identifier trailer before the commit exists;
+   `post-commit` attaches the note): identifiers in a commit trailer, the full
+   redacted transcript in git notes. The log travels with the code, and the
+   commit message stays clean.
 4. **Surface it on the pull request** with example pipelines for Azure
    DevOps and GitHub — an easily reviewable prompt/model table. Presentation
    is optional; the review tooling reads the log straight from git.
@@ -28,13 +29,16 @@ model. promptreceipts keeps the receipts:
 
 ## Status
 
-Design stage, plus a Go CLI skeleton. The architecture is settled enough to
-build a v1 proof of concept; there is no installable package or release yet,
-and the CLI subcommands are stubs that report their planned purpose and exit
-without doing work. See [docs/architecture.md](docs/architecture.md) for the
-full design: capture, the redaction policy and its test corpus, git-notes
-transport, PR presentation, and the review step. For the planned setup flow
-see [docs/init-design.md](docs/init-design.md); for versioning and releases
+Design stage with a working Go CLI for part of the pipeline. `init` wires the
+per-clone git-notes configuration and warn-only git hooks, `extract` reads the
+prompt log for a commit range, and `hook` is the internal hook entry point the
+installed shims call. `capture`, `redact` and `review-table` are still stubs
+that report their planned purpose and exit without doing work; there is no
+installable package or release yet. See [docs/architecture.md](docs/architecture.md)
+for the full design: capture, the redaction policy and its test corpus,
+git-notes transport, PR presentation, and the review step. Transport mechanics
+are documented in [docs/transport.md](docs/transport.md). For the planned setup
+flow see [docs/init-design.md](docs/init-design.md); for versioning and releases
 see [docs/release-process.md](docs/release-process.md).
 
 ## Building from source
@@ -54,10 +58,11 @@ go build -o promptreceipts.exe ./cmd/promptreceipts
 go test ./...
 ```
 
-The binary is a skeleton: every subcommand (`init`, `capture`, `redact`,
-`extract`, `review-table`) prints its planned purpose and exits without doing
-work. CI builds, vets and tests on Linux and Windows and cross-compiles
-static `CGO_ENABLED=0` binaries for linux/darwin/windows on amd64/arm64; see
+`init` (git-notes wiring and hooks), `extract` and `hook` are implemented;
+`capture`, `redact` and `review-table` are still stubs that print their planned
+purpose and exit without doing work. CI builds, vets and tests on Linux and
+Windows and cross-compiles static `CGO_ENABLED=0` binaries for
+linux/darwin/windows on amd64/arm64; see
 [docs/release-process.md](docs/release-process.md).
 
 ## Redaction engine and test corpus
@@ -80,6 +85,61 @@ CI runs the same report on Linux and Windows for visibility; it does not
 enforce a catch-rate threshold (the maintainer sets the trusted bar once the
 corpus exists).
 
+## Git-notes transport
+
+The prompt log travels with the commits it produced in git notes under
+`refs/notes/promptreceipts`; the commit message stays clean and carries only
+identifier trailers. Run `promptreceipts init` in each clone to wire the
+per-clone fetch refspec, rewrite configuration and warn-only hooks (details in
+[docs/transport.md](docs/transport.md)).
+
+- **Hooks (warn-only, never block a commit or push):**
+  - `commit-msg` appends the identifier trailer to the commit message before
+    the commit object is created (a true post-commit hook cannot edit the
+    message without rewriting the commit);
+  - `post-commit` attaches the pending redacted entries as a git note on the
+    commit, drains the pending spool, and prints a terminal banner when
+    capture/redaction is missing or entries are rejected;
+  - `pre-push` pushes `refs/notes/promptreceipts` to the remote alongside a
+    normal branch push, with a recursion guard; a notes push failure warns and
+    still exits 0. The hook also runs for `git push --dry-run` (Git exposes no
+    dry-run flag to hooks) and runs before the branch is accepted, so a dry-run
+    or later-rejected branch push can still update the remote notes ref; set
+    `PROMPTRECEIPTS_PRE_PUSH_ACTIVE=1` to skip the helper for one push (see
+    [docs/transport.md](docs/transport.md)).
+  - Pre-existing user hooks are preserved as `<hook>.pre-promptreceipts` and
+    chained from the managed shim; their output streams through and their
+    non-zero exit status is intentionally discarded (`|| true`), so a failing
+    pre-existing hook never blocks a commit or push after `init`. Re-running
+    `init` replaces only its own structurally matched shim and is idempotent.
+- **Pending spool:** until the capture integration lands, already-redacted
+  entries are supplied via `.git/promptreceipts/pending.json` (per-worktree
+  git dir), a JSON container `{"entries":[...]}` with entries following the
+  v0.1 schema (`schemaVersion: "promptreceipts-log/0.1"`). Transport validates
+  entries, runs the redaction engine defensively over prompt text before
+  storing, and never writes raw prompt data; invalid entries are rejected with
+  a warning and attach nothing. A valid zero-entry container (`{"entries":[]}`)
+  or blank spool is warned (if no trailer) and drained rather than left stale.
+- **Trailer identifiers:** `Promptreceipts-Log`, `Promptreceipts-Count`,
+  `Promptreceipts-Hash` (`sha256:` of the note container bytes attached),
+  repeated `Promptreceipts-Session` (`source/id`) and `Promptreceipts-Model`
+  lines. The full redacted transcript lives in the note body
+  `{"entries":[...]}`.
+- **Rewrites and squash:** `notes.rewriteRef refs/notes/promptreceipts` with
+  `notes.rewriteMode concatenate` makes amend and rebase copy notes natively;
+  a local squash concatenates the squashed commits' note containers on the
+  new commit. Multiple containers in one note are parsed and deduplicated by
+  the readers. Server-side squash merge leaves no note on the merge commit
+  (accepted v1); cherry-pick note copying remains open; orphaned-note pruning
+  is ignored in v1.
+- **Extractor:** `promptreceipts extract <range>` (for example
+  `promptreceipts extract main..HEAD` or a single commit like `HEAD`) prints
+  deterministic JSON for review tooling and pipelines. `state` explicitly
+  distinguishes `"missing"` (no note in the range), `"empty"` (note present
+  but zero entries) and `"present"`; exit code 0 covers all three valid
+  states, 1 is a Git/malformed-note error, 2 is a usage error. Pipelines must
+  fetch the notes ref explicitly (the example pipelines will document this).
+
 ## Planned installation
 
 promptreceipts will ship as a **single static binary** (Go) with thin
@@ -91,32 +151,46 @@ redaction rules, upgraded through reviewed pull requests:
 npx promptreceipts init   # adds the dev dependency, wires hooks, writes config
 ```
 
-`init` is not implemented yet. [docs/init-design.md](docs/init-design.md)
-describes what it will install: the wrapper/pin per ecosystem, git hooks
-(warn-only, never failing a commit), git-notes refspec and `notes.rewriteRef`
-wiring, committed repository config, and the version-pinned review skill with
-opt-out.
+`init` is partially implemented: it wires the per-clone git-notes
+configuration and installs the warn-only hook shims. The wrapper/version pin,
+committed repository config and review-skill installation remain planned.
+[docs/init-design.md](docs/init-design.md) describes what it will install
+overall: the wrapper/pin per ecosystem, git hooks (warn-only, never failing a
+commit), git-notes refspec and `notes.rewriteRef` wiring, committed repository
+config, and the version-pinned review skill with opt-out.
 
 ### Manual setup (what `init` will automate)
 
 The per-clone git settings are not committable, so every clone (developer or
-CI) applies them; `init` will own them once implemented. These commands work
-today — hooks, wrapper installation, repository config and the review skill
-land with their own issues:
+CI) applies them; `init` now automates the git-notes configuration and hook
+installation below. These manual commands remain valid equivalents:
 
 ```bash
 # Fetch and push the prompts notes ref explicitly (notes do not travel by default).
 git config --add remote.origin.fetch "+refs/notes/promptreceipts:refs/notes/promptreceipts"
 
-# Follow rewritten commits (amend/rebase) so notes stay attached.
+# Follow rewritten commits (amend/rebase) so notes stay attached and local
+# squash concatenates multiple notes on one commit.
 git config notes.rewriteRef refs/notes/promptreceipts
 git config notes.rewriteMode concatenate
 
-# Push the notes ref explicitly (`init`'s pre-push helper will do this alongside normal pushes).
+# Push the notes ref explicitly (`init`'s pre-push helper does this alongside normal pushes).
 git push origin refs/notes/promptreceipts:refs/notes/promptreceipts
 ```
 
-What `init` will automate that has no runnable manual equivalent yet:
+What `init` automates now:
+
+- **Notes config:** the fetch refspec above, `notes.rewriteRef` and
+  `notes.rewriteMode concatenate` (idempotent, per-clone `git config --local`).
+- **Hooks:** per-clone `commit-msg` (identifier trailer), `post-commit`
+  (attach the redacted note and warn loudly when capture is missing) and
+  `pre-push` (notes push helper, warn-only) shims. Existing user hooks are
+  moved aside to `<hook>.pre-promptreceipts` and chained; their output streams
+  through and their non-zero exit status is discarded, so a failing user hook
+  never blocks a commit or push after `init`; all shims always exit 0.
+
+What `init` still will automate (unimplemented parts are reported by `init`
+itself):
 
 - **Wrapper / pin:** Node repos add an exact `promptreceipts` dev dependency
   (`npm install --save-dev --save-exact promptreceipts@<version>`); Python
@@ -125,8 +199,6 @@ What `init` will automate that has no runnable manual equivalent yet:
   binary.
 - **Repository config:** committed `.promptreceipts.json` (pinned `version`,
   `ecosystem`, enabled `harnesses`, `reviewSkill`).
-- **Hooks:** per-clone `post-commit` (warn-only; never fails a commit) and
-  `pre-push` (notes push helper, warn-only) shims.
 - **Review skill:** installed into the harness at the pinned version; opt out
   with `--no-review-skill` / `"reviewSkill": false`.
 

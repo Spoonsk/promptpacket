@@ -1,0 +1,335 @@
+# Git-notes transport — hooks, spool, trailers and extractor
+
+*Status: implemented for issue #5. Notes live under `refs/notes/promptreceipts`
+(2026-12-25 decision); capture integration and the PR presentation pipelines
+remain future work. This document describes the shipped mechanics, the local
+input path used until capture lands, and the verified rewrite/squash
+behaviour.*
+
+## What travels where
+
+| Piece | Location | Contents |
+| --- | --- | --- |
+| Identifier trailer | Commit message bottom trailer block | `Promptreceipts-*` trailers: log schema, prompt count, note-body hash, session ids, model labels |
+| Redacted transcript | Git note for the commit under `refs/notes/promptreceipts` | JSON container `{"entries":[...]}` per [schema-proposal.md](schema-proposal.md) §5.3; every entry carries its own `schemaVersion` (`promptreceipts-log/0.1`) |
+| Pending input | `<git-dir>/promptreceipts/pending.json` (normal clone: `.git/promptreceipts/pending.json`) | Already-redacted container(s) waiting for the next commit |
+
+Notes are pushed and fetched explicitly; notes do not travel by default:
+
+- `promptreceipts init` adds the remote fetch refspec
+  `+refs/notes/promptreceipts:refs/notes/promptreceipts` (forced so rewritten
+  notes refs update cleanly; see the trade-off below).
+- `promptreceipts init` installs a warn-only `pre-push` helper that pushes
+  `refs/notes/promptreceipts:refs/notes/promptreceipts` to the remote.
+- Manual setup commands in the [README](../README.md#manual-setup-what-init-will-automate)
+  remain valid equivalents, including
+  `git push origin refs/notes/promptreceipts:refs/notes/promptreceipts`.
+
+## Hook mechanics (and the one deviation from "post-commit only")
+
+The architecture describes a post-commit hook that attaches entries and a
+commit-message trailer carrying identifiers. A real `post-commit` hook runs
+*after* the commit object exists, so it cannot add a trailer without amending
+the commit (which changes its hash and can recurse into commit hooks). The
+shipped hooks split the work honestly:
+
+| Hook | Role |
+| --- | --- |
+| `commit-msg` | If valid pending entries exist, append the `Promptreceipts-*` trailer to the commit message before the commit object is created |
+| `post-commit` | Attach the pending redacted entries as a note on `HEAD`, drain the spool after success, and print all terminal warning banners |
+| `pre-push` | Push the notes ref to the remote the user is pushing to (recursion-guarded, warn-only) |
+
+`commit-msg` was chosen over `prepare-commit-msg` because it runs after the
+user finishes editing the message, so it sees the final content (and can avoid
+turning an empty message into a commit by adding a trailer to an all-comments
+template). Removing an existing `Promptreceipts-*` block and adding fresh
+trailers happens through `git interpret-trailers`, which places the trailer
+block before Git's comment/scissors block so Git's message cleanup keeps it.
+
+Both commit hooks are warn-only: the installed shims always exit 0, failures
+print a terminal banner and attach nothing, and a commit is never blocked. A
+fetch/push never blocks either (`pre-push` always exits 0).
+
+`init` preserves pre-existing user hooks by moving them aside and chaining them
+from the managed shim. Their output streams through unchanged, and their
+non-zero exit status is intentionally discarded (`|| true` in the shim): a
+pre-existing failing hook never blocks a commit or push after `init` (warn-only
+design; maintainers should be aware that this changes a previously-blocking
+user hook into a warn-only one).
+
+### Pre-push helper side effects and limitations
+
+The `pre-push` helper runs inside Git's pre-push hook, before the branch refs
+are accepted, and its notes push is a real nested `git push`:
+
+- **`git push --dry-run` can still update the remote notes ref.** Git invokes
+  `pre-push` for `--dry-run` with the same arguments, environment and stdin as
+  a real push, so a hook cannot reliably detect dry-run mode. The branch refs
+  are only previewed by Git, but the helper's nested
+  `git push refs/notes/promptreceipts:refs/notes/promptreceipts` performs a
+  real remote update. To skip the notes push for one push/dry-run, set the
+  guard environment variable yourself:
+  `PROMPTRECEIPTS_PRE_PUSH_ACTIVE=1 git push --dry-run ...` (the helper returns
+  without pushing; the branch dry-run still previews). Removing or renaming the
+  installed `pre-push` hook also disables the helper.
+- **Notes may be pushed before the branch is accepted.** Because the hook runs
+  before the branch push is sent, a branch push that is later rejected or fails
+  (non-fast-forward, server hook, auth/network failure) can still leave
+  `refs/notes/promptreceipts` pushed on the remote. Branch and notes refs are
+  independent; re-push the branch or push notes manually if needed. This is
+  accepted warn-only behaviour (the notes push failure itself is also
+  warn-only and never blocks the branch push).
+
+### Warning banners
+
+- **Missing capture/redaction:** a commit with no pending entries and no
+  `Promptreceipts-*` trailer prints a warning that no prompt log was attached,
+  that capture/redaction may be missing, and that the PR will show no prompt
+  log attached. The commit succeeds. (`extract` reports the same state as
+  `"missing"`.)
+- **Invalid pending entries:** entries that fail validation (wrong
+  `schemaVersion`, missing core fields, non-UTC timestamp, etc.) are rejected
+  with a warning; no trailer is added, no note is attached, the commit
+  succeeds, and the pending spool is left for the author to fix.
+- **Redaction safety net:** entries are assumed already redacted by capture.
+  Transport still runs the redaction engine over `prompt` and `reasoningTail`
+  before writing; if it replaces anything it prints a value-free summary
+  (placeholder types/counts only) and stores the redacted text. If redaction
+  cannot run at all, entries are not attached and a warning is printed — raw
+  prompt data is never stored.
+- **Trailer mismatch:** if a note was attached but the commit message lacks a
+  matching `Promptreceipts-Hash` (for example the `commit-msg` hook is
+  missing), post-commit warns that the `commit-msg` hook may not be installed.
+- **Empty pending spool:** a valid zero-entry container (`{"entries":[]}` or a
+  blank spool file) behaves as no pending entries: it warns when the commit
+  message has no `Promptreceipts-*` trailer, attaches no note, and is removed by
+  post-commit so a stale empty spool file does not repeat the warning on every
+  commit. Invalid spool content is not consumed (the author can fix it).
+
+## Pending spool — the local input path until capture lands
+
+There is no capture integration yet. Capture (future) or fixtures write
+already-redacted entries to the per-worktree spool:
+
+```text
+<git-dir>/promptreceipts/pending.json
+```
+
+- In a normal clone this is `.git/promptreceipts/pending.json`; a linked
+  worktree keeps its own spool under its per-worktree git dir while sharing
+  hooks and the notes ref with the common repository.
+- Format: the same JSON container as the note, `{"entries":[...]}`, with entries
+  following [schema-proposal.md](schema-proposal.md) v0.1. One or more
+  whitespace-separated containers are accepted (append-friendly); a fixture can
+  write a single container atomically.
+- Every entry must already carry `schemaVersion: "promptreceipts-log/0.1"`.
+  Transport validates each entry, deduplicates on
+  `(conversation.source, conversation.id, entryId)`, and applies the redaction
+  safety net described above.
+- The spool represents entries since the author's previous commit on this
+  branch/worktree by construction: the post-commit hook removes the file after
+  a successful note write, so the next commit sees only later entries. A failed
+  note write leaves the spool intact for the next commit. A valid zero-entry
+  container (`{"entries":[]}`) or blank spool is also drained by post-commit
+  after warning if no trailer exists, rather than persisting stale.
+- The note is authoritative; author edits to the note are trust-based, as
+  documented in [architecture.md](architecture.md).
+
+## Trailer format
+
+Trailers are standard Git trailers at the end of the commit message:
+
+```text
+Promptreceipts-Log: promptreceipts-log/0.1
+Promptreceipts-Count: 2
+Promptreceipts-Hash: sha256:<hex>
+Promptreceipts-Session: opencode/ses_abc
+Promptreceipts-Session: copilot/session-123
+Promptreceipts-Model: Claude Sonnet 4.5
+Promptreceipts-Model: copilot/auto
+```
+
+- `Promptreceipts-Log` — log schema identifier and presence marker.
+- `Promptreceipts-Count` — number of entries attached by this hook run.
+- `Promptreceipts-Hash` — `sha256:` of the exact JSON note-container bytes
+  attached by this hook run (including the trailing newline stored by git
+  notes). It anchors the note to the identifiers. When native notes
+  concatenation leaves multiple containers in one note (amend/rebase/squash),
+  the hash anchors the segment written by this hook run; consumers flatten and
+  deduplicate entries from the note.
+- `Promptreceipts-Session` — repeated, one per distinct
+  `<conversation.source>/<conversation.id>` in first-appearance order.
+- `Promptreceipts-Model` — repeated, one per distinct display model label
+  (`name` plus `version` when present; unresolved models show their raw id).
+
+`commit-msg` strips any existing `Promptreceipts-*` lines before adding fresh
+ones when new pending entries exist; with no pending entries it leaves the
+message untouched (so amend/rebase messages keep their old trailers while
+Git's notes rewrite copies the old note).
+
+## Notes, native concatenation and rewrites
+
+The note body is the JSON container documented in
+[schema-proposal.md](schema-proposal.md) §5.3. Native Git notes concatenation
+(`notes.rewriteMode concatenate`) joins note bodies with a blank line, producing
+a stream of containers in one note. The reader (`internal/logschema`) parses
+one or more containers, flattens entries, deduplicates on the entry triple and
+(extractor) orders by conversation then sequence.
+
+`promptreceipts init` configures per-clone:
+
+```bash
+git config --local --add notes.rewriteRef refs/notes/promptreceipts
+git config --local --replace-all notes.rewriteMode concatenate
+```
+
+Verified native behaviour (real-git tests):
+
+- **Amend:** Git copies the note to the amended commit (`notes.rewriteRef`,
+  `notes.rewrite.amend` defaults true). If new pending entries were also
+  attached, Git appends the old note container after the new one; the
+  extractor returns both entries. A note on an amended commit survives.
+- **Rebase:** Git copies each rewritten commit's note to its new commit during
+  the rewrite (plain and interactive rebase).
+- **Local squash:** An interactive rebase squash/fixup combines the old notes
+  onto the single new commit as concatenated containers; extracted entries
+  include every squashed commit's entries. No custom `post-rewrite` hook is
+  needed or installed.
+- **Server-side squash merge:** The server creates the merge commit without
+  client hooks, so there is no note on the merge commit. Accepted for v1; the
+  prompts still live in the PR's commits/description.
+- **`git merge --squash` locally:** Creates an ordinary commit with no pending
+  entries, so no note is fabricated on it from the side branch.
+- **Cherry-pick:** Note copying is still open; `notes.rewriteRef` does not make
+  cherry-pick copy notes and no extra hook is wired.
+- **Orphaned-note pruning:** Ignored for v1; notes for unreachable commits can
+  remain in the notes ref.
+
+Trade-off of the forced (`+`) fetch refspec: a fetch updates
+`refs/notes/promptreceipts` even after a rewritten remote notes ref, matching
+the Pro Git notes pattern; a forced fetch can overwrite local unpushed notes.
+The `pre-push` helper pushes notes promptly on every branch push, which keeps
+that window small; the README manual push remains the fallback. The rejected
+alternative was adding the notes ref to `remote.<remote>.push` (it changes
+default push ref selection).
+
+## `promptreceipts init` wiring
+
+Implemented by this transport work:
+
+- Notes fetch refspec on the selected remote (default: current branch's
+  configured remote, else `origin`; override with `--remote <name>`), added
+  idempotently. A conflicting mapping that names `refs/notes/promptreceipts` on
+  either side (for example an unforced mapping or a variant destination) is
+  replaced with the canonical forced refspec, duplicate canonical refspecs are
+  collapsed, and every other fetch refspec (including wildcard notes mappings
+  such as `+refs/notes/*:refs/notes/*`) is preserved.
+- `notes.rewriteRef refs/notes/promptreceipts` (added if absent; existing other
+  values preserved) and `notes.rewriteMode concatenate`.
+- Hook shims for `commit-msg`, `post-commit` and `pre-push` in the clone's
+  hooks directory (respecting `core.hooksPath` and linked worktrees).
+  Pre-existing user hooks are moved aside to `<hook>.pre-promptreceipts` (or a
+  numbered name if that exists) and chained by the shim; a failing user hook
+  never blocks the commit (non-zero exit status discarded; output streams
+  through). Our shim is recognized structurally (exact `#!/bin/sh`, exact
+  sentinel line, and `hook_path`/`bin` markers), so a user hook that merely
+  mentions the sentinel text is preserved/backed up and re-running `init`
+  updates only our own shim idempotently.
+- Hook shims invoke the running binary's absolute path recorded at init time
+  (the wrapper/version-pin installation is still planned, so re-run `init` if
+  the binary moves or is upgraded).
+- `--dry-run` prints the planned config changes and hook installations without
+  applying them.
+
+Still unimplemented and reported as such by `init`:
+
+- wrapper / version pin installation (`promptreceipts` npm dev dependency, pip
+  pin, or config pin + verified binary cache);
+- committed repository config `.promptreceipts.json`;
+- review-skill installation.
+
+Some `init` flags from [init-design.md](init-design.md) (`--ecosystem`,
+`--no-review-skill`, `--review-skill`) are deliberately rejected with a
+"not implemented yet" message rather than silently ignored.
+
+## Extractor: `promptreceipts extract <range>`
+
+The deterministic extractor reads notes directly from git; it never scrapes a
+PR description.
+
+- `<range>` containing `..` is resolved with `git rev-list --reverse <range>`
+  (chronological commit order; `A..B` and `A...B` follow Git semantics).
+- Any other `<range>` is a single commit-ish (for example `HEAD`).
+- Output is deterministic JSON:
+
+```json
+{
+  "range": "A..B",
+  "state": "present",
+  "commits": ["<sha>", "..."],
+  "commitsWithoutNotes": ["<sha>"],
+  "notesFound": 1,
+  "warnings": [],
+  "entries": []
+}
+```
+
+- `state` explicitly distinguishes a missing log from an empty one:
+  - `"missing"` — no commit in the range has a `refs/notes/promptreceipts` note
+    (the "no prompt log attached" finding); `notesFound` is 0.
+  - `"empty"` — at least one note exists, but all entries flatten to zero;
+    `notesFound` > 0 and `entries` is `[]`.
+  - `"present"` — at least one entry.
+- `commitsWithoutNotes` lists commits in the range lacking a note even when
+  other commits have one.
+- Entries are flattened across containers/notes, deduplicated on
+  `(conversation.source, conversation.id, entryId)` (first occurrence in
+  chronological commit/container order wins), then ordered by conversation
+  `(source, id)`, `sequence`, then `entryId` (schema §5.3).
+- Entries with a `schemaVersion` other than `promptreceipts-log/0.1` are still
+  rendered with recognised fields and surfaced in `warnings` and on stderr
+  (reader rule: do not drop silently, do not crash).
+- Malformed JSON in a note is an error (exit 1), not silently treated as
+  missing/empty.
+- Exit codes: `0` for a valid range (including `missing`/`empty` states),
+  `1` for a Git error or malformed note, `2` for usage errors.
+- Exit status 0 on `missing` keeps pipelines non-blocking: prompt review is
+  advisory, and the missing log is reported through `state`/`notesFound`.
+
+## Hook entry point
+
+Installed shims call internal `promptreceipts hook` subcommands:
+
+```bash
+promptreceipts hook commit-msg <message-file>
+promptreceipts hook post-commit
+promptreceipts hook pre-push <remote> [remote-url]
+```
+
+These always exit 0 for the real hook invocations; warnings go to stderr.
+Normal use is through `promptreceipts init`; invoking `hook` manually is for
+testing/scripts.
+
+## Testing and CI
+
+Real-git tests build the binary and exercise temporary repositories:
+
+- init wiring (refspec, rewrite config, dry-run, idempotence, conflicting
+  refspec replacement variants and duplicate collapse, existing-hook
+  backup/chaining including a user hook that mentions the sentinel text,
+  outside-repo refusal, unimplemented flags);
+- commit attach (trailer identifiers, note container, hash anchor, spool
+  drain, dedupe, empty/blank zero-entry spool drain);
+- fresh clone fetching notes with init-configured refspecs (including the
+  pre-push helper pushing notes on branch push);
+- amend, rebase, interactive local squash concatenation, merge-squash;
+- missing capture warning with successful commit, invalid entries rejection,
+  defensive redaction warning, empty-message abort with a trailer-safe hook,
+  verbose editor commit comments/scissors cleanup;
+- extractor range/order/dedupe, missing vs empty states, unknown schema
+  warning, malformed note error, invalid range;
+- pre-push warn-only failure, recursion guard, guarded dry-run mitigation,
+  existing user-hook chaining.
+
+CI's existing build/vet/test/gofmt/cross-compile matrix runs these on Linux
+and Windows.
