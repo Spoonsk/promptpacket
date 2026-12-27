@@ -54,6 +54,9 @@ pipelines for GitHub Actions and Azure DevOps live in
 non-required live canary) is documented in
 [docs/integration-testing.md](docs/integration-testing.md); live canary
 variables, PAT scopes and cleanup are in [docs/canary.md](docs/canary.md).
+Branch attribution (`branch`/`branchBasis`, schema `promptreceipts-log/0.2`)
+is implemented at attach time from each worktree's HEAD reflog with conservative
+explicit unknown; legacy `0.1` logs still parse and render.
 
 ## No telemetry and network behavior
 
@@ -195,11 +198,22 @@ per-clone fetch refspec, rewrite configuration and warn-only hooks (details in
 - **Pending spool:** until the capture integration lands, already-redacted
   entries are supplied via `.git/promptreceipts/pending.json` (per-worktree
   git dir), a JSON container `{"entries":[...]}` with entries following the
-  v0.1 schema (`schemaVersion: "promptreceipts-log/0.1"`). Transport validates
-  entries, runs the redaction engine defensively over prompt text before
-  storing, and never writes raw prompt data; invalid entries are rejected with
-  a warning and attach nothing. A valid zero-entry container (`{"entries":[]}`)
-  or blank spool is warned (if no trailer) and drained rather than left stale.
+  v0.2 schema (`schemaVersion: "promptreceipts-log/0.2"`; legacy
+  `"promptreceipts-log/0.1"` pending entries are accepted and upgraded on
+  attach). Transport validates entries, runs the redaction engine defensively
+  over prompt text before storing, derives each entry's branch from this
+  worktree's HEAD reflog at attach time (conservative explicit `unknown` when
+  detached/ambiguous/expired/missing/renamed-transition/orphan-switched — never
+  guessed; `branch`, `branchBasis`, writer stamps v0.2), and never writes raw
+  prompt data; invalid entries are rejected with a warning and attach nothing. A valid zero-entry container
+  (`{"entries":[]}`) or blank spool is warned (if no trailer) and drained
+  rather than left stale. A warn-only spanning-switch banner fires once in
+  post-commit when pending entries span a branch switch or include off-branch
+  entries; capture-time branch stamping (`branchBasis: "capture"`) is a
+  deferred capture-time obligation and no split/hold/drop exists yet (all
+  entries attach, no prompts are dropped).
+- **Branch attribution:** see [docs/transport.md](docs/transport.md#branch-attribution-schema-v02-issue-25)
+  and [docs/schema-proposal.md](docs/schema-proposal.md) D13.
 - **Trailer identifiers:** `Promptreceipts-Log`, `Promptreceipts-Count`,
   `Promptreceipts-Hash` (`sha256:` of the note container bytes attached),
   repeated `Promptreceipts-Session` (`source/id`) and `Promptreceipts-Model`
@@ -251,9 +265,12 @@ no verdict), flags suspected sensitive information by type and location only
 review never blocks a PR and never replaces code review.
 
 `promptreceipts review-table <range>` renders the deterministic prompt/model
-table (short conversation identifier, safely quoted redacted prompt, model
-display name + version or `(unresolved)`, optional effort in parentheses,
-optional reasoning tail) and explicit log/criteria/verdict states:
+table (short conversation identifier, optional Branch column when at least one
+entry has a known branch or explicit unknown attribution, safely quoted
+redacted prompt, model display name + version or `(unresolved)`, optional
+effort in parentheses, optional reasoning tail) and explicit
+log/criteria/verdict states (legacy `promptreceipts-log/0.1` logs render no
+Branch column and no version warning; current logs stamp `0.2`):
 
 ```bash
 promptreceipts review-table origin/main..HEAD

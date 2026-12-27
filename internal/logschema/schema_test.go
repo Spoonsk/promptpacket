@@ -31,6 +31,146 @@ func TestValidateEntryAcceptsValidEntry(t *testing.T) {
 	if err := ValidateEntry(unresolved); err != nil {
 		t.Fatalf("valid unresolved model rejected: %v", err)
 	}
+	known := sampleEntry()
+	known.Branch = "feature/login"
+	known.BranchBasis = BranchBasisReflog
+	if err := ValidateEntry(known); err != nil {
+		t.Fatalf("valid known branch attribution rejected: %v", err)
+	}
+	capture := sampleEntry()
+	capture.Branch = "feature/capture"
+	capture.BranchBasis = BranchBasisCapture
+	if err := ValidateEntry(capture); err != nil {
+		t.Fatalf("valid capture branch attribution rejected: %v", err)
+	}
+	explicitUnknown := sampleEntry()
+	explicitUnknown.BranchBasis = BranchBasisUnknown
+	if err := ValidateEntry(explicitUnknown); err != nil {
+		t.Fatalf("explicit unknown branch attribution rejected: %v", err)
+	}
+	legacy := sampleEntry()
+	legacy.SchemaVersion = LegacySchemaVersion
+	if err := ValidateEntry(legacy); err != nil {
+		t.Fatalf("legacy 0.1 entry rejected: %v", err)
+	}
+}
+
+func TestValidateEntryRejectsInvalidBranchAttributionWithoutEchoingValues(t *testing.T) {
+	const branchSentinel = "SYNTHETIC-BRANCH-VALUE"
+	const basisSentinel = "SYNTHETIC-BASIS-VALUE"
+	tests := []struct {
+		name   string
+		branch string
+		basis  string
+	}{
+		{"branch-without-basis", branchSentinel + "/x", ""},
+		{"unknown-with-branch", branchSentinel + "/x", BranchBasisUnknown},
+		{"reflog-without-branch", "", BranchBasisReflog},
+		{"capture-without-branch", "", BranchBasisCapture},
+		{"invalid-basis", branchSentinel + "/x", basisSentinel},
+		{"branch-leading-whitespace", " " + branchSentinel, BranchBasisReflog},
+		{"branch-trailing-whitespace", branchSentinel + " ", BranchBasisReflog},
+		{"branch-internal-space", branchSentinel + " x", BranchBasisReflog},
+		{"branch-control-char", branchSentinel + "\x7f", BranchBasisReflog},
+		{"branch-dotdot", "feature/../x", BranchBasisReflog},
+		{"branch-double-slash", "feature//x", BranchBasisReflog},
+		{"branch-leading-dash", "-feature", BranchBasisReflog},
+		{"branch-trailing-dot", "feature/.", BranchBasisReflog},
+		{"branch-lock-component", "feature/x.lock", BranchBasisReflog},
+		{"branch-head", "HEAD", BranchBasisReflog},
+		{"branch-at-brace", "feature@{1}", BranchBasisReflog},
+		{"branch-tilde", "feature~1", BranchBasisReflog},
+		{"branch-colon", "feature:1", BranchBasisReflog},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := sampleEntry()
+			e.Branch = tt.branch
+			e.BranchBasis = tt.basis
+			err := ValidateEntry(e)
+			if err == nil {
+				t.Fatalf("invalid branch attribution accepted")
+			}
+			if strings.Contains(err.Error(), branchSentinel) || strings.Contains(err.Error(), basisSentinel) {
+				t.Errorf("validation error echoes arbitrary branch value: %v", err)
+			}
+		})
+	}
+}
+
+func TestBranchAttributionEncodingNeverNullAndLegacyRoundTrips(t *testing.T) {
+	known := sampleEntry()
+	known.Branch = "feature/x"
+	known.BranchBasis = BranchBasisReflog
+	knownBody, err := json.Marshal(known)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(knownBody), `"branch":"feature/x"`) || !strings.Contains(string(knownBody), `"branchBasis":"reflog"`) {
+		t.Errorf("known branch attribution not encoded: %s", knownBody)
+	}
+	unknown := sampleEntry()
+	unknown.BranchBasis = BranchBasisUnknown
+	unknownBody, err := json.Marshal(unknown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(unknownBody), `"branch":`) {
+		t.Errorf("unknown attribution emitted branch key: %s", unknownBody)
+	}
+	if !strings.Contains(string(unknownBody), `"branchBasis":"unknown"`) {
+		t.Errorf("unknown attribution basis missing: %s", unknownBody)
+	}
+	if strings.Contains(string(unknownBody), "null") || strings.Contains(string(knownBody), "null") {
+		t.Errorf("branch attribution emitted null: known=%s unknown=%s", knownBody, unknownBody)
+	}
+	if len(unknown.Extra) != 0 {
+		t.Errorf("known branch fields leaked into Extra: %+v", unknown.Extra)
+	}
+	// Legacy 0.1 entry without branch fields parses and round-trips unchanged.
+	legacyRaw := `{"schemaVersion":"promptreceipts-log/0.1","entryId":"legacy-1","conversation":{"source":"opencode","id":"ses_legacy"},"sequence":1,"timestamp":"2026-12-26T00:00:00Z","prompt":"legacy synthetic prompt","model":{"name":"GPT-4o","rawId":"gpt-4o"}}`
+	var legacy Entry
+	if err := json.Unmarshal([]byte(legacyRaw), &legacy); err != nil {
+		t.Fatalf("legacy 0.1 raw entry: %v", err)
+	}
+	if legacy.SchemaVersion != LegacySchemaVersion || legacy.Branch != "" || legacy.BranchBasis != "" {
+		t.Errorf("legacy entry decode = %+v", legacy)
+	}
+	if err := ValidateEntry(legacy); err != nil {
+		t.Errorf("legacy entry rejected: %v", err)
+	}
+	legacyOut, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(legacyOut), `"branch`) || strings.Contains(string(legacyOut), "null") {
+		t.Errorf("legacy entry roundtrip emitted branch fields or null: %s", legacyOut)
+	}
+}
+
+func TestSchemaVersionCompatibility(t *testing.T) {
+	if SchemaVersion != "promptreceipts-log/0.2" {
+		t.Errorf("SchemaVersion = %q, want promptreceipts-log/0.2", SchemaVersion)
+	}
+	if LegacySchemaVersion != "promptreceipts-log/0.1" {
+		t.Errorf("LegacySchemaVersion = %q, want promptreceipts-log/0.1", LegacySchemaVersion)
+	}
+	if !IsSupportedSchemaVersion(SchemaVersion) || !IsSupportedSchemaVersion(LegacySchemaVersion) {
+		t.Errorf("supported schema versions rejected")
+	}
+	for _, bad := range []string{"", "promptreceipts-log/0.3", "promptreceipts-log/9.9", "other/0.1"} {
+		if IsSupportedSchemaVersion(bad) {
+			t.Errorf("unsupported schema version %q accepted", bad)
+		}
+	}
+	for _, name := range []string{"@", "cafe", "deadbeef", "refs/heads/foo", "feature/a.b-c"} {
+		if !IsValidBranchName(name) {
+			t.Errorf("valid git branch name %q rejected", name)
+		}
+	}
+	if IsValidBranchName("HEAD") {
+		t.Errorf("reserved HEAD accepted as branch name")
+	}
 }
 
 func TestValidateEntryRejectsInvalidEntriesWithoutQuotingPrompt(t *testing.T) {

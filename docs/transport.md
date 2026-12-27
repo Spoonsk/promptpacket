@@ -1,18 +1,20 @@
 # Git-notes transport — hooks, spool, trailers and extractor
 
-*Status: implemented for issue #5. Notes live under `refs/notes/promptreceipts`
-(2026-12-25 decision); capture integration remains future work, and PR
-presentation pipelines are copy-and-own examples under
-[`examples/`](../examples/README.md). This document describes the shipped
-mechanics, the local input path used until capture lands, and the verified
-rewrite/squash behaviour.*
+*Status: implemented for issue #5, with attach-time branch attribution added
+for issue #25 (schema `promptreceipts-log/0.2`). Notes live under
+`refs/notes/promptreceipts` (2026-12-25 decision); capture integration remains
+future work (including capture-time branch stamping, documented below as a
+capture-time obligation), and PR presentation pipelines are copy-and-own
+examples under [`examples/`](../examples/README.md). This document describes the
+shipped mechanics, the local input path used until capture lands, and the
+verified rewrite/squash behaviour.*
 
 ## What travels where
 
 | Piece | Location | Contents |
 | --- | --- | --- |
 | Identifier trailer | Commit message bottom trailer block | `Promptreceipts-*` trailers: log schema, prompt count, note-body hash, session ids, model labels |
-| Redacted transcript | Git note for the commit under `refs/notes/promptreceipts` | JSON container `{"entries":[...]}` per [schema-proposal.md](schema-proposal.md) §5.3; every entry carries its own `schemaVersion` (`promptreceipts-log/0.1`) |
+| Redacted transcript | Git note for the commit under `refs/notes/promptreceipts` | JSON container `{"entries":[...]}` per [schema-proposal.md](schema-proposal.md) §5.3; every entry carries its own `schemaVersion` (`promptreceipts-log/0.2`); entries include optional attach-time branch attribution (`branch`, `branchBasis`) |
 | Pending input | `<git-dir>/promptreceipts/pending.json` (normal clone: `.git/promptreceipts/pending.json`) | Already-redacted container(s) waiting for the next commit |
 
 Notes are pushed and fetched explicitly; notes do not travel by default:
@@ -36,8 +38,8 @@ shipped hooks split the work honestly:
 
 | Hook | Role |
 | --- | --- |
-| `commit-msg` | If valid pending entries exist, append the `Promptreceipts-*` trailer to the commit message before the commit object is created |
-| `post-commit` | Attach the pending redacted entries as a note on `HEAD`, drain the spool after success, and print all terminal warning banners |
+| `commit-msg` | If valid pending entries exist, stamp the current schema version, derive per-entry branch attribution, and append the `Promptreceipts-*` trailer to the commit message before the commit object is created |
+| `post-commit` | Recompute the same attribution and note container, attach the pending redacted entries as a note on `HEAD`, drain the spool after success, print all terminal warning banners (including the spanning-switch warning) |
 | `pre-push` | Push the notes ref to the remote the user is pushing to (recursion-guarded, warn-only) |
 
 `commit-msg` was chosen over `prepare-commit-msg` because it runs after the
@@ -107,11 +109,133 @@ are accepted, and its notes push is a real nested `git push`:
 - **Trailer mismatch:** if a note was attached but the commit message lacks a
   matching `Promptreceipts-Hash` (for example the `commit-msg` hook is
   missing), post-commit warns that the `commit-msg` hook may not be installed.
+  Attributing branches identically in both hooks keeps this hash matched on
+  branch-switch commits (the post-commit run ignores the new commit's own
+  reflog event).
+- **Spanning branch switch / off-branch entries (warn-only, once in
+  post-commit):** when pending entries span more than one attributed branch or
+  include entries attributed to a branch other than the commit's, post-commit
+  prints one value-free banner (no branch names or prompt text) telling the
+  author entries were attributed individually from this worktree's HEAD reflog,
+  that entries not determinable are marked unknown, and that all entries were
+  attached to this commit — splitting/holding off-branch entries is not
+  implemented yet and no prompts are dropped. All entries still attach and the
+  commit succeeds.
 - **Empty pending spool:** a valid zero-entry container (`{"entries":[]}` or a
   blank spool file) behaves as no pending entries: it warns when the commit
   message has no `Promptreceipts-*` trailer, attaches no note, and is removed by
   post-commit so a stale empty spool file does not repeat the warning on every
   commit. Invalid spool content is not consumed (the author can fix it).
+
+## Branch attribution (schema v0.2, issue #25)
+
+Each log entry may carry two optional additive fields (`promptreceipts-log/0.2`):
+
+- `branch` — short branch name active when the prompt was typed (for example
+  `main`, `feature/x`); omitted when unknown/absent, never `null`.
+- `branchBasis` — provenance enum: `reflog` (correlated from this worktree's
+  HEAD reflog at attach time), `capture` (reserved for future capture-time
+  stamping), `unknown` (attribution was attempted and ambiguous/unavailable).
+  A known pair is `{"branch":"feature/x","branchBasis":"reflog"}`; explicit
+  unknown is `branchBasis: "unknown"` with `branch` absent. Old `0.1` entries
+  omit both fields and parse unchanged.
+
+**Validation:** `branchBasis` must be `reflog`, `capture` or `unknown`;
+`unknown` requires `branch` absent; `reflog`/`capture` require a non-empty
+trimmed valid short branch name (no whitespace/control characters, git
+ref-format-invalid shapes rejected, valid git names not over-rejected —
+including `@`, hex-looking names such as `cafe`/`deadbeef` and
+`refs/heads/`-shaped names); `branch` without a non-unknown `branchBasis` is
+invalid; `unknown` alone is valid. Error messages name the field only and
+never echo the value.
+
+**Attach-time attribution (shared and deterministic):** both `commit-msg` and
+`post-commit` derive unattributed entries' branches by correlating each
+entry's `timestamp` against **this worktree's** HEAD reflog
+(`<git-dir>/logs/HEAD`; for a linked worktree that is
+`.git/worktrees/<name>/logs/HEAD`). It never falls back to another worktree's
+or the main repository's reflog and never guesses an earlier interval from the
+commit's current branch: the worktree's attached branch (only when HEAD
+resolves to a commit, not detached or unborn/orphan) anchors only the newest
+reflog segment where no branch change is recorded after its last event, and the
+origin segment only when the reflog starts at repo/worktree origin and no other
+evidence fixes it. The inference is deliberately conservative — a branch is
+used only when the interval is unambiguous from the reflog; everything else
+becomes the explicit `unknown` value:
+
+- detached HEAD intervals, checkout destinations that cannot be confirmed
+  (for example `checkout --detach <branch>` produces the same message as a
+  normal checkout until a later checkout/current state confirms it, and a
+  same-branch no-op/detach `moving from X to X` remains ambiguous);
+- a checkout `from` branch that is not an established local branch (current
+  local refs or a branch name introduced by an earlier reflog destination,
+  rename or rebase return): leaving an unborn orphan branch logs
+  `checkout: moving from <orphan> to <branch>` even though the orphan branch
+  never existed as a ref/history, so that prior interval is unknown rather
+  than guessed from the name;
+- branch renames (`Branch: renamed refs/heads/<old> to refs/heads/<new>`,
+  written as two HEAD reflog lines when the checked-out branch is renamed):
+  treated as confirmed `old` → `new` transitions, so prompts before the
+  rename attribute to the old branch (never the post-rename current branch)
+  and prompts after the second line attribute to the new branch; the
+  conservative interval between the two lines (or their same-second window)
+  is unknown;
+- orphan branches (`git checkout --orphan` writes no HEAD reflog line): a
+  later root `commit (initial)` event is an orphan-start boundary. When it
+  follows prior history, the unlogged orphan switch makes the interval after
+  the previous event ambiguous (unknown); prompts after the orphan commit are
+  attributed to the new branch only from later/confirmed reflog evidence or an
+  attached current branch at/after that commit, never backwards across the
+  boundary. During `commit-msg` for the orphan's first commit HEAD is unborn
+  (`HEAD^{commit}` cannot resolve), so attribution is unknown; `post-commit`
+  drops the new orphan commit's own event but reproduces that unborn view
+  (including removing the just-created branch ref from establishment
+  evidence), keeping the trailer hash matched;
+- missing, empty, unreadable or malformed reflog; out-of-order (clock-skewed)
+  reflog timestamps; a prompt timestamp before the oldest reflog record
+  (expired/trimmed coverage);
+- one-second reflog timestamp resolution: a prompt in the same UTC second as a
+  state-changing transition is attributed only when every candidate state in
+  that second agrees, otherwise unknown;
+- unrecognized/ambiguous transition actions (rebase internals and other
+  actions not known to preserve branch state); `rebase (finish|abort|quit):
+  returning to refs/heads/<branch>` (and other explicit rebase return forms)
+  restores a known branch afterwards.
+
+State-preserving reflog actions (`commit*` except initial root commits,
+`merge*`, `reset:`, `pull`, `cherry-pick:`, `revert:`, `am:`, `clone:`, the
+message-less worktree initial line) keep the surrounding branch; a checkout
+event's `from` field names the prior branch when it resolves to a valid
+established branch (or a detached full 40- or 64-hex OID or `HEAD`, which is
+unknown; abbreviated hex-looking names such as `cafe`/`deadbeef`, `@`, and
+`refs/heads/<name>` forms are handled via `resolveBranchDescriptor` and never
+mistaken for detached OIDs); the newest event is anchored by the worktree's
+current attached branch only where confirmed (or unknown when detached/unborn).
+Conflicting candidates resolve to unknown.
+
+`post-commit` ignores the new commit's own HEAD reflog event (the newest event
+whose `newOID` is the commit) so it sees the same reflog state `commit-msg`
+saw before the commit existed; for an orphan initial commit it also reproduces
+the pre-commit unborn-HEAD view. Entry fields and the note container are
+byte-identical and the trailer hash matches with no false mismatch warning.
+Entries that already carry an explicit valid `branchBasis` (for example a
+future capture-time `capture` stamp or an explicit `unknown`) are preserved;
+the writer stamps `promptreceipts-log/0.2` on every entry it writes.
+
+**Deferred capture-time obligation:** capture is still a stub with no
+prompt-time watcher, so stamping the branch when the prompt is typed (option
+2, `branchBasis: "capture"`) is deferred. When capture lands it must stamp the
+current branch and basis `capture` at prompt time; attach-time attribution
+then preserves that value instead of correlating the reflog. No split, hold
+or drop of off-branch entries is implemented in this slice: all pending
+entries attach to the commit (never losing a prompt) and spanning/off-branch
+cases are warn-only.
+
+**Schema/reader compatibility:** the writer stamps `promptreceipts-log/0.2`;
+readers (extractor and review-table) accept legacy `promptreceipts-log/0.1`
+and `0.2` without warning. Old `0.1` logs parse unchanged and render no Branch
+column; unknown/newer versions still produce the visible warn-and-render
+warning.
 
 ## Pending spool — the local input path until capture lands
 
@@ -126,13 +250,16 @@ already-redacted entries to the per-worktree spool:
   worktree keeps its own spool under its per-worktree git dir while sharing
   hooks and the notes ref with the common repository.
 - Format: the same JSON container as the note, `{"entries":[...]}`, with entries
-  following [schema-proposal.md](schema-proposal.md) v0.1. One or more
+  following [schema-proposal.md](schema-proposal.md) v0.2 (legacy v0.1 entries
+  are accepted and upgraded to v0.2 on attach). One or more
   whitespace-separated containers are accepted (append-friendly); a fixture can
   write a single container atomically.
-- Every entry must already carry `schemaVersion: "promptreceipts-log/0.1"`.
-  Transport validates each entry, deduplicates on
-  `(conversation.source, conversation.id, entryId)`, and applies the redaction
-  safety net described above.
+- Every entry must carry `schemaVersion: "promptreceipts-log/0.2"` (or legacy
+  `"promptreceipts-log/0.1"`). Transport validates each entry (including any
+  `branch`/`branchBasis` fields), deduplicates on
+  `(conversation.source, conversation.id, entryId)`, applies attach-time
+  branch attribution, stamps the current schema version, and applies the
+  redaction safety net described above.
 - The spool represents entries since the author's previous commit on this
   branch/worktree by construction: the post-commit hook removes the file after
   a successful note write, so the next commit sees only later entries. A failed
@@ -147,7 +274,7 @@ already-redacted entries to the per-worktree spool:
 Trailers are standard Git trailers at the end of the commit message:
 
 ```text
-Promptreceipts-Log: promptreceipts-log/0.1
+Promptreceipts-Log: promptreceipts-log/0.2
 Promptreceipts-Count: 2
 Promptreceipts-Hash: sha256:<hex>
 Promptreceipts-Session: opencode/ses_abc
@@ -367,9 +494,11 @@ PR description.
   `(conversation.source, conversation.id, entryId)` (first occurrence in
   chronological commit/container order wins), then ordered by conversation
   `(source, id)`, `sequence`, then `entryId` (schema §5.3).
-- Entries with a `schemaVersion` other than `promptreceipts-log/0.1` are still
-  rendered with recognised fields and surfaced in `warnings` and on stderr
-  (reader rule: do not drop silently, do not crash).
+- Entries with a `schemaVersion` other than the supported
+  `promptreceipts-log/0.1` or `promptreceipts-log/0.2` are still rendered with
+  recognised fields and surfaced in `warnings` and on stderr (reader rule: do
+  not drop silently, do not crash). Legacy `0.1` entries render without a
+  warning and carry no branch fields/Branch column.
 - Malformed JSON in a note is an error (exit 1), not silently treated as
   missing/empty.
 - Exit codes: `0` for a valid range (including `missing`/`empty` states),
@@ -412,7 +541,21 @@ Real-git tests build the binary and exercise temporary repositories:
   defensive redaction warning, empty-message abort with a trailer-safe hook,
   verbose editor commit comments/scissors cleanup;
 - extractor range/order/dedupe, missing vs empty states, unknown schema
-  warning, malformed note error, invalid range;
+  warning, legacy 0.1 compatibility (no warning, no branch fields), malformed
+  note error, invalid range;
+- branch attribution: real-git branch-switch session with per-entry attribution
+  and trailer hash match, real-git `git branch -m` rename fixture (entries
+  before/between/after the two rename reflog lines), real-git `checkout
+  --orphan` fixtures (direct-from-main, after another branch, leaving an unborn
+  orphan) proving pre-orphan intervals are unknown/prior-branch and never the
+  orphan branch, real-git hex-named branch (`cafe`) attribution, detached HEAD
+  / missing / expired-or-trimmed reflog resolving to unknown, linked worktree
+  using its own reflog (never the main reflog), spanning-switch warning once in
+  post-commit, legacy 0.1 pending upgrade, reflog parsing/conservative-state/
+  warning unit coverage (including rename transitions, orphan-start boundaries,
+  rebase abort/quit/finish returns, and `@`/hex/`refs/heads` branch-name
+  descriptors), and review-table Branch column/JSON plus legacy no-column
+  checks;
 - pre-push warn-only failure, recursion guard, guarded dry-run mitigation,
   existing user-hook chaining.
 

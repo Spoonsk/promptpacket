@@ -1,7 +1,7 @@
 {
   "entries": [
     {
-      "schemaVersion": "promptreceipts-log/0.1",
+      "schemaVersion": "promptreceipts-log/0.2",
       "entryId": "golden-entry-1",
       "conversation": {
         "source": "opencode",
@@ -20,10 +20,12 @@
         "internal/transport/golden_test.go"
       ],
       "promptOrigin": "human",
-      "timestampBasis": "prompt"
+      "timestampBasis": "prompt",
+      "branch": "feature/golden-synthetic",
+      "branchBasis": "reflog"
     },
     {
-      "schemaVersion": "promptreceipts-log/0.1",
+      "schemaVersion": "promptreceipts-log/0.2",
       "entryId": "golden-entry-2",
       "conversation": {
         "source": "copilot",
@@ -47,7 +49,8 @@
       ],
       "outcomes": {
         "tests": "passed"
-      }
+      },
+      "branchBasis": "unknown"
     }
   ]
 }

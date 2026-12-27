@@ -1,12 +1,13 @@
-// Package logschema defines the promptreceipts log schema (v0.1), validation
+// Package logschema defines the promptreceipts log schema (v0.2), validation
 // and the note-container encoding shared by the transport hooks and the
 // extractor.
 //
 // The schema is documented in docs/schema-proposal.md. Each entry carries its
-// own schemaVersion (`promptreceipts-log/0.1`); a note is a JSON container
-// `{"entries":[...]}`. Native git-notes concatenation can leave several
-// containers in one note separated by whitespace, so the reader accepts a
-// stream of containers and flattens them.
+// own schemaVersion (`promptreceipts-log/0.2`); readers and the validator also
+// accept legacy `promptreceipts-log/0.1` entries without warning. A note is a
+// JSON container `{"entries":[...]}`. Native git-notes concatenation can leave
+// several containers in one note separated by whitespace, so the reader
+// accepts a stream of containers and flattens them.
 package logschema
 
 import (
@@ -16,8 +17,34 @@ import (
 	"encoding/json"
 )
 
-// SchemaVersion is the approved v0.1 entry schema identifier.
-const SchemaVersion = "promptreceipts-log/0.1"
+// SchemaVersion is the current entry schema identifier stamped by writers.
+// It advances additively with the optional `branch`/`branchBasis` fields
+// (issue #25); files produced by older writers keep their own version forever.
+const SchemaVersion = "promptreceipts-log/0.2"
+
+// LegacySchemaVersion is the previous entry schema identifier. Readers and
+// validation accept it without warning so old notes and pending entries keep
+// working; old entries omit the branch fields entirely.
+const LegacySchemaVersion = "promptreceipts-log/0.1"
+
+// Branch attribution basis values for the optional branch/branchBasis entry
+// fields (schema v0.2). `reflog` means correlated from this worktree's HEAD
+// reflog at attach time. `capture` is reserved for a future capture-time
+// obligation (stamping the branch when the prompt is typed). `unknown` is an
+// explicit first-class value meaning attribution was attempted and the branch
+// could not be determined unambiguously; `branch` is then omitted.
+const (
+	BranchBasisReflog  = "reflog"
+	BranchBasisCapture = "capture"
+	BranchBasisUnknown = "unknown"
+)
+
+// IsSupportedSchemaVersion reports whether v is a known entry schema version
+// (the current writer version or the legacy version). Unknown/newer versions
+// are not rejected by readers, but callers surface a visible warning instead.
+func IsSupportedSchemaVersion(v string) bool {
+	return v == SchemaVersion || v == LegacySchemaVersion
+}
 
 // NoteRef is the git notes ref used for promptreceipts logs.
 const NoteRef = "refs/notes/promptreceipts"
@@ -56,9 +83,9 @@ type Usage struct {
 	ReasoningTokens  *int `json:"reasoningTokens,omitempty"`
 }
 
-// Entry is one prompt event in one conversation (v0.1 core + optional fields).
+// Entry is one prompt event in one conversation (v0.2 core + optional fields).
 // Unknown top-level optional fields are preserved in Extra so transport and
-// extraction do not lose fields added by a compatible v0.1 writer.
+// extraction do not lose fields added by a compatible writer.
 type Entry struct {
 	SchemaVersion string       `json:"schemaVersion"`
 	EntryID       string       `json:"entryId"`
@@ -76,6 +103,8 @@ type Entry struct {
 	Outcomes        json.RawMessage `json:"outcomes,omitempty"`
 	PromptOrigin    string          `json:"promptOrigin,omitempty"`
 	TimestampBasis  string          `json:"timestampBasis,omitempty"`
+	Branch          string          `json:"branch,omitempty"`
+	BranchBasis     string          `json:"branchBasis,omitempty"`
 
 	Extra map[string]json.RawMessage `json:"-"`
 }
@@ -96,9 +125,11 @@ var knownEntryFields = map[string]bool{
 	"outcomes":        true,
 	"promptOrigin":    true,
 	"timestampBasis":  true,
+	"branch":          true,
+	"branchBasis":     true,
 }
 
-// UnmarshalJSON decodes the known v0.1 fields and preserves unknown top-level
+// UnmarshalJSON decodes the known fields and preserves unknown top-level
 // optional fields (schema reader rule: ignore unknown optional fields, never
 // crash).
 func (e *Entry) UnmarshalJSON(data []byte) error {
@@ -136,8 +167,8 @@ func marshalNoHTML(v any) ([]byte, error) {
 	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
-// MarshalJSON emits the known v0.1 fields plus any preserved unknown optional
-// fields.
+// MarshalJSON emits the known fields plus any preserved unknown optional
+// fields. Absent optional fields are omitted, never emitted as null.
 func (e Entry) MarshalJSON() ([]byte, error) {
 	type alias Entry
 	base, err := marshalNoHTML(alias(e))

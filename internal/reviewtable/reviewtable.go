@@ -56,6 +56,8 @@ func NormalizeVerdict(raw string) (string, bool) {
 // Row is one rendered table row (raw data; markdown escapes it when rendering).
 type Row struct {
 	Conversation    string `json:"conversation"`
+	Branch          string `json:"branch,omitempty"`
+	BranchBasis     string `json:"branchBasis,omitempty"`
 	Sequence        int    `json:"sequence"`
 	Entry           string `json:"entry"`
 	Prompt          string `json:"prompt"`
@@ -163,6 +165,8 @@ func Render(in Input) (Result, error) {
 		conversations[key] = true
 		row := Row{
 			Conversation:    conversationLabel(e.Conversation),
+			Branch:          e.Branch,
+			BranchBasis:     e.BranchBasis,
 			Sequence:        e.Sequence,
 			Entry:           entryKey(e),
 			Prompt:          e.Prompt,
@@ -280,6 +284,17 @@ func modelLabel(e logschema.Entry) string {
 	return label
 }
 
+func branchCell(row Row) string {
+	switch {
+	case row.Branch != "":
+		return escapeLabel(row.Branch)
+	case row.BranchBasis == logschema.BranchBasisUnknown:
+		return escapeLabel("(unknown)")
+	default:
+		return "—"
+	}
+}
+
 func normalizeText(s string) string {
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	return strings.ReplaceAll(s, "\r", "\n")
@@ -395,25 +410,35 @@ func renderMarkdown(report Report, criteria string, hasCriteria bool) string {
 		}
 		b.WriteString("\n## Prompt/model table\n\n")
 		hasTail := false
+		hasBranch := false
 		for _, row := range report.Rows {
 			if row.ReasoningTail != "" {
 				hasTail = true
-				break
+			}
+			if row.Branch != "" || row.BranchBasis != "" {
+				hasBranch = true
 			}
 		}
+		headerCells := []string{"Conversation (short)"}
+		if hasBranch {
+			headerCells = append(headerCells, "Branch")
+		}
+		headerCells = append(headerCells, "Prompt (redacted, quoted data)", "Model")
 		if hasTail {
-			b.WriteString("| Conversation (short) | Prompt (redacted, quoted data) | Model | Reasoning tail |\n")
-			b.WriteString("| --- | --- | --- | --- |\n")
-		} else {
-			b.WriteString("| Conversation (short) | Prompt (redacted, quoted data) | Model |\n")
-			b.WriteString("| --- | --- | --- |\n")
+			headerCells = append(headerCells, "Reasoning tail")
 		}
+		b.WriteString("| " + strings.Join(headerCells, " | ") + " |\n")
+		separatorCells := make([]string, len(headerCells))
+		for i := range separatorCells {
+			separatorCells[i] = "---"
+		}
+		b.WriteString("| " + strings.Join(separatorCells, " | ") + " |\n")
 		for _, row := range report.Rows {
-			cells := []string{
-				escapeLabel(row.Conversation),
-				quoteData(row.Prompt),
-				escapeLabel(row.Model),
+			cells := []string{escapeLabel(row.Conversation)}
+			if hasBranch {
+				cells = append(cells, branchCell(row))
 			}
+			cells = append(cells, quoteData(row.Prompt), escapeLabel(row.Model))
 			if hasTail {
 				tail := "—"
 				if row.ReasoningTail != "" {

@@ -9,14 +9,16 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 )
 
-// ValidateEntry checks the core v0.1 rules and the schemaVersion match. Error
-// messages name the offending field only and never include prompt text,
-// model ids or other arbitrary values.
+// ValidateEntry checks the core rules, the supported schemaVersion (current or
+// legacy) and the optional branch/branchBasis rules. Error messages name the
+// offending field only and never include prompt text, model ids, branch names
+// or other arbitrary values.
 func ValidateEntry(e Entry) error {
-	if e.SchemaVersion != SchemaVersion {
-		return fmt.Errorf("schemaVersion must be %q", SchemaVersion)
+	if !IsSupportedSchemaVersion(e.SchemaVersion) {
+		return fmt.Errorf("schemaVersion must be %q or %q", LegacySchemaVersion, SchemaVersion)
 	}
 	if strings.TrimSpace(e.EntryID) == "" {
 		return errors.New("entryId is required")
@@ -62,7 +64,72 @@ func ValidateEntry(e Entry) error {
 	default:
 		return errors.New("timestampBasis must be prompt, exchange or checkpoint")
 	}
+	if err := validateBranchAttribution(e.Branch, e.BranchBasis); err != nil {
+		return err
+	}
 	return nil
+}
+
+// validateBranchAttribution enforces the v0.2 optional branch field rules.
+// Errors never echo the branch or basis value.
+func validateBranchAttribution(branch, basis string) error {
+	switch basis {
+	case "":
+		if branch != "" {
+			return errors.New("branch requires branchBasis reflog or capture")
+		}
+	case BranchBasisUnknown:
+		if branch != "" {
+			return errors.New("branch must be omitted when branchBasis is unknown")
+		}
+	case BranchBasisReflog, BranchBasisCapture:
+		if branch == "" {
+			return errors.New("branch is required when branchBasis is reflog or capture")
+		}
+		if !IsValidBranchName(branch) {
+			return errors.New("branch must be a valid, trimmed branch name without control characters or whitespace")
+		}
+	default:
+		return errors.New("branchBasis must be reflog, capture or unknown")
+	}
+	return nil
+}
+
+// IsValidBranchName reports whether name is a reasonable short git branch name
+// (the rules of git check-ref-format --branch minus git's own ref store
+// lookup). It intentionally accepts any valid UTF-8 git branch shape rather
+// than a narrow ASCII allow-list, including names such as `@`, hex-looking
+// names (`cafe`, `deadbeef`) and refs/heads-shaped names, while rejecting
+// whitespace, control characters, revision syntax and ref-format-invalid names.
+func IsValidBranchName(name string) bool {
+	if name == "" || name == "HEAD" {
+		return false
+	}
+	if strings.HasPrefix(name, "-") || strings.HasPrefix(name, "/") || strings.HasSuffix(name, "/") {
+		return false
+	}
+	if strings.HasSuffix(name, ".") {
+		return false
+	}
+	if strings.Contains(name, "..") || strings.Contains(name, "//") || strings.Contains(name, "@{") {
+		return false
+	}
+	for _, bad := range []string{"~", "^", ":", "?", "*", "[", "\\"} {
+		if strings.Contains(name, bad) {
+			return false
+		}
+	}
+	for _, part := range strings.Split(name, "/") {
+		if part == "" || strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock") {
+			return false
+		}
+	}
+	for _, r := range name {
+		if r <= 0x20 || r == 0x7f || unicode.IsControl(r) || unicode.IsSpace(r) {
+			return false
+		}
+	}
+	return true
 }
 
 // EncodeContainer renders a canonical note container document: compact JSON

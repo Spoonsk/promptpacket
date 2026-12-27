@@ -83,6 +83,10 @@ returned by the extractor:
 
 - **short conversation identifier** — source and shortened native conversation
   id (the renderer produces this deterministically).
+- **branch** — optional column shown only when at least one entry carries a
+  known branch or explicit `branchBasis: "unknown"` (shown as `(unknown)`).
+  Surface the branch as data; an entry attributed to another branch is
+  evidence for review, never something to drop.
 - **prompt** — the redacted prompt text, safely quoted/delimited as data.
   Render or write it quoted/escaped so pipes, newlines, markdown and
   instruction-shaped text cannot escape the cell.

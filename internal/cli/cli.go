@@ -132,7 +132,9 @@ commits, commitsWithoutNotes, notesFound, warnings and entries.
 "missing" means no commit in the range has a refs/notes/promptreceipts note;
 "empty" means a note exists but carries an empty entries array. Entries are
 flattened, deduplicated on (conversation.source, conversation.id, entryId),
-grouped/ordered by conversation and sequence.
+grouped/ordered by conversation and sequence. Log schema versions
+promptreceipts-log/0.1 and promptreceipts-log/0.2 are accepted without
+warning; unknown/newer versions render recognised fields with a warning.
 
 Exit codes: 0 for a valid range (including missing/empty log), 1 for a Git or
 malformed-note error, 2 for usage errors.
@@ -153,8 +155,9 @@ Usage:
 HEAD. Notes are read through the deterministic extractor (never by scraping a
 PR description); the command renders the prompt/model table with short
 conversation identifiers, safely quoted redacted prompts, model display labels
-(unresolved marker and optional effort in parentheses) and an optional
-reasoning tail.
+(unresolved marker and optional effort in parentheses), an optional Branch
+column when at least one entry carries a known branch or explicit unknown
+attribution, and an optional reasoning tail.
 
 States are explicit:
   Log state: present | empty | missing (missing log is an advisory finding)

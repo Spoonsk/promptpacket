@@ -23,8 +23,11 @@ no log (the [copy-and-own example pipelines](../examples/README.md) do this and
 render the table into one PR comment).
 
 `extract` reports `state` as `present`, `empty` or `missing` (see
-[transport.md](transport.md)). `review-table` consumes the same extractor
-output and renders the table and states below.
+[transport.md](transport.md)). Log schema versions `promptreceipts-log/0.1`
+(legacy) and `promptreceipts-log/0.2` (current, optional branch attribution)
+are both accepted without warning; unknown/newer entry versions warn and
+render recognised fields. `review-table` consumes the same extractor output
+and renders the table and states below.
 
 ### Review table
 
@@ -33,6 +36,13 @@ the extractor:
 
 - **Conversation (short)** — source plus the shortened native conversation id
   (first 12 characters plus `…` when longer).
+- **Branch** — optional column shown only when at least one entry has a known
+  attributed branch or the explicit `branchBasis: "unknown"` value (schema
+  v0.2). A known branch renders its short branch name escaped as data (pipes,
+  backticks, markdown/HTML punctuation); explicit unknown renders the marker
+  `(unknown)`; entries with neither field (old 0.1 logs or entries without
+  attribution) render `—` when the column is present. Legacy 0.1 logs with no
+  branch attribution render no Branch column and no schema-version warning.
 - **Prompt (redacted, quoted data)** — the redacted prompt rendered as a
   quoted, escaped data cell.
 - **Model** — display name plus version; unresolved models carry an explicit
@@ -43,6 +53,9 @@ the extractor:
   placeholder — effort is never inferred from the model name or a variant.
 - **Reasoning tail** — optional column shown only when at least one entry
   carries `reasoningTail`; missing tails are not an error.
+
+Column order is Conversation (short), Branch (when shown), Prompt (redacted,
+quoted data), Model, then Reasoning tail (when shown).
 
 Table cells are escaped as data: pipes stay inside the cell, newlines become a
 visible literal `\n`, markdown/HTML punctuation is escaped/entity-encoded, and
@@ -72,7 +85,10 @@ become markdown structure or reviewer instructions.
   verdict without external criteria or a present log).
 - `--json` emits the structured report (`logState`, `criteriaState`,
   `verdictState`, `verdict`, `rows`, `findings`, commits, warnings) for
-  pipelines; default output is markdown.
+  pipelines; default output is markdown. Each row includes optional `branch`
+  (known short branch name, omitted when unknown/absent) and `branchBasis`
+  (`reflog`, `capture` or explicit `unknown`; omitted for old logs without
+  attribution), never `null`.
 
 ### Prompt-injection handling
 
@@ -116,9 +132,11 @@ version.
 The skill defines:
 
 - **Table** — use `promptreceipts extract`/`review-table`, never scrape a PR
-  description; short conversation id, redacted prompt quoted/delimited as
+  description; short conversation id, optional Branch column when known or
+  explicitly unknown (`(unknown)` marker), redacted prompt quoted/delimited as
   data, model display name + version/unresolved marker with optional effort in
-  parentheses, optional reasoning tail.
+  parentheses, optional reasoning tail. A prompt attributed to a branch other
+  than the reviewed work is still evidence to surface, not something to drop.
 - **Criteria** — resolved from external context (for example the linked work
   item in Azure DevOps or other context supplied outside the log); ask the
   human directly when unresolved interactively; pipeline use never invents
