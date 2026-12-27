@@ -1,10 +1,12 @@
 # `init` design — wrapper/pin install, git hooks, notes wiring, review skill
 
-*Status: **Proposal** for issue #4 (skeleton), **partially implemented**: the
-transport work (#5) implements the per-clone git-notes wiring, hook shims
-(`commit-msg`, `post-commit`, `pre-push`) and the manual setup equivalents;
-see [transport.md](transport.md) for shipped hook mechanics. Wrapper/pin
-installation, committed repository config and review-skill installation remain
+*Status: **Proposal** for issue #4 (skeleton), **partially implemented**.
+Transport work (#5) implements the per-clone git-notes wiring, hook shims
+(`commit-msg`, `post-commit`, `pre-push`) and the manual setup equivalents; see
+[transport.md](transport.md) for shipped hook mechanics. Review-skill
+installation and the `reviewSkill` field in committed `.promptreceipts.json`
+are implemented too; see [review.md](review.md). Wrapper/pin installation,
+ecosystem detection and the remaining repository config pin fields remain
 planned; `init` reports those parts as unimplemented. Items under
 [Open questions](#open-questions) are not decided unless noted.*
 
@@ -28,16 +30,17 @@ wrapper) or directly from the binary, and it:
 The version pin is always per repository and exact — never a global install.
 `init` is idempotent and safe to re-run after upgrading the pinned version.
 
-Out of scope for this issue: capture, redaction, hook execution logic, notes
-transport mechanics (own issue), review-skill content/behaviour (own issue),
-and PR pipeline examples (own issues, copy-and-own examples).
+Out of scope for the original skeleton: capture, redaction, hook execution
+logic, notes transport mechanics (own issue), review-skill content/behaviour
+(own issue; implemented and documented in [review.md](review.md)), and PR
+pipeline examples (own issues, copy-and-own examples).
 
 ## Proposed CLI surface
 
-`--dry-run` and `--remote <name>` are implemented for the git-notes wiring and
-hook installation (#5); `--ecosystem`, `--no-review-skill` and `--review-skill`
-are still design intent and are rejected with a "not implemented yet" message
-until the wrapper/config/skill work lands.
+`--dry-run`, `--remote <name>`, `--no-review-skill` and `--review-skill` are
+implemented (the latter two manage `reviewSkill` config and the review skill).
+`--ecosystem` is still design intent and is rejected with a "not implemented
+yet" message until wrapper/config pin work lands.
 
 | Flag | Purpose |
 | --- | --- |
@@ -87,7 +90,15 @@ updated through reviewed pull requests like the wrapper pin.
 - `harnesses` — capture harnesses this repo enables (written for the
   capture integration to read; no capture logic is part of this issue).
 - `reviewSkill` — whether `init` installs/updates the review skill. Set to
-  `false` by `--no-review-skill`; default `true`.
+  `false` by `--no-review-skill`; default `true`; `--review-skill` stores
+  `true` and overrides an existing opt-out.
+
+Current implementation: `init` creates/updates `.promptreceipts.json` to
+manage `reviewSkill` (default `true`; flags override; committed `false` is
+respected) and preserves any other fields present in an existing file. The
+remaining `version`, `ecosystem` and `harnesses` pin fields arrive with
+wrapper/pin installation; malformed JSON or a non-boolean `reviewSkill` fails
+`init` rather than being overwritten.
 
 The file has no separate format-version number in v1: the product keeps one
 version number (binary, wrappers, skill), and the config format stays
@@ -206,27 +217,37 @@ Worktrees share the notes ref and the clone's git config/hooks, so running
 
 The review skill ships in this repository and must match the binary version
 (skill/schema drift breaks review silently), so it is installed, not an
-example (unlike pipeline files).
+example (unlike pipeline files). The payload lives at
+`internal/skill/promptreceipts-review/SKILL.md`, is embedded in the binary with
+`go:embed`, and its content contract is documented in [review.md](review.md).
 
-- Default: `init` installs the skill into the harness skill directory using
-  the resolved binary's embedded skill payload, stamped with the product
-  version so drift is detected on the next `init` or upgrade. The installed
-  files are committed so the team upgrades the skill through reviewed pull
-  requests alongside the wrapper pin.
-- Proposed target paths per harness (verify against each harness's current
-  skill layout when implementing): OpenCode `.opencode/skills/<skill>/SKILL.md`,
-  Claude Code `.claude/skills/<skill>/SKILL.md`, VS Code/Copilot
-  `.github/skills/<skill>/SKILL.md`.
+Implemented behaviour:
+
+- Default: `init` installs the embedded skill payload into the supported
+  harness skill directories, stamped with the binary's product version (a
+  managed marker, `promptreceipts-skill-version`, and a body hash after the
+  frontmatter) so drift is detected on the next `init` or upgrade. The
+  installed files are committed so the team upgrades the skill through reviewed
+  pull requests alongside the wrapper pin.
+- Supported target paths:
+
+  | Harness | Path |
+  | --- | --- |
+  | OpenCode | `.opencode/skills/promptreceipts-review/SKILL.md` |
+  | Claude Code | `.claude/skills/promptreceipts-review/SKILL.md` |
+  | VS Code/Copilot | `.github/skills/promptreceipts-review/SKILL.md` |
+
 - Opt-out: `--no-review-skill` (and `"reviewSkill": false` in
-  `.promptreceipts.json`) skips installing and updating the skill and leaves
-  any existing files untouched; `--review-skill` re-enables it. The opt-out
-  is recorded in committed config.
-- When the binary is upgraded and `init` is re-run, a version-mismatched
-  installed skill is updated to the binary's version; a user-edited skill
-  with local modifications prompts instead of being overwritten.
-
-The skill's content and review behaviour are a separate issue; `init` only
-installs and versions it.
+  `.promptreceipts.json`) records the opt-out in committed config, skips
+  installing/updating the skill and leaves any existing skill files untouched;
+  `--review-skill` re-enables it and stores `reviewSkill: true`. The flags
+  cannot be combined; a committed opt-out is respected by default reruns.
+- When the binary is upgraded and `init` is re-run, an unmodified version-
+  mismatched (or template-changed) managed skill is updated to the binary's
+  version. A locally modified managed skill (body hash mismatch) or an
+  unrelated pre-existing file at the target path is left untouched with a
+  warning instead of being overwritten.
+- `--dry-run` plans config and skill writes without applying them.
 
 ## 6. Manual setup (README-documented)
 
@@ -245,20 +266,23 @@ git config notes.rewriteMode concatenate
 git push origin refs/notes/promptreceipts:refs/notes/promptreceipts
 ```
 
-Remaining manual equivalents — installing the wrapper/pin, writing
-`.promptreceipts.json`, and installing the review skill — are summarised in the
-README's Manual setup section; they are not runnable until the corresponding
-implementation issues land.
+Remaining manual equivalents — installing the wrapper/pin, writing the
+remaining `.promptreceipts.json` pin fields (`version`, `ecosystem`,
+`harnesses`), and ecosystem detection — are summarised in the README's Manual
+setup section; they are not runnable until the corresponding implementation
+issues land. The review skill itself is installed by `init` (or opted out).
+`--ecosystem` remains rejected as unimplemented.
 
 ## 7. Idempotence, safety, output
 
-- Re-running `init` is safe: existing matching config, refspecs, hooks and
-  wrapper pins are no-ops; mismatches are updated; unknown user files are
-  never overwritten without being preserved/chained. (Implemented for the
-  git-notes wiring and hook shims in #5; wrapper/config/skill parts remain
-  planned.)
+- Re-running `init` is safe: existing matching config, refspecs, hooks, skill
+  files and wrapper pins are no-ops; mismatches are updated; unknown user files
+  are never overwritten without being preserved/chained. (Implemented for the
+  git-notes wiring, hook shims, `reviewSkill` config and review-skill files in
+  #5 and the review-skill work; wrapper/pin parts remain planned.)
 - `--dry-run` lists every planned git config write, file write and external
-  command without applying any of them. (Implemented for the shipped wiring.)
+  command without applying any of them. (Implemented for the shipped wiring,
+  config and review-skill files.)
 - `init` never reads, writes or stores prompts; it touches repo config,
   wrapper manifests, git hooks and git config only.
 - Output ends with next steps: commit the committed changes (config, wrapper
@@ -271,7 +295,9 @@ implementation issues land.
 - Which Python dependency manifest to pin when a repo has `pyproject.toml`
   only; whether `init` runs the install or only writes the pin.
 - Reconfirm harness skill paths and whether installed skills should always be
-  committed or may be user-local for some harnesses.
+  committed or may be user-local for some harnesses. *(Initial implementation
+  uses the OpenCode/Claude/Copilot paths above and writes them to be committed;
+  reconfirm with real harnesses as capture integrations land.)*
 - Where the verified config-pin binary is cached (per-clone under `.git/`
   vs user cache).
 - Drift handling when `.promptreceipts.json` `version` and the npm/pip pin

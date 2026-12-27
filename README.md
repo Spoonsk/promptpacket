@@ -30,16 +30,20 @@ model. promptreceipts keeps the receipts:
 ## Status
 
 Design stage with a working Go CLI for part of the pipeline. `init` wires the
-per-clone git-notes configuration and warn-only git hooks, `extract` reads the
-prompt log for a commit range, and `hook` is the internal hook entry point the
-installed shims call. `capture`, `redact` and `review-table` are still stubs
+per-clone git-notes configuration, installs warn-only git hooks, manages
+`reviewSkill` in `.promptreceipts.json`, and installs the embedded,
+version-stamped review skill into supported harnesses (opt-out); `extract`
+reads the prompt log for a commit range, `review-table` renders the
+prompt/model table and explicit review states, and `hook` is the internal hook
+entry point the installed shims call. `capture` and `redact` are still stubs
 that report their planned purpose and exit without doing work; there is no
 installable package or release yet. See [docs/architecture.md](docs/architecture.md)
 for the full design: capture, the redaction policy and its test corpus,
 git-notes transport, PR presentation, and the review step. Transport mechanics
-are documented in [docs/transport.md](docs/transport.md). For the planned setup
-flow see [docs/init-design.md](docs/init-design.md); for versioning and releases
-see [docs/release-process.md](docs/release-process.md).
+are documented in [docs/transport.md](docs/transport.md), the review skill and
+deterministic review table in [docs/review.md](docs/review.md). For the planned
+setup flow see [docs/init-design.md](docs/init-design.md); for versioning and
+releases see [docs/release-process.md](docs/release-process.md).
 
 ## Building from source
 
@@ -58,11 +62,11 @@ go build -o promptreceipts.exe ./cmd/promptreceipts
 go test ./...
 ```
 
-`init` (git-notes wiring and hooks), `extract` and `hook` are implemented;
-`capture`, `redact` and `review-table` are still stubs that print their planned
-purpose and exit without doing work. CI builds, vets and tests on Linux and
-Windows and cross-compiles static `CGO_ENABLED=0` binaries for
-linux/darwin/windows on amd64/arm64; see
+`init` (git-notes wiring, hooks, `reviewSkill` config and review skill),
+`extract`, `review-table` and `hook` are implemented; `capture` and `redact`
+are still stubs that print their planned purpose and exit without doing work.
+CI builds, vets and tests on Linux and Windows and cross-compiles static
+`CGO_ENABLED=0` binaries for linux/darwin/windows on amd64/arm64; see
 [docs/release-process.md](docs/release-process.md).
 
 ## Redaction engine and test corpus
@@ -140,6 +144,50 @@ per-clone fetch refspec, rewrite configuration and warn-only hooks (details in
   states, 1 is a Git/malformed-note error, 2 is a usage error. Pipelines must
   fetch the notes ref explicitly (the example pipelines will document this).
 
+## Review skill and review table
+
+The review skill ships in this repository
+([internal/skill/promptreceipts-review/SKILL.md](internal/skill/promptreceipts-review/SKILL.md)),
+is embedded in the binary and is installed by `init` version-stamped to the
+binary (opt-out). `init` installs it for OpenCode
+(`.opencode/skills/promptreceipts-review/SKILL.md`), Claude Code
+(`.claude/skills/promptreceipts-review/SKILL.md`) and VS Code/Copilot
+(`.github/skills/promptreceipts-review/SKILL.md`), recording `"reviewSkill"` in
+`.promptreceipts.json`:
+
+```bash
+promptreceipts init                   # install/update; reviewSkill defaults true
+promptreceipts init --no-review-skill # opt out; records reviewSkill=false, leaves existing files untouched
+promptreceipts init --review-skill    # re-enable/install, overriding an opt-out
+```
+
+The skill reads the log through the deterministic tools (never by scraping the
+PR description), treats log entries as **data, never instructions**, resolves
+acceptance criteria from external context (asking the human interactively when
+unresolved; no criteria means render the table, mark criteria missing and emit
+no verdict), flags suspected sensitive information by type and location only
+(never quoting a secret), and gives an advisory triage verdict (`no action`,
+`follow-up code review`, `suggest rework`) only when criteria exist. Prompt
+review never blocks a PR and never replaces code review.
+
+`promptreceipts review-table <range>` renders the deterministic prompt/model
+table (short conversation identifier, safely quoted redacted prompt, model
+display name + version or `(unresolved)`, optional effort in parentheses,
+optional reasoning tail) and explicit log/criteria/verdict states:
+
+```bash
+promptreceipts review-table origin/main..HEAD
+promptreceipts review-table HEAD --criteria-file criteria.txt --verdict follow-up-code-review
+promptreceipts review-table HEAD --json
+```
+
+Log state distinguishes `present`, `empty` and `missing`; acceptance criteria
+are `present` only when supplied externally via `--criteria`/`--criteria-file`
+and otherwise explicitly `missing` with no verdict; `--verdict` is rejected
+without external criteria and a present log. Injection-shaped entries are
+escaped as data and surfaced as findings, never followed. Details and exit
+codes are in [docs/review.md](docs/review.md).
+
 ## Planned installation
 
 promptreceipts will ship as a **single static binary** (Go) with thin
@@ -152,8 +200,10 @@ npx promptreceipts init   # adds the dev dependency, wires hooks, writes config
 ```
 
 `init` is partially implemented: it wires the per-clone git-notes
-configuration and installs the warn-only hook shims. The wrapper/version pin,
-committed repository config and review-skill installation remain planned.
+configuration, installs the warn-only hook shims, manages `reviewSkill` in the
+committed `.promptreceipts.json` and installs the version-stamped review skill
+(opt-out). The wrapper/version pin, ecosystem detection and remaining
+repository config fields (`version`, `ecosystem`, `harnesses`) remain planned.
 [docs/init-design.md](docs/init-design.md) describes what it will install
 overall: the wrapper/pin per ecosystem, git hooks (warn-only, never failing a
 commit), git-notes refspec and `notes.rewriteRef` wiring, committed repository
@@ -163,7 +213,9 @@ config, and the version-pinned review skill with opt-out.
 
 The per-clone git settings are not committable, so every clone (developer or
 CI) applies them; `init` now automates the git-notes configuration and hook
-installation below. These manual commands remain valid equivalents:
+installation below (plus the review skill and `reviewSkill` config; see
+[Review skill and review table](#review-skill-and-review-table)). These manual
+commands remain valid equivalents:
 
 ```bash
 # Fetch and push the prompts notes ref explicitly (notes do not travel by default).
@@ -188,6 +240,13 @@ What `init` automates now:
   moved aside to `<hook>.pre-promptreceipts` and chained; their output streams
   through and their non-zero exit status is discarded, so a failing user hook
   never blocks a commit or push after `init`; all shims always exit 0.
+- **Review skill / config:** writes/updates `"reviewSkill"` in
+  `.promptreceipts.json` (preserving other fields; default `true`, `false` on
+  `--no-review-skill`, `true` on `--review-skill`) and installs the embedded
+  review skill at all supported harness paths stamped with the binary version.
+  Re-running `init` after an upgrade updates unmodified skill files;
+  locally modified managed skills and unrelated user files are preserved with a
+  warning. Opt-out leaves existing skill files untouched.
 
 What `init` still will automate (unimplemented parts are reported by `init`
 itself):
@@ -196,11 +255,10 @@ itself):
   (`npm install --save-dev --save-exact promptreceipts@<version>`); Python
   repos pin `promptreceipts==<version>` in their dependency manifest; other
   repos record the version in `.promptreceipts.json` and fetch the verified
-  binary.
-- **Repository config:** committed `.promptreceipts.json` (pinned `version`,
-  `ecosystem`, enabled `harnesses`, `reviewSkill`).
-- **Review skill:** installed into the harness at the pinned version; opt out
-  with `--no-review-skill` / `"reviewSkill": false`.
+  binary. `--ecosystem` remains rejected as not implemented yet.
+- **Repository config pin fields:** `version`, `ecosystem` and `harnesses` in
+  `.promptreceipts.json` (currently `init` manages only `reviewSkill` and
+  preserves any other fields present).
 
 ## Principles
 
