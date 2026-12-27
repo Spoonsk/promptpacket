@@ -406,8 +406,8 @@ func TestExampleFilesAndStructure(t *testing.T) {
 		"System.AccessToken",
 		"Build validation",
 		"Manual test checklist",
-		"not executed",
-		"not verified",
+		"exercised",
+		"self-hosted agent",
 		"promptreceipts binary",
 	})
 	mainNorm := squashSpace(mainReadme)
