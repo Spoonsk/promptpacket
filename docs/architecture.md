@@ -24,7 +24,7 @@ Two environments to support, but if one borrowed capture layer covers both, capt
 - **OpenCode.**
 - **Also planned:** Claude Code (needs a tester who uses it).
 
-The integration reads each harness's local session data (via the borrowed layer) and normalizes it into one shared schema. Existing open-source capture tools (Entire, SpecStory) already solve much of the capture half and both redact secrets by default; SpecStory's open CLI covers OpenCode and, via its `copilotide` provider, VS Code Copilot session files directly, and lists native Windows — it is the leading borrow candidate, pending evaluation (issue #3): hook-time sync reliability, structured-field preservation, sidecar-vs-library bundling, Windows behavior verified, dev-container topology (below), and reasoning-field cost. Upstream contributions for extra metrics are explicitly *not* a v1 dependency (see Back pocket). The evaluation is written up in [capture-evaluation.md](capture-evaluation.md); the recommendation is drafted as [ADR 0002](adr/0002-capture-integration.md) (**Proposed**, awaiting the maintainer decision).
+The integration reads each harness's local session data (via the borrowed layer) and normalizes it into one shared schema. Existing open-source capture tools (Entire, SpecStory) already solve much of the capture half and both redact secrets by default; SpecStory's open CLI covers OpenCode and, via its `copilotide` provider, VS Code Copilot session files directly, and lists native Windows — it was the leading borrow candidate evaluated for issue #3: hook-time sync reliability, structured-field preservation, sidecar-vs-library bundling, Windows behavior verified, dev-container topology (below), and reasoning-field cost. Upstream contributions for extra metrics are explicitly *not* a v1 dependency (see Back pocket). The evaluation is written up in [capture-evaluation.md](capture-evaluation.md); the decision is recorded in [ADR 0002](adr/0002-capture-integration.md) (**Accepted 2026-12-26**).
 
 **What counts as a prompt:** anything a human types in — initial requests, follow-ups, corrections, retries. Prompts from the same conversation stay grouped together, because the conversational chain is the context: a follow-up like "you used the wrong database" only makes sense after the prompt that pointed at a server and asked the agent to find the database.
 
@@ -139,7 +139,7 @@ promptreceipts is a **single static binary** (Go; see ADR 0001) so it works in r
 
 - Exact redaction corpus threshold required before trusting at work.
 - Normalized schema details where capture tools disagree. Proposal:
-  [schema-proposal.md](schema-proposal.md) (Proposed, awaiting maintainer;
-  disagreement list D1–D12 and versioning item V1).
-- Borrow-capture evaluation outcomes (issue #3): sync reliability, structured fields, bundling, Windows verification, dev-container topology, reasoning cost. Evidence and recommendation: [capture-evaluation.md](capture-evaluation.md); decision pending in [ADR 0002](adr/0002-capture-integration.md).
+  [schema-proposal.md](schema-proposal.md) (Proposed; D1–D12 await maintainer
+  decisions; V1 versioning choices approved 2026-12-26).
+- Borrow-capture evaluation outcomes (issue #3): sync reliability, structured fields, bundling, Windows verification, dev-container topology, reasoning cost. Evidence: [capture-evaluation.md](capture-evaluation.md); decision recorded in [ADR 0002](adr/0002-capture-integration.md) (**Accepted 2026-12-26**).
 - Cherry-pick note copying.

@@ -1,8 +1,8 @@
 # Capture evaluation: SpecStory vs Entire vs own parsing
 
-*Evaluation for issue #3, evidence checked 2026-12-26. Decision proposed in
-[ADR 0002](adr/0002-capture-integration.md); it is **Proposed**, awaiting the
-maintainer. This document does not start capture implementation.*
+*Evaluation for issue #3, evidence checked 2026-12-26. Decision recorded in
+[ADR 0002](adr/0002-capture-integration.md), **Accepted 2026-12-26**. This
+document does not start capture implementation.*
 
 ## Recommendation in brief
 
@@ -481,11 +481,14 @@ Alternatives considered:
 
 ## 13. Open questions / items to settle before implementation
 
-1. Maintainer decision on [ADR 0002](adr/0002-capture-integration.md)
-   (Proposed): accept in-process SpecStory borrow, or choose otherwise.
-2. Confirm vendoring/importing `pkg/providers/{copilotide,opencode,claudecode}`
-   + `pkg/spi/schema` under Apache-2.0 attribution is acceptable policy,
-   including the refresh cadence when upstream provider formats change.
+1. Decided (2026-12-26): [ADR 0002](adr/0002-capture-integration.md) is
+   **Accepted** — in-process SpecStory borrow behind a capture interface that
+   stays open to future capture tools; dependencies that make sense to
+   integrate those tools are permitted.
+2. Confirmed (2026-12-26): vendoring/importing
+   `pkg/providers/{copilotide,opencode,claudecode}` + `pkg/spi/schema` under
+   Apache-2.0 attribution is acceptable policy; refresh cadence is handled at
+   implementation time.
 3. Field check on a fresh VS Code Copilot session: is the model resolved
    to a human-readable name/version (the old sessions emitted
    `copilot/auto`)? Decide whether `auto` with resolution metadata is
@@ -500,7 +503,7 @@ Alternatives considered:
 
 ## 14. Decision status
 
-No maintainer decision is recorded here. The recommendation is drafted as
-[ADR 0002](adr/0002-capture-integration.md), status **Proposed (awaiting
-maintainer decision)**; capture implementation should not start until that
-decision is recorded.
+Maintainer decision recorded 2026-12-26: [ADR 0002](adr/0002-capture-integration.md)
+is **Accepted** (in-process SpecStory borrow behind an interface open to
+future capture tools, dependencies permitted as sensible). Capture
+implementation starts in later work, not in this evaluation.

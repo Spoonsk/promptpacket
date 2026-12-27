@@ -1,11 +1,13 @@
 # Normalized prompt-log schema — proposal (issue #2)
 
-*Status: **Proposed** — awaiting maintainer approval (drafted 2026-12-26). Proposal
-only: no implementation code. This document does not change
-[ADR 0002](adr/0002-capture-integration.md) (still **Proposed**) and records no
-maintainer decision. It derives the schema from the overlaps and disagreements
-between the capture sources surveyed below; where they disagree, the item is
-escalated in [Disagreements and decisions requested](#7-disagreements-and-decisions-requested)
+*Status: **Proposed** (drafted 2026-12-26). V1 versioning choices
+(`promptreceipts-log/0.1` identifier and the non-breaking/optional-additive
+bump rule) were **approved 2026-12-26**; D1–D12 still await maintainer
+decisions. Proposal only: no implementation code. [ADR 0002](adr/0002-capture-integration.md)
+was accepted 2026-12-26; this document derives the schema from the overlaps
+and disagreements between the capture sources surveyed below; where they
+disagree, the item is escalated in
+[Disagreements and decisions requested](#7-disagreements-and-decisions-requested)
 instead of being silently chosen.*
 
 ## 1. Recommendation in brief
@@ -28,7 +30,7 @@ instead of being silently chosen.*
   reliable link.
 - **Two independent versions:** one product semver (`0.x.y`) for binary +
   wrappers + skill (pinned per repo, release = tag), and a per-entry log-schema
-  version (proposed `promptreceipts-log/0.1`) that readers use per entry because
+  version (approved `promptreceipts-log/0.1`) that readers use per entry because
   notes outlive binaries.
 - **12 disagreement items** (D1–D12) and one versioning item (V1, limited to the
   identifier string and the optional-additive bump choice) await the maintainer;
@@ -109,7 +111,7 @@ written for every entry by every harness mapper.
 
 | Field | Type | Rule |
 | --- | --- | --- |
-| `schemaVersion` | string | Version of the entry schema, e.g. `promptreceipts-log/0.1` (proposed; see §6 and V1 in §7). Stamped on every entry; readers parse each entry by its own version. |
+| `schemaVersion` | string | Version of the entry schema, e.g. `promptreceipts-log/0.1` (approved 2026-12-26; see §6 and V1 in §7). Stamped on every entry; readers parse each entry by its own version. |
 | `entryId` | string | Stable identifier of the prompt entry **within its conversation** (not guaranteed globally unique). Use the source-native prompt/exchange/message id when exposed; otherwise a deterministic id derived from conversation + sequence (e.g. `conversationId#sequence`). The entry identity used for ordering ties and de-duplication is the full triple `(conversation.source, conversation.id, entryId)`, never `entryId` alone. |
 | `conversation` | object | Grouping identity: `source` = harness/provider id (`copilot`, `opencode`, `claude-code`, distribution-qualified if relevant); `id` = native session id; optional `parentId` = native parent conversation id only when the source exposes a reliable link (§5). |
 | `sequence` | integer >= 1 | Normalized 1-based ordinal position of this prompt within its conversation, following the source's authoritative conversation order (no timestamp sorting; contiguous ordinals, not native sparse sequence numbers). Ordering key within a conversation. |
@@ -123,7 +125,7 @@ written for every entry by every harness mapper.
   `<type>` is a lowercase kebab-case label from the redaction layer's controlled
   type vocabulary (examples: `api-key`, `password`, `connection-string`). When
   no specific type applies or the detector cannot distinguish one, a generic type
-  is used (proposed `[REDACTED:secret]`); the vocabulary itself is owned by the
+  is used (approved `[REDACTED:secret]`); the vocabulary itself is owned by the
   redaction policy, not by this log schema.
 - Only placeholders produced by our capture-time redaction layer exist in the
   entry. Borrowed-tool placeholders (`[REDACTED:<rule-id>]` from SpecStory,
@@ -273,13 +275,13 @@ entry; notes outlive binaries; semver, stay 0.x until the schema settles; releas
    upgraded through reviewed PRs. A release is a git tag `v0.x.y`; changelog is
    GitHub release notes. The binary, wrappers and skill never drift from each
    other.
-2. **Log schema version** — stamped on **each log entry (settled)**; proposed
+2. **Log schema version** — stamped on **each log entry (settled)**; approved
    identifier `promptreceipts-log/0.1` (`<name>/<major>.<minor>`; distinct from
    the product version so the two cannot be confused). It advances independently
    of the product release: a release may ship a new schema version, and old notes
    keep the schema version they were written with forever.
 
-**Proposed rules:**
+**Rules:**
 
 - The writer stamps the schema version it produces on every entry it writes.
 - Readers read every entry according to that entry's own `schemaVersion`,
@@ -287,10 +289,10 @@ entry; notes outlive binaries; semver, stay 0.x until the schema settles; releas
   coexist (git history, clones, concatenated notes, teams on different pinned
   versions).
 - Breaking schema changes bump the minor version while in 0.x (settled).
-- Open (V1): whether non-breaking/optional-additive-only changes also bump the
-  minor version (recommended, for explicit provenance) or may be added at the
-  same minor because readers ignore unknown fields.
-- Proposed reader rule for an unknown/newer entry schema version: do not drop
+- Non-breaking/optional-additive-only changes also bump the minor version
+  (approved 2026-12-26, for explicit provenance); readers still ignore unknown
+  optional fields inside a known minor.
+- Reader rule for an unknown/newer entry schema version: do not drop
   silently and do not crash; render the fields it recognises and surface a
   visible warning that the entry is newer than the reader (schema/skill drift
   must not break review silently). Once the schema reaches 1.0, normal
@@ -300,15 +302,16 @@ entry; notes outlive binaries; semver, stay 0.x until the schema settles; releas
 - No schema-version tags/releases of their own: schema changes are recorded in
   the product release notes alongside the product version.
 
-**V1 (awaiting maintainer — open parts only):** approve the identifier format
+**V1 (approved 2026-12-26):** the identifier format
 (`promptreceipts-log/0.1`) and the non-breaking/optional-additive bump choice
-above. The 0.x line, breaking-bumps-minor rule, product semver, and release = tag
-are already settled and are not awaiting approval.
+above are approved. The 0.x line, breaking-bumps-minor rule, product semver, and
+release = tag were already settled.
 
 ## 7. Disagreements and decisions requested
 
-All items below **await the maintainer's decision**; the recommendations are not
-applied. Numbered for decision tracking.
+Items D1–D12 below **await the maintainer's decision**; their recommendations
+are not applied. V1 versioning choices were approved 2026-12-26 (see §6 and V1
+below). Numbered for decision tracking.
 
 ### D1 — `copilot/auto` and human-readable model identity (core)
 
@@ -561,17 +564,16 @@ applied. Numbered for decision tracking.
 - **Awaiting maintainer:** confirm outcomes stay absent in v1 and are not
   back-filled from AI summaries or turn status.
 
-### V1 — Versioning choices still open (not a source disagreement; see §6)
+### V1 — Versioning choices (approved 2026-12-26; not a source disagreement; see §6)
 
 - **Already settled (issue #2 and architecture):** semver, stay 0.x until the
   schema settles; breaking schema changes bump the minor version in 0.x; one
   product semver `0.x.y` for binary/wrappers/skill; release = tag; per-entry
   schema version; notes outlive binaries.
-- **Open and recommended:** schema identifier `promptreceipts-log/0.1`; and
-  whether non-breaking/optional-additive-only changes also bump the minor version
-  (recommended, explicit provenance) or may be added at the same minor (readers
-  ignore unknown fields).
-- **Awaiting maintainer:** approve or amend only those two open choices.
+- **Approved 2026-12-26:** schema identifier `promptreceipts-log/0.1`; and
+  non-breaking/optional-additive-only changes also bump the minor version
+  (explicit provenance); readers still ignore unknown optional fields within a
+  known minor.
 
 ## 8. Unverified items (check before implementation locks the contract)
 
@@ -613,14 +615,15 @@ applied. Numbered for decision tracking.
   policy is a separate #3 open item).
 - No tamper-proofing; authors may edit their own log (trust-based).
 - No re-opening of settled 2026-12-24/25 decisions or the capture evaluation;
-  ADR 0002 remains Proposed and capture implementation still waits on the
-  maintainer.
+  ADR 0002 is Accepted (2026-12-26); capture implementation is outside this
+  issue and begins in later work.
 
 ## 10. Decision status
 
-- Document status: **Proposed (2026-12-26)**, awaiting maintainer approval.
-- Disagreement items D1–D12 are open, awaiting maintainer decision; V1 is open
-  only for the identifier string and the non-breaking/optional-additive bump
-  choice (the 0.x, breaking→minor, product semver and release = tag rules are
-  settled). Recommendations are proposals, not recorded decisions.
-- ADR 0002 status: **Proposed**, unchanged.
+- Document status: **Proposed** (drafted 2026-12-26). V1 versioning choices
+  (identifier `promptreceipts-log/0.1` and the non-breaking/optional-additive
+  minor bump rule) were approved 2026-12-26.
+- Disagreement items D1–D12 remain open, awaiting maintainer decision; their
+  recommendations are proposals, not recorded decisions. The 0.x,
+  breaking→minor, product semver and release = tag rules are settled.
+- ADR 0002 status: **Accepted** (2026-12-26).
