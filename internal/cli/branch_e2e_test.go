@@ -20,7 +20,7 @@ import (
 // keepLast > 0 truncates the oldest retained prefix, simulating an expired or
 // trimmed reflog. It returns the timestamps of the lines retained, in file
 // order (oldest first).
-func rewriteReflog(t *testing.T, logPath string, start, step int64, keepLast int) []int64 {
+func rewriteReflog(t testing.TB, logPath string, start, step int64, keepLast int) []int64 {
 	t.Helper()
 	data, err := os.ReadFile(logPath)
 	if err != nil {

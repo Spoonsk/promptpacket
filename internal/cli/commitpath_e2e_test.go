@@ -1,0 +1,109 @@
+package cli
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// TestE2ECommitPathMakesNoNetworkCalls proves commit-msg/post-commit make no
+// network call and invoke no git fetch/push/remote helper:
+//
+//   - origin points at an unreachable URL and the committed orgRules pointer
+//     names an unreachable org-rules source with no per-clone cache, so any
+//     accidental refresh/fetch would fail loudly (download failed) or block;
+//   - GIT_TRACE logs every git process the installed hook binary spawns; the
+//     commit hook still succeeds, attaches the note, warns that cached org
+//     rules are missing (no fetch attempt), and the trace contains no git
+//     fetch/push/ls-remote/remote-helper invocation.
+//
+// The pre-push notes push is network by design and is not on the commit path
+// (covered separately by TestE2EPrePushWarnOnlyAndRecursionGuard).
+func TestE2ECommitPathMakesNoNetworkCalls(t *testing.T) {
+	env := newE2EEnv(t)
+	r := newTestRepo(t, env)
+	// init needs a configured remote; use a local bare remote for wiring, then
+	// point origin at an unreachable URL before the commit under test.
+	origin := r.addBareRemote("origin")
+	r.initWired()
+	r.git("remote", "set-url", "origin", "https://127.0.0.1:1/unreachable-repo.git")
+	if got := strings.TrimSpace(r.git("remote", "get-url", "origin")); !strings.Contains(got, "127.0.0.1:1") {
+		t.Fatalf("origin was not repointed to unreachable URL: %q", got)
+	}
+	_ = origin
+
+	// Committed orgRules pointer pointing at an unreachable source; the cache
+	// is intentionally absent so the hook must warn from cache lookup only and
+	// must NOT fetch.
+	r.writeFile(".promptreceipts.json", cliOrgConfig(
+		"https://127.0.0.1:1/synthetic-org-rules.git",
+		"rules.json",
+		strings.Repeat("a", 40),
+		"sha256:"+strings.Repeat("b", 64),
+	))
+	const sentinel = "SENTINEL-NO-NETWORK-PROMPT-DO-NOT-ECHO"
+	const syntheticKey = "sk-CORPUSfakekey000000000000000000000000"
+	r.writePending(e2eEntry("nn1", "opencode", "ses_no_network", 1, "Use "+syntheticKey+" in the synthetic no-network check "+sentinel, "Claude Sonnet", "4.5", "claude-sonnet-4-5-20250929"))
+	r.writeFile("no-network.txt", "synthetic commit content\n")
+	r.git("add", "no-network.txt")
+
+	tracePath := filepath.Join(t.TempDir(), "git-trace.log")
+	traceEnv := withEnv(r.env, "GIT_TRACE="+filepath.ToSlash(tracePath))
+	res := runCmdE2E(t, "git", r.dir, traceEnv, nil, "commit", "-m", "No network commit")
+	if res.code != 0 {
+		t.Fatalf("commit with unreachable remotes failed (code %d):\nstdout: %s\nstderr: %s", res.code, res.stdout, res.stderr)
+	}
+	if !strings.Contains(res.stderr, "ORG REDACTION RULES ARE NOT IN FORCE") || !strings.Contains(res.stderr, "cached org rules are missing") {
+		t.Errorf("expected missing-cache org warning without fetch:\n%s", res.stderr)
+	}
+	for _, forbiddenWarn := range []string{"download failed", "timed out", "git fetch"} {
+		if strings.Contains(strings.ToLower(res.stderr), forbiddenWarn) {
+			t.Errorf("commit stderr suggests an attempted org rules fetch (%q):\n%s", forbiddenWarn, res.stderr)
+		}
+	}
+	if strings.Contains(res.stderr, sentinel) {
+		t.Errorf("commit stderr leaked prompt text:\n%s", res.stderr)
+	}
+	head := strings.TrimSpace(r.git("rev-parse", "HEAD"))
+	noteBody, ok := r.note(head)
+	if !ok {
+		t.Fatal("no promptreceipts note attached on commit with unreachable remotes")
+	}
+	if !strings.Contains(noteBody, "[REDACTED:api-key]") {
+		t.Errorf("note missing expected redacted placeholder for synthetic key:\n%s", noteBody)
+	}
+	if strings.Contains(noteBody, syntheticKey) || strings.Contains(res.stderr, syntheticKey) || strings.Contains(res.stderr, "CORPUSfakekey") {
+		t.Errorf("no-network fixture leaked raw synthetic key:\nnote=%s\nstderr=%s", noteBody, res.stderr)
+	}
+	if !strings.Contains(r.commitMessage(head), "Promptreceipts-Hash:") {
+		t.Errorf("commit message missing promptreceipts trailer:\n%s", r.commitMessage(head))
+	}
+
+	traceData, err := os.ReadFile(tracePath)
+	if err != nil {
+		t.Fatalf("GIT_TRACE file not written: %v", err)
+	}
+	trace := strings.ToLower(strings.ReplaceAll(string(traceData), "\r\n", "\n"))
+	if strings.TrimSpace(trace) == "" {
+		t.Fatal("GIT_TRACE file is empty; audit proof has no evidence")
+	}
+	if !strings.Contains(trace, "interpret-trailers") && !strings.Contains(trace, "notes") {
+		t.Errorf("GIT_TRACE does not show commit-path hook git invocations:\n%s", trace)
+	}
+	for _, forbidden := range []string{
+		"git fetch",
+		"git push",
+		"ls-remote",
+		"remote-https",
+		"remote-http",
+		"upload-pack",
+		"receive-pack",
+		"fetch ",
+		"fetch\t",
+	} {
+		if strings.Contains(trace, forbidden) {
+			t.Errorf("GIT_TRACE shows a network/fetch invocation (%q) on the commit path:\n%s", forbidden, trace)
+		}
+	}
+}

@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -70,12 +71,43 @@ func AttributeBranches(r gitutil.Repo, entries []logschema.Entry, excludeHeadCom
 // to guess a branch, resolving to explicit unknown unless they already carry
 // an explicit branchBasis. The injected clock keeps tests deterministic.
 func AttributeBranchesAt(r gitutil.Repo, entries []logschema.Entry, excludeHeadCommit string, now time.Time) []logschema.Entry {
+	out, _ := AttributeBranchesAtContext(context.Background(), r, entries, excludeHeadCommit, now)
+	return out
+}
+
+// AttributeBranchesAtContext is AttributeBranchesAt with cancellation for the
+// commit-path hook timeout (issue #27). Its git lookups (rev-parse,
+// symbolic-ref, for-each-ref) are context-aware and bounded by the pending
+// entry count, local branch count and this worktree's HEAD reflog; no commit
+// history is scanned.
+func AttributeBranchesAtContext(ctx context.Context, r gitutil.Repo, entries []logschema.Entry, excludeHeadCommit string, now time.Time) ([]logschema.Entry, error) {
 	if len(entries) == 0 {
-		return make([]logschema.Entry, 0)
+		return make([]logschema.Entry, 0), nil
 	}
-	stateNow := currentBranchName(r)
-	localBranches := localBranchNames(r)
-	events, reflogOK, droppedOrphanStart := readWorktreeHeadReflog(r, excludeHeadCommit)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	stateNow, err := currentBranchNameContext(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	localBranches, err := localBranchNamesContext(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	events, reflogOK, droppedOrphanStart, err := readWorktreeHeadReflogContext(ctx, r, excludeHeadCommit)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if droppedOrphanStart {
 		// Pre-commit HEAD was unborn on the orphan branch; the branch ref did
 		// not exist yet, and the current branch/ref must not leak backwards.
@@ -84,7 +116,7 @@ func AttributeBranchesAt(r gitutil.Repo, entries []logschema.Entry, excludeHeadC
 		}
 		stateNow = ""
 	}
-	return attributeEntriesFromReflogAt(entries, events, reflogOK, stateNow, localBranches, now)
+	return attributeEntriesFromReflogAtContext(ctx, entries, events, reflogOK, stateNow, localBranches, now)
 }
 
 // attributeEntriesFromReflog is the pure attribution core shared by
@@ -101,16 +133,35 @@ func attributeEntriesFromReflog(entries []logschema.Entry, events []reflogEvent,
 // non-zero: an unattributed entry timestamped after now gets explicit unknown
 // instead of a reflog-inferred branch.
 func attributeEntriesFromReflogAt(entries []logschema.Entry, events []reflogEvent, reflogOK bool, stateNow string, localBranches map[string]bool, now time.Time) []logschema.Entry {
+	out, _ := attributeEntriesFromReflogAtContext(context.Background(), entries, events, reflogOK, stateNow, localBranches, now)
+	return out
+}
+
+// attributeEntriesFromReflogAtContext is attributeEntriesFromReflogAt with
+// cancellation checkpoints for the commit-path timeout: before/after reflog
+// state inference (linear in reflog events) and per pending entry. Entry
+// timestamp parsing/assignment is bounded by the pending entry count.
+func attributeEntriesFromReflogAtContext(ctx context.Context, entries []logschema.Entry, events []reflogEvent, reflogOK bool, stateNow string, localBranches map[string]bool, now time.Time) ([]logschema.Entry, error) {
 	out := make([]logschema.Entry, len(entries))
 	copy(out, entries)
 	if len(out) == 0 {
-		return out
+		return out, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	var postStates []string
 	if reflogOK && len(events) > 0 {
-		postStates = computeReflogStates(events, stateNow, localBranches)
+		var err error
+		postStates, err = computeReflogStatesContext(ctx, events, stateNow, localBranches)
+		if err != nil {
+			return nil, err
+		}
 	}
 	for i := range out {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		e := &out[i]
 		// The writer stamps the current schema version on every entry written.
 		e.SchemaVersion = logschema.SchemaVersion
@@ -132,7 +183,10 @@ func attributeEntriesFromReflogAt(entries []logschema.Entry, events []reflogEven
 			e.BranchBasis = logschema.BranchBasisUnknown
 		}
 	}
-	return out
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // branchAttributionWarning returns a warn-only banner message when pending
@@ -175,36 +229,46 @@ func branchAttributionWarning(entries []logschema.Entry, commitBranch string) st
 	return b.String()
 }
 
-// currentBranchName returns the worktree's attached branch only when HEAD
-// resolves to a commit. A detached HEAD and an unborn/orphan branch both
+// currentBranchNameContext returns the worktree's attached branch only when
+// HEAD resolves to a commit. A detached HEAD and an unborn/orphan branch both
 // return "", so neither can be used to guess earlier interval attribution.
-func currentBranchName(r gitutil.Repo) string {
-	if _, err := r.RunString("rev-parse", "--verify", "--quiet", "HEAD^{commit}"); err != nil {
-		return ""
+func currentBranchNameContext(ctx context.Context, r gitutil.Repo) (string, error) {
+	if _, err := r.RunStringContext(ctx, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"); err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", nil
 	}
-	out, err := r.RunString("symbolic-ref", "-q", "HEAD")
+	out, err := r.RunStringContext(ctx, "symbolic-ref", "-q", "HEAD")
 	if err != nil {
-		return ""
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", nil
 	}
 	out = strings.TrimSpace(out)
 	const prefix = "refs/heads/"
 	if !strings.HasPrefix(out, prefix) {
-		return ""
+		return "", nil
 	}
 	name := strings.TrimPrefix(out, prefix)
 	if !logschema.IsValidBranchName(name) {
-		return ""
+		return "", nil
 	}
-	return name
+	return name, nil
 }
 
-// localBranchNames returns the repository's current local branch short names.
-// It is used only as evidence that a reflog checkout "from" branch actually
-// exists/was established (an orphan branch left while unborn never does).
-func localBranchNames(r gitutil.Repo) map[string]bool {
-	out, err := r.RunString("for-each-ref", "--format=%(refname)", "refs/heads")
+// localBranchNamesContext returns the repository's current local branch short
+// names. It is used only as evidence that a reflog checkout "from" branch
+// actually exists/was established (an orphan branch left while unborn never
+// does).
+func localBranchNamesContext(ctx context.Context, r gitutil.Repo) (map[string]bool, error) {
+	out, err := r.RunStringContext(ctx, "for-each-ref", "--format=%(refname)", "refs/heads")
 	if err != nil {
-		return map[string]bool{}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return map[string]bool{}, nil
 	}
 	names := map[string]bool{}
 	for _, raw := range strings.Split(out, "\n") {
@@ -213,7 +277,7 @@ func localBranchNames(r gitutil.Repo) map[string]bool {
 			names[strings.TrimPrefix(line, "refs/heads/")] = true
 		}
 	}
-	return names
+	return names, nil
 }
 
 // readWorktreeHeadReflog reads this worktree's own HEAD reflog. In a normal
@@ -230,19 +294,43 @@ func localBranchNames(r gitutil.Repo) map[string]bool {
 // reports that the dropped event was an orphan branch's initial commit, which
 // post-commit must treat as the pre-commit unborn-HEAD boundary.
 func readWorktreeHeadReflog(r gitutil.Repo, excludeHeadCommit string) (events []reflogEvent, ok bool, droppedOrphanStart bool) {
+	events, ok, droppedOrphanStart, _ = readWorktreeHeadReflogContext(context.Background(), r, excludeHeadCommit)
+	return events, ok, droppedOrphanStart
+}
+
+// readWorktreeHeadReflogContext is readWorktreeHeadReflog with cancellation
+// checkpoints around the local file read, trailing-event removal and parse.
+// The single local reflog read/split is not preemptible mid-syscall; its size
+// is this worktree's HEAD reflog, parsed linearly with periodic ctx checks.
+func readWorktreeHeadReflogContext(ctx context.Context, r gitutil.Repo, excludeHeadCommit string) (events []reflogEvent, ok bool, droppedOrphanStart bool, err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, false, false, err
+	}
 	path := filepath.Join(r.GitDir, "logs", "HEAD")
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, false, false
+		if ctx.Err() != nil {
+			return nil, false, false, ctx.Err()
+		}
+		return nil, false, false, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, false, false, err
 	}
 	if excludeHeadCommit != "" {
 		data, droppedOrphanStart = dropTrailingReflogEventForCommit(data, excludeHeadCommit)
+		if err := ctx.Err(); err != nil {
+			return nil, false, droppedOrphanStart, err
+		}
 	}
-	events, ok = parseHeadReflog(data)
+	events, ok, err = parseHeadReflogContext(ctx, data)
+	if err != nil {
+		return nil, false, droppedOrphanStart, err
+	}
 	if !ok {
-		return nil, false, droppedOrphanStart
+		return nil, false, droppedOrphanStart, nil
 	}
-	return events, true, droppedOrphanStart
+	return events, true, droppedOrphanStart, nil
 }
 
 // dropTrailingReflogEventForCommit removes the trailing reflog line whose new
@@ -275,9 +363,24 @@ func dropTrailingReflogEventForCommit(data []byte, headCommit string) ([]byte, b
 }
 
 func parseHeadReflog(data []byte) ([]reflogEvent, bool) {
+	events, ok, _ := parseHeadReflogContext(context.Background(), data)
+	return events, ok
+}
+
+// parseHeadReflogContext is parseHeadReflog with periodic cancellation
+// checkpoints (every 256 reflog lines and before/after the parse).
+func parseHeadReflogContext(ctx context.Context, data []byte) (events []reflogEvent, ok bool, err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
 	lines := strings.Split(string(data), "\n")
-	events := make([]reflogEvent, 0, len(lines))
-	for _, raw := range lines {
+	events = make([]reflogEvent, 0, len(lines))
+	for index, raw := range lines {
+		if index%256 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, false, err
+			}
+		}
 		line := strings.TrimSuffix(raw, "\r")
 		if line == "" {
 			continue
@@ -285,26 +388,26 @@ func parseHeadReflog(data []byte) ([]reflogEvent, bool) {
 		meta, action, _ := strings.Cut(line, "\t")
 		fields := strings.Fields(meta)
 		if len(fields) < 5 {
-			return nil, false
+			return nil, false, nil
 		}
 		oldOID := strings.ToLower(fields[0])
 		newOID := strings.ToLower(fields[1])
 		if !isFullOID(oldOID) || !isFullOID(newOID) {
-			return nil, false
+			return nil, false, nil
 		}
 		tz := fields[len(fields)-1]
 		if !isReflogTZ(tz) {
-			return nil, false
+			return nil, false, nil
 		}
-		sec, err := strconv.ParseInt(fields[len(fields)-2], 10, 64)
-		if err != nil {
-			return nil, false
+		sec, perr := strconv.ParseInt(fields[len(fields)-2], 10, 64)
+		if perr != nil {
+			return nil, false, nil
 		}
 		ts := time.Unix(sec, 0).UTC()
 		if len(events) > 0 && ts.Before(events[len(events)-1].timestamp) {
 			// Clock skew / out-of-order reflog timestamps make interval
 			// attribution ambiguous; treat the whole reflog as unusable.
-			return nil, false
+			return nil, false, nil
 		}
 		kind, fromRaw, toRaw, fromBranch, afterBranch := classifyReflogAction(action)
 		if kind == reflogPreserve && isInitialCommitAction(action) {
@@ -322,7 +425,10 @@ func parseHeadReflog(data []byte) ([]reflogEvent, bool) {
 			afterBranch: afterBranch,
 		})
 	}
-	return events, true
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
+	return events, true, nil
 }
 
 func isFullOID(s string) bool {
@@ -480,20 +586,38 @@ func isOriginReflogAction(action string) bool {
 // newest event is anchored by the worktree's current attached branch only
 // where it is attached to a commit and confirmed for that segment.
 func computeReflogStates(events []reflogEvent, stateNow string, localBranches map[string]bool) []string {
+	post, _ := computeReflogStatesContext(context.Background(), events, stateNow, localBranches)
+	return post
+}
+
+// computeReflogStatesContext is computeReflogStates with cancellation
+// checkpoints (linear in reflog events: per loop pass/periodic checks).
+func computeReflogStatesContext(ctx context.Context, events []reflogEvent, stateNow string, localBranches map[string]bool) ([]string, error) {
 	n := len(events)
 	if n == 0 {
-		return nil
+		return nil, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	seg := make([]int, n)
 	segCount := 1
 	seg[0] = 0
 	for i := 1; i < n; i++ {
+		if i%256 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
 		if events[i].kind == reflogPreserve {
 			seg[i] = seg[i-1]
 		} else {
 			seg[i] = segCount
 			segCount++
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	// Branch-name evidence established before each event: current local refs
@@ -507,6 +631,11 @@ func computeReflogStates(events []reflogEvent, stateNow string, localBranches ma
 	fromResolved := make([]string, n)
 	fromEstablished := make([]bool, n)
 	for i := 0; i < n; i++ {
+		if i%256 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
 		ev := events[i]
 		switch ev.kind {
 		case reflogCheckout:
@@ -535,8 +664,16 @@ func computeReflogStates(events []reflogEvent, stateNow string, localBranches ma
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	candidates := make([]map[string]bool, segCount)
 	for i := range candidates {
+		if i%256 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
 		candidates[i] = map[string]bool{}
 	}
 	forcedUnknown := make([]bool, segCount)
@@ -580,6 +717,11 @@ func computeReflogStates(events []reflogEvent, stateNow string, localBranches ma
 	// history marks an unlogged orphan switch whose timing makes the interval
 	// after the previous event ambiguous.
 	for i := 1; i < n; i++ {
+		if i%256 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
 		ev := events[i]
 		switch ev.kind {
 		case reflogCheckout:
@@ -598,7 +740,15 @@ func computeReflogStates(events []reflogEvent, stateNow string, localBranches ma
 			forceUnknown(seg[i-1])
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	for i := 0; i < n; i++ {
+		if i%256 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
 		switch events[i].kind {
 		case reflogSetBranch:
 			if events[i].afterBranch != "" {
@@ -629,8 +779,16 @@ func computeReflogStates(events []reflogEvent, stateNow string, localBranches ma
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	segState := make([]string, segCount)
 	for s := 0; s < segCount; s++ {
+		if s%256 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
 		if forcedUnknown[s] || len(candidates[s]) != 1 {
 			segState[s] = ""
 			continue
@@ -641,9 +799,17 @@ func computeReflogStates(events []reflogEvent, stateNow string, localBranches ma
 	}
 	post := make([]string, n)
 	for i := range post {
+		if i%256 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
 		post[i] = segState[seg[i]]
 	}
-	return post
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return post, nil
 }
 
 // stateAtTimestamp returns the inferred branch active at promptTime, or "".

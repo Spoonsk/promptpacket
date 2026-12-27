@@ -5,12 +5,14 @@ package gitutil
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // Repo identifies a git work tree and its (absolute) git dir. In a linked
@@ -52,8 +54,20 @@ func ExitCode(err error) int {
 	return -1
 }
 
+// WaitDelay bounds how long Wait blocks on stdout/stderr pipes still held open
+// by child processes after a cancelled git command is killed (for example a
+// git helper spawned by the timed-out hook path).
+const commandWaitDelay = 250 * time.Millisecond
+
 func runGit(dir string, stdin []byte, extraEnv []string, args ...string) ([]byte, []byte, error) {
-	cmd := exec.Command("git", args...)
+	return runGitContext(context.Background(), dir, stdin, extraEnv, args...)
+}
+
+func runGitContext(ctx context.Context, dir string, stdin []byte, extraEnv []string, args ...string) ([]byte, []byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cmd := exec.CommandContext(ctx, "git", args...)
 	if dir != "" {
 		cmd.Dir = dir
 	}
@@ -66,6 +80,9 @@ func runGit(dir string, stdin []byte, extraEnv []string, args ...string) ([]byte
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
+	// If the command is cancelled (hook timeout), kill the process and bound
+	// how long Wait waits for pipes that a surviving grandchild may hold.
+	cmd.WaitDelay = commandWaitDelay
 	err := cmd.Run()
 	if err != nil {
 		return stdout.Bytes(), stderr.Bytes(), &CommandError{
@@ -104,9 +121,22 @@ func (r Repo) Run(args ...string) (stdout, stderr []byte, err error) {
 	return runGit(r.Root, nil, nil, args...)
 }
 
+// RunContext executes git in the repository root, cancelling the child process
+// when ctx is done. The commit-path hook timeout uses it so a stuck local git
+// command does not stall the commit.
+func (r Repo) RunContext(ctx context.Context, args ...string) (stdout, stderr []byte, err error) {
+	return runGitContext(ctx, r.Root, nil, nil, args...)
+}
+
 // RunInput executes git in the repository root with stdin.
 func (r Repo) RunInput(stdin []byte, args ...string) (stdout, stderr []byte, err error) {
 	return runGit(r.Root, stdin, nil, args...)
+}
+
+// RunInputContext executes git in the repository root with stdin and
+// cancellation.
+func (r Repo) RunInputContext(ctx context.Context, stdin []byte, args ...string) (stdout, stderr []byte, err error) {
+	return runGitContext(ctx, r.Root, stdin, nil, args...)
 }
 
 // RunWithEnv executes git in the repository root with extra environment
@@ -118,6 +148,12 @@ func (r Repo) RunWithEnv(extraEnv []string, args ...string) (stdout, stderr []by
 // RunString returns trimmed stdout as a string.
 func (r Repo) RunString(args ...string) (string, error) {
 	out, _, err := r.Run(args...)
+	return strings.TrimSpace(string(out)), err
+}
+
+// RunStringContext returns trimmed stdout as a string with cancellation.
+func (r Repo) RunStringContext(ctx context.Context, args ...string) (string, error) {
+	out, _, err := r.RunContext(ctx, args...)
 	return strings.TrimSpace(string(out)), err
 }
 
@@ -143,7 +179,12 @@ func (r Repo) HooksDir() (string, error) {
 
 // ConfigGetAll returns all values for a git config key (empty when unset).
 func (r Repo) ConfigGetAll(key string) ([]string, error) {
-	out, stderr, err := r.Run("config", "--local", "--get-all", key)
+	return r.ConfigGetAllContext(context.Background(), key)
+}
+
+// ConfigGetAllContext is ConfigGetAll with cancellation.
+func (r Repo) ConfigGetAllContext(ctx context.Context, key string) ([]string, error) {
+	out, stderr, err := r.RunContext(ctx, "config", "--local", "--get-all", key)
 	if err != nil {
 		if ExitCode(err) == 1 && strings.TrimSpace(string(stderr)) == "" {
 			return nil, nil
@@ -174,10 +215,18 @@ func (r Repo) ConfigGet(key string) string {
 // and write the same per-clone caches. Falls back to the per-worktree GitDir
 // when git cannot report a common dir.
 func (r Repo) CommonGitDir() string {
-	if out, err := r.RunString("rev-parse", "--path-format=absolute", "--git-common-dir"); err == nil && out != "" {
+	return r.CommonGitDirContext(context.Background())
+}
+
+// CommonGitDirContext is CommonGitDir with cancellation.
+func (r Repo) CommonGitDirContext(ctx context.Context) string {
+	if out, err := r.RunStringContext(ctx, "rev-parse", "--path-format=absolute", "--git-common-dir"); err == nil && out != "" {
 		return filepath.Clean(out)
 	}
-	out, err := r.RunString("rev-parse", "--git-common-dir")
+	if ctx.Err() != nil {
+		return r.GitDir
+	}
+	out, err := r.RunStringContext(ctx, "rev-parse", "--git-common-dir")
 	if err != nil || strings.TrimSpace(out) == "" {
 		return r.GitDir
 	}
