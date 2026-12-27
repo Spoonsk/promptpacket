@@ -1404,7 +1404,7 @@ func TestCanaryDocsCoverContract(t *testing.T) {
 		"Secret",
 		"PROMPTRECEIPTS_CANARY_GITHUB_TOKEN",
 		"PROMPTRECEIPTS_CANARY_ADO_PAT",
-		"Pending live legs",
+		"Live status",
 		"skips cleanly",
 	})
 	containsAll(t, "README.md", readme, []string{
