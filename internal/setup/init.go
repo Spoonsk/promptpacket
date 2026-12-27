@@ -1,11 +1,13 @@
 // Package setup implements the repository wiring done by `promptreceipts
 // init`: per-clone git-notes configuration (notes fetch refspec, rewrite
-// ref/mode), warn-only hook installation, committed reviewSkill config and
-// version-stamped review-skill installation. Wrapper/pin installation remains
-// planned.
+// ref/mode), warn-only hook installation, the public-repository lock
+// (best-effort visibility detection and typed acknowledgment), committed
+// reviewSkill/publicRepoAcknowledgment config and version-stamped review-skill
+// installation. Wrapper/pin installation remains planned.
 package setup
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -30,25 +32,60 @@ const (
 
 // Options controls init.
 type Options struct {
-	Remote        string
-	DryRun        bool
-	Executable    string // binary path embedded in hook shims; defaults to os.Executable()
-	NoReviewSkill bool   // opt out of review-skill installation; recorded in .promptreceipts.json
-	ReviewSkill   bool   // explicitly re-enable/install the review skill, overriding an opt-out
-	Version       string // product version stamped into the skill; defaults to version.Version
+	Remote           string
+	DryRun           bool
+	Executable       string // binary path embedded in hook shims; defaults to os.Executable()
+	NoReviewSkill    bool   // opt out of review-skill installation; recorded in .promptreceipts.json
+	ReviewSkill      bool   // explicitly re-enable/install the review skill, overriding an opt-out
+	Version          string // product version stamped into the skill; defaults to version.Version
+	AcceptPublicRepo string // explicit typed acknowledgment matching the displayed repository name
+
+	// VisibilityDetector overrides best-effort forge visibility detection.
+	// It is a test seam only; the CLI never sets it and there is no environment
+	// variable bypass. A nil detector uses the built-in forge API query.
+	VisibilityDetector func(ctx context.Context, identity RemoteIdentity) Visibility
+}
+
+// PublicRepoGateError reports that init refused to proceed on a public or
+// unknown-visibility repository without a matching typed acknowledgment.
+// The CLI maps it to a usage exit code before any planned action is applied.
+type PublicRepoGateError struct {
+	Repository string
+	Visibility Visibility
+	Provided   string
+	WrongValue bool
+}
+
+func (e *PublicRepoGateError) Error() string {
+	var b strings.Builder
+	switch {
+	case e.WrongValue:
+		fmt.Fprintf(&b, "--accept-public-repo value %q does not match the displayed repository name %q.\n", e.Provided, e.Repository)
+	case e.Visibility == VisibilityUnknown:
+		fmt.Fprintf(&b, "repository %q has unknown visibility (treated as public); explicit acknowledgment is required.\n", e.Repository)
+	default:
+		fmt.Fprintf(&b, "repository %q is public; explicit acknowledgment is required.\n", e.Repository)
+	}
+	b.WriteString(PublicRepoRiskStatement + "\n")
+	fmt.Fprintf(&b, "Expected repository name: %s\n", e.Repository)
+	fmt.Fprintf(&b, "To proceed, re-run with: promptreceipts init --accept-public-repo %q", e.Repository)
+	return b.String()
 }
 
 // Result reports what init did (or would do in dry-run).
 type Result struct {
-	RepoRoot           string
-	Remote             string
-	HooksDir           string
-	DryRun             bool
-	ReviewSkillEnabled bool
-	ReviewSkillVersion string
-	ReviewSkillPaths   []string
-	Actions            []string
-	Warnings           []string
+	RepoRoot               string
+	Remote                 string
+	HooksDir               string
+	DryRun                 bool
+	ReviewSkillEnabled     bool
+	ReviewSkillVersion     string
+	ReviewSkillPaths       []string
+	Visibility             Visibility
+	RepositoryName         string
+	PublicRepoAcknowledged bool
+	Actions                []string
+	Warnings               []string
 }
 
 type plannedAction struct {
@@ -340,6 +377,58 @@ func Init(r gitutil.Repo, opts Options) (Result, error) {
 	res.Remote = remote
 	res.Warnings = append(res.Warnings, warnings...)
 
+	remoteURL := ""
+	if remote != "" {
+		remoteURL = r.ConfigGet("remote." + remote + ".url")
+	}
+	identity := parseRemoteIdentity(remoteURL, r.Root)
+	res.RepositoryName = identity.DisplayName
+	ctx, cancel := context.WithTimeout(context.Background(), visibilityRequestTimeout)
+	if opts.VisibilityDetector != nil {
+		res.Visibility = opts.VisibilityDetector(ctx, identity)
+	} else {
+		res.Visibility = defaultVisibilityAPI().resolve(ctx, identity)
+	}
+	cancel()
+	if res.Visibility != VisibilityPublic && res.Visibility != VisibilityPrivate {
+		res.Visibility = VisibilityUnknown
+	}
+
+	cfg, err := loadRepoConfig(r.Root)
+	if err != nil {
+		return res, err
+	}
+	var desiredAck *publicRepoAcknowledgment
+	if res.Visibility != VisibilityPrivate {
+		expected := identity.DisplayName
+		provided := opts.AcceptPublicRepo
+		existingMatches := cfg.ack != nil && cfg.ack.Repository == expected
+		if provided != "" && provided != expected {
+			return res, &PublicRepoGateError{
+				Repository: expected,
+				Visibility: res.Visibility,
+				Provided:   provided,
+				WrongValue: true,
+			}
+		}
+		switch {
+		case existingMatches:
+			res.PublicRepoAcknowledged = true
+		case provided == expected:
+			res.PublicRepoAcknowledged = true
+			desiredAck = &publicRepoAcknowledgment{
+				Acknowledged: true,
+				Repository:   expected,
+				Risk:         PublicRepoRiskStatement,
+			}
+		default:
+			return res, &PublicRepoGateError{
+				Repository: expected,
+				Visibility: res.Visibility,
+			}
+		}
+	}
+
 	hooksDir, err := r.HooksDir()
 	if err != nil {
 		return res, err
@@ -366,7 +455,7 @@ func Init(r gitutil.Repo, opts Options) (Result, error) {
 		return res, err
 	}
 	actions = append(actions, hookActions...)
-	cfgPlan, err := planRepoConfig(r.Root, opts)
+	cfgPlan, err := planRepoConfig(cfg, opts, desiredAck)
 	if err != nil {
 		return res, err
 	}

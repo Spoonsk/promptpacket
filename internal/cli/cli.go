@@ -1,13 +1,15 @@
 // Package cli implements the promptreceipts command-line interface.
 //
-// init (git-notes wiring, hooks, reviewSkill config and review skill), extract,
-// review-table and the internal hook entry point are implemented. capture and
-// redact remain stubs that report their planned purpose and exit without side
-// effects; capture and full redaction integration are future work.
+// init (git-notes wiring, hooks, public-repo lock, reviewSkill config and
+// review skill), extract, review-table and the internal hook entry point are
+// implemented. capture and redact remain stubs that report their planned
+// purpose and exit without side effects; capture and full redaction
+// integration are future work.
 package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -35,13 +37,13 @@ type command struct {
 var commands = []command{
 	{
 		name:        "init",
-		summary:     "Wire git hooks, git-notes config, reviewSkill config and install the review skill",
+		summary:     "Wire git hooks, git-notes config, public-repo lock, reviewSkill config and install the review skill",
 		docs:        "docs/init-design.md",
 		implemented: true,
-		help: `promptreceipts init — wire per-clone git hooks/git-notes config and install the review skill
+		help: `promptreceipts init — wire per-clone git hooks/git-notes config, check public-repo lock and install the review skill
 
 Usage:
-  promptreceipts init [--dry-run] [--remote <name>] [--no-review-skill | --review-skill]
+  promptreceipts init [--dry-run] [--remote <name>] [--accept-public-repo <name>] [--no-review-skill | --review-skill]
 
 Wires per-clone git config (notes fetch refspec, notes.rewriteRef,
 notes.rewriteMode=concatenate) and installs warn-only commit-msg, post-commit
@@ -50,16 +52,32 @@ and pre-push hook shims, preserving existing user hooks. Writes/updates
 OpenCode, Claude Code and VS Code/Copilot stamped with the binary's version.
 Idempotent and safe to re-run.
 
-Status: partial implementation — hooks, git-notes wiring, reviewSkill config
-and review-skill installation are implemented; wrapper/version pin installation
-and the --ecosystem override are not implemented yet (see docs/init-design.md).
+Public-repository lock: before applying any changes init best-effort checks the
+selected remote's visibility (GitHub and Azure DevOps API when possible; short
+timeout, optional GITHUB_TOKEN/GH_TOKEN or AZURE_DEVOPS_EXT_PAT/AZURE_DEVOPS_PAT).
+On a public repository, or when visibility cannot be determined (treated as
+public), init requires explicit typed acknowledgment (--accept-public-repo <name>
+or --accept-public-repo=<name>) matching the displayed repository name (GitHub
+owner/repo, Azure DevOps project/repo, or the repository directory basename when
+no supported remote is present). A private repository proceeds without it. The
+acknowledgment is recorded in committed .promptreceipts.json; re-running init
+re-checks visibility so a private -> public flip is gated. Known gap: without
+re-running init there is no background or periodic visibility detection yet.
+
+Risk: This is a public repository (or its visibility could not be determined): anyone who can read this repository can read the redacted prompts stored in its git notes. Redaction reduces the risk of leaking secrets, but it does not eliminate it.
+
+Status: partial implementation — hooks, git-notes wiring, public-repo lock,
+reviewSkill config and review-skill installation are implemented;
+wrapper/version pin installation and the --ecosystem override are not
+implemented yet (see docs/init-design.md).
 
 Flags:
-  --dry-run          Print planned git config changes, writes and hook installs without applying them
-  --remote <name>    Remote whose notes fetch refspec is wired (default: current branch remote, else origin)
-  --no-review-skill  Do not install/update the review skill; records reviewSkill=false in .promptreceipts.json
-  --review-skill     Re-enable and install the review skill, overriding an existing opt-out
-  -h, --help         Show this help
+  --dry-run                        Print planned git config changes, writes and hook installs without applying them
+  --remote <name>                  Remote whose notes fetch refspec is wired (default: current branch remote, else origin)
+  --accept-public-repo <name>      Explicit typed acknowledgment for a public/unknown-visibility repository; must match the displayed repository name
+  --no-review-skill                Do not install/update the review skill; records reviewSkill=false in .promptreceipts.json
+  --review-skill                   Re-enable and install the review skill, overriding an existing opt-out
+  -h, --help                       Show this help
 
 Review skill and table: docs/review.md
 Transport details: docs/transport.md`,
@@ -278,6 +296,23 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 				fmt.Fprintf(stderr, "%s init: --remote requires a remote name\n", binaryName)
 				return 2
 			}
+		case arg == "--accept-public-repo":
+			if i+1 >= len(args) {
+				fmt.Fprintf(stderr, "%s init: --accept-public-repo requires the displayed repository name (for example owner/repo)\n", binaryName)
+				return 2
+			}
+			i++
+			opts.AcceptPublicRepo = args[i]
+			if strings.TrimSpace(opts.AcceptPublicRepo) == "" {
+				fmt.Fprintf(stderr, "%s init: --accept-public-repo requires a non-empty displayed repository name\n", binaryName)
+				return 2
+			}
+		case strings.HasPrefix(arg, "--accept-public-repo="):
+			opts.AcceptPublicRepo = strings.TrimPrefix(arg, "--accept-public-repo=")
+			if strings.TrimSpace(opts.AcceptPublicRepo) == "" {
+				fmt.Fprintf(stderr, "%s init: --accept-public-repo requires a non-empty displayed repository name\n", binaryName)
+				return 2
+			}
 		case strings.HasPrefix(arg, "-"):
 			fmt.Fprintf(stderr, "%s init: unknown flag %q\n", binaryName, arg)
 			return 2
@@ -298,6 +333,11 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 	}
 	res, err := setup.Init(repo, opts)
 	if err != nil {
+		var gateErr *setup.PublicRepoGateError
+		if errors.As(err, &gateErr) {
+			fmt.Fprintf(stderr, "%s init: %v\n", binaryName, gateErr)
+			return 2
+		}
 		fmt.Fprintf(stderr, "%s init: %v\n", binaryName, err)
 		return 1
 	}
@@ -333,6 +373,15 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "Review skill: enabled (version %s) — target paths: %s\n", res.ReviewSkillVersion, strings.Join(res.ReviewSkillPaths, ", "))
 	} else {
 		fmt.Fprintf(stdout, "Review skill: opted out (.promptreceipts.json reviewSkill=false); existing skill files left untouched\n")
+	}
+	visibilityLabel := string(res.Visibility)
+	if res.Visibility == setup.VisibilityUnknown {
+		visibilityLabel = "unknown (treated as public)"
+	}
+	if res.Visibility == setup.VisibilityPrivate {
+		fmt.Fprintf(stdout, "Public-repo lock: visibility %s for %q — private repository; no acknowledgment required\n", visibilityLabel, res.RepositoryName)
+	} else {
+		fmt.Fprintf(stdout, "Public-repo lock: visibility %s for %q — public-repo acknowledgment accepted\n", visibilityLabel, res.RepositoryName)
 	}
 	fmt.Fprintf(stdout, "Not implemented by this build of init (planned in docs/init-design.md):\n")
 	fmt.Fprintf(stdout, " - wrapper / version pin installation (npm dev dependency, pip pin, config pin + binary cache)\n")
@@ -592,7 +641,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintf(w, "\nFlags:\n")
 	fmt.Fprintf(w, "  -h, --help     Show this help\n")
 	fmt.Fprintf(w, "  -v, --version  Print the version\n")
-	fmt.Fprintf(w, "\ninit (git-notes wiring, hooks, reviewSkill config, review skill), extract, review-table and hook are implemented. capture and redact are still stubs that report their planned purpose and exit without doing work.\n")
+	fmt.Fprintf(w, "\ninit (git-notes wiring, hooks, public-repo lock, reviewSkill config, review skill), extract, review-table and hook are implemented. capture and redact are still stubs that report their planned purpose and exit without doing work.\n")
 }
 
 func printCommandHelp(w io.Writer, cmd command) {

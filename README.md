@@ -30,21 +30,23 @@ model. promptreceipts keeps the receipts:
 ## Status
 
 Design stage with a working Go CLI for part of the pipeline. `init` wires the
-per-clone git-notes configuration, installs warn-only git hooks, manages
-`reviewSkill` in `.promptreceipts.json`, and installs the embedded,
-version-stamped review skill into supported harnesses (opt-out); `extract`
-reads the prompt log for a commit range, `review-table` renders the
-prompt/model table and explicit review states, and `hook` is the internal hook
-entry point the installed shims call. `capture` and `redact` are still stubs
-that report their planned purpose and exit without doing work; there is no
-installable package or release yet. See [docs/architecture.md](docs/architecture.md)
-for the full design: capture, the redaction policy and its test corpus,
-git-notes transport, PR presentation, and the review step. Transport mechanics
-are documented in [docs/transport.md](docs/transport.md), the review skill and
-deterministic review table in [docs/review.md](docs/review.md). For the planned
-setup flow see [docs/init-design.md](docs/init-design.md); for versioning and
-releases see [docs/release-process.md](docs/release-process.md). Copy-and-own
-example PR pipelines for GitHub Actions and Azure DevOps live in
+per-clone git-notes configuration, installs warn-only git hooks, enforces the
+public-repository lock (best-effort visibility detection with a deliberate
+typed opt-in for public or unknown-visibility repos), manages `reviewSkill` in
+`.promptreceipts.json`, and installs the embedded, version-stamped review skill
+into supported harnesses (opt-out); `extract` reads the prompt log for a commit
+range, `review-table` renders the prompt/model table and explicit review states,
+and `hook` is the internal hook entry point the installed shims call. `capture`
+and `redact` are still stubs that report their planned purpose and exit without
+doing work; there is no installable package or release yet. See
+[docs/architecture.md](docs/architecture.md) for the full design: capture, the
+redaction policy and its test corpus, git-notes transport, PR presentation, and
+the review step. Transport mechanics are documented in
+[docs/transport.md](docs/transport.md), the review skill and deterministic
+review table in [docs/review.md](docs/review.md). For the planned setup flow see
+[docs/init-design.md](docs/init-design.md); for versioning and releases see
+[docs/release-process.md](docs/release-process.md). Copy-and-own example PR
+pipelines for GitHub Actions and Azure DevOps live in
 [`examples/`](examples/README.md).
 
 ## Building from source
@@ -64,11 +66,11 @@ go build -o promptreceipts.exe ./cmd/promptreceipts
 go test ./...
 ```
 
-`init` (git-notes wiring, hooks, `reviewSkill` config and review skill),
-`extract`, `review-table` and `hook` are implemented; `capture` and `redact`
-are still stubs that print their planned purpose and exit without doing work.
-CI builds, vets and tests on Linux and Windows and cross-compiles static
-`CGO_ENABLED=0` binaries for linux/darwin/windows on amd64/arm64; see
+`init` (git-notes wiring, hooks, public-repo lock, `reviewSkill` config and
+review skill), `extract`, `review-table` and `hook` are implemented; `capture`
+and `redact` are still stubs that print their planned purpose and exit without
+doing work. CI builds, vets and tests on Linux and Windows and cross-compiles
+static `CGO_ENABLED=0` binaries for linux/darwin/windows on amd64/arm64; see
 [docs/release-process.md](docs/release-process.md).
 
 ## Redaction engine and test corpus
@@ -247,20 +249,68 @@ npx promptreceipts init   # adds the dev dependency, wires hooks, writes config
 ```
 
 `init` is partially implemented: it wires the per-clone git-notes
-configuration, installs the warn-only hook shims, manages `reviewSkill` in the
-committed `.promptreceipts.json` and installs the version-stamped review skill
-(opt-out). The wrapper/version pin, ecosystem detection and remaining
+configuration, installs the warn-only hook shims, enforces the
+public-repository lock (best-effort visibility detection plus typed
+acknowledgment on public/unknown-visibility repos), manages `reviewSkill` in
+the committed `.promptreceipts.json` and installs the version-stamped review
+skill (opt-out). The wrapper/version pin, ecosystem detection and remaining
 repository config fields (`version`, `ecosystem`, `harnesses`) remain planned.
 [docs/init-design.md](docs/init-design.md) describes what it will install
 overall: the wrapper/pin per ecosystem, git hooks (warn-only, never failing a
 commit), git-notes refspec and `notes.rewriteRef` wiring, committed repository
 config, and the version-pinned review skill with opt-out.
 
+### Public-repository lock
+
+promptreceipts stores redacted prompts in the repository's git notes. On a
+public repository — or whenever visibility cannot be determined (unknown is
+treated as public) — `init` stops before applying any change and requires a
+deliberate, explicitly typed acknowledgment matching the displayed repository
+name:
+
+```bash
+promptreceipts init --accept-public-repo owner/repo      # GitHub owner/repo
+promptreceipts init --accept-public-repo=owner/repo      # equivalent = form
+promptreceipts init --accept-public-repo "project/repo"  # Azure DevOps project/repo
+promptreceipts init --accept-public-repo my-repo-dir     # no/unknown remote: directory basename
+```
+
+- **Risk:** This is a public repository (or its visibility could not be
+  determined): anyone who can read this repository can read the redacted
+  prompts stored in its git notes. Redaction reduces the risk of leaking
+  secrets, but it does not eliminate it.
+- Visibility detection is best-effort at init before any planned action is
+  applied: the selected remote URL is parsed for GitHub (`github.com`) and
+  Azure DevOps (`dev.azure.com` and legacy `*.visualstudio.com`,
+  HTTPS/SSH/SCP-style remotes) and the forge API is queried with a short
+  timeout (optional `GITHUB_TOKEN`/`GH_TOKEN` or
+  `AZURE_DEVOPS_EXT_PAT`/`AZURE_DEVOPS_PAT`). Only a definitive public answer
+  is public and only a definitive private answer is private; offline, timeout,
+  missing token, non-2xx/403/404, parse failures, unrecognized hosts and
+  ambiguous/internal results are unknown and treated exactly like public.
+  There is no environment variable bypass.
+- A missing, empty or mismatching `--accept-public-repo` value prints the risk
+  and the exact expected name and fails with a usage error before any file or
+  git-config change. `--dry-run` respects the same gate and never applies.
+- A detectable private repository proceeds without the flag and records no
+  acknowledgment.
+- Accepting writes a top-level `publicRepoAcknowledgment` object to committed
+  `.promptreceipts.json` (`"acknowledged": true`, `"repository"` and the risk
+  statement above), preserving other fields. A valid committed acknowledgment
+  lets later `init` runs on the same public/unknown repository proceed without
+  repeating the flag.
+- **Known gap (visibility flip):** re-running `init` re-checks visibility, so a
+  repository that was private and later becomes public is gated on the next
+  `init` run. There is no background or periodic visibility detection without
+  re-running `init` yet (a CI or pre-push check is possible future work).
+
 ### Manual setup (what `init` will automate)
 
 The per-clone git settings are not committable, so every clone (developer or
 CI) applies them; `init` now automates the git-notes configuration and hook
-installation below (plus the review skill and `reviewSkill` config; see
+installation below (plus the public-repository lock, review skill and
+`reviewSkill` config; see
+[Public-repository lock](#public-repository-lock) and
 [Review skill and review table](#review-skill-and-review-table)). These manual
 commands remain valid equivalents:
 
@@ -287,6 +337,12 @@ What `init` automates now:
   moved aside to `<hook>.pre-promptreceipts` and chained; their output streams
   through and their non-zero exit status is discarded, so a failing user hook
   never blocks a commit or push after `init`; all shims always exit 0.
+- **Public-repository lock:** best-effort visibility check on the selected
+  remote before changes (unknown treated as public); public/unknown repos
+  require `--accept-public-repo <displayed-name>` and record
+  `publicRepoAcknowledgment` with the risk statement in `.promptreceipts.json`
+  (private repos proceed without it; existing valid acknowledgment lets reruns
+  proceed; dry-run respects the same gate).
 - **Review skill / config:** writes/updates `"reviewSkill"` in
   `.promptreceipts.json` (preserving other fields; default `true`, `false` on
   `--no-review-skill`, `true` on `--review-skill`) and installs the embedded
@@ -304,8 +360,8 @@ itself):
   repos record the version in `.promptreceipts.json` and fetch the verified
   binary. `--ecosystem` remains rejected as not implemented yet.
 - **Repository config pin fields:** `version`, `ecosystem` and `harnesses` in
-  `.promptreceipts.json` (currently `init` manages only `reviewSkill` and
-  preserves any other fields present).
+  `.promptreceipts.json` (currently `init` manages `reviewSkill` and
+  `publicRepoAcknowledgment` and preserves any other fields present).
 
 ## Principles
 

@@ -87,7 +87,7 @@ func TestE2EReviewSkillOptOutAndReenableCLI(t *testing.T) {
 	r.addBareRemote("origin")
 
 	// Dry-run opt-out plans config without writing skills/config.
-	dry := r.cli("init", "--no-review-skill", "--dry-run")
+	dry := r.cliInit("--no-review-skill", "--dry-run")
 	if dry.code != 0 || !strings.Contains(dry.stdout, "[dry-run]") {
 		t.Fatalf("init --no-review-skill --dry-run = code %d stdout %q stderr %q", dry.code, dry.stdout, dry.stderr)
 	}
@@ -95,7 +95,7 @@ func TestE2EReviewSkillOptOutAndReenableCLI(t *testing.T) {
 		t.Errorf("dry-run created config (err=%v)", err)
 	}
 
-	res := r.cli("init", "--no-review-skill")
+	res := r.cliInit("--no-review-skill")
 	if res.code != 0 {
 		t.Fatalf("init --no-review-skill failed: %d %s", res.code, res.stderr)
 	}
@@ -131,7 +131,7 @@ func TestE2EReviewSkillOptOutAndReenableCLI(t *testing.T) {
 	}
 
 	// --review-skill overrides and installs.
-	reenabled := r.cli("init", "--review-skill")
+	reenabled := r.cliInit("--review-skill")
 	if reenabled.code != 0 {
 		t.Fatalf("init --review-skill failed: %d %s", reenabled.code, reenabled.stderr)
 	}

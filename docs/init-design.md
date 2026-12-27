@@ -5,9 +5,12 @@ Transport work (#5) implements the per-clone git-notes wiring, hook shims
 (`commit-msg`, `post-commit`, `pre-push`) and the manual setup equivalents; see
 [transport.md](transport.md) for shipped hook mechanics. Review-skill
 installation and the `reviewSkill` field in committed `.promptreceipts.json`
-are implemented too; see [review.md](review.md). Wrapper/pin installation,
-ecosystem detection and the remaining repository config pin fields remain
-planned; `init` reports those parts as unimplemented. Items under
+are implemented too; see [review.md](review.md). The public-repository lock
+(best-effort visibility detection and typed acknowledgment at init) is
+implemented; see
+[Public-repository lock](#public-repository-lock-implemented). Wrapper/pin
+installation, ecosystem detection and the remaining repository config pin
+fields remain planned; `init` reports those parts as unimplemented. Items under
 [Open questions](#open-questions) are not decided unless noted.*
 
 ## Purpose
@@ -37,10 +40,12 @@ pipeline examples (own issues, copy-and-own examples).
 
 ## Proposed CLI surface
 
-`--dry-run`, `--remote <name>`, `--no-review-skill` and `--review-skill` are
-implemented (the latter two manage `reviewSkill` config and the review skill).
-`--ecosystem` is still design intent and is rejected with a "not implemented
-yet" message until wrapper/config pin work lands.
+`--dry-run`, `--remote <name>`, `--accept-public-repo <name>`,
+`--no-review-skill` and `--review-skill` are implemented (the latter two
+manage `reviewSkill` config and the review skill; `--accept-public-repo` is
+the public-repository lock acknowledgment). `--ecosystem` is still design
+intent and is rejected with a "not implemented yet" message until
+wrapper/config pin work lands.
 
 | Flag | Purpose |
 | --- | --- |
@@ -49,6 +54,7 @@ yet" message until wrapper/config pin work lands.
 | `--no-review-skill` | Do not install the review skill; records the opt-out in repo config. |
 | `--review-skill` | Re-enable and install the review skill, overriding an existing opt-out. |
 | `--remote <name>` | Remote whose notes refspecs are wired. Default: the remote of the current branch, falling back to `origin`. |
+| `--accept-public-repo <name>` | Explicit typed acknowledgment for a public or unknown-visibility repository; must match the displayed repository name (`--accept-public-repo=<name>` is also accepted). See [Public-repository lock](#public-repository-lock-implemented). |
 
 `init` locates the repository root with `git rev-parse --show-toplevel` and
 refuses to run outside a git work tree.
@@ -80,7 +86,12 @@ updated through reviewed pull requests like the wrapper pin.
   "version": "0.1.0",
   "ecosystem": "config",
   "harnesses": ["copilot", "opencode"],
-  "reviewSkill": true
+  "reviewSkill": true,
+  "publicRepoAcknowledgment": {
+    "acknowledged": true,
+    "repository": "owner/repo",
+    "risk": "This is a public repository (or its visibility could not be determined): anyone who can read this repository can read the redacted prompts stored in its git notes. Redaction reduces the risk of leaking secrets, but it does not eliminate it."
+  }
 }
 ```
 
@@ -92,17 +103,115 @@ updated through reviewed pull requests like the wrapper pin.
 - `reviewSkill` — whether `init` installs/updates the review skill. Set to
   `false` by `--no-review-skill`; default `true`; `--review-skill` stores
   `true` and overrides an existing opt-out.
+- `publicRepoAcknowledgment` — recorded by `init` only when a public or
+  unknown-visibility repository is explicitly accepted with
+  `--accept-public-repo <displayed name>` (see
+  [Public-repository lock](#public-repository-lock-implemented)). Contains
+  `acknowledged: true`, the matched `repository` display name and the fixed
+  plain-language `risk` statement above. Not written for a detectable private
+  repository. A valid committed acknowledgment lets later `init` runs proceed
+  without repeating the flag; malformed values fail `init` rather than being
+  overwritten.
 
 Current implementation: `init` creates/updates `.promptreceipts.json` to
 manage `reviewSkill` (default `true`; flags override; committed `false` is
-respected) and preserves any other fields present in an existing file. The
-remaining `version`, `ecosystem` and `harnesses` pin fields arrive with
-wrapper/pin installation; malformed JSON or a non-boolean `reviewSkill` fails
+respected) and `publicRepoAcknowledgment`, and preserves any other fields
+present in an existing file. The remaining `version`, `ecosystem` and
+`harnesses` pin fields arrive with wrapper/pin installation; malformed JSON,
+a non-boolean `reviewSkill`, or a malformed `publicRepoAcknowledgment` fails
 `init` rather than being overwritten.
 
 The file has no separate format-version number in v1: the product keeps one
 version number (binary, wrappers, skill), and the config format stays
 additive/backward-compatible so older binaries ignore unknown fields.
+
+## Public-repository lock (implemented)
+
+promptreceipts stores redacted prompts in the repository's git notes. A missed
+secret committed to a public repository can be scraped quickly, so public use
+must be deliberate and visible in committed config. `init` therefore performs
+a best-effort visibility check before any planned action is applied. A public
+repository, or a repository whose visibility cannot be determined (unknown is
+treated exactly like public), stops `init` until the user supplies an explicit
+typed acknowledgment:
+
+```bash
+promptreceipts init --accept-public-repo owner/repo
+promptreceipts init --accept-public-repo=owner/repo
+```
+
+**Risk (recorded in committed config and shown on refusal):** This is a public
+repository (or its visibility could not be determined): anyone who can read
+this repository can read the redacted prompts stored in its git notes.
+Redaction reduces the risk of leaking secrets, but it does not eliminate it.
+
+### Visibility detection
+
+Detection runs at init before any action is applied, using the remote selected
+by `resolveRemote` (the requested remote, the current branch's remote, or
+`origin`):
+
+- **Supported remotes:** GitHub (`github.com` HTTPS/SSH and SCP-style
+  `git@github.com:owner/repo.git`) and Azure DevOps (`dev.azure.com` and legacy
+  `*.visualstudio.com` HTTPS; `ssh.dev.azure.com` and legacy
+  `vs-ssh.visualstudio.com` SSH `v3/org/project/repo`) URLs are parsed for an
+  identity. Display name is `owner/repo` for GitHub and `project/repo` for
+  Azure DevOps; with no remote, a local-path remote, or an unrecognized or
+  malformed host, the fallback display name is the repository directory
+  basename.
+- **API query when possible:** with a recognized GitHub identity `init` calls
+  `GET https://api.github.com/repos/{owner}/{repo}` using optional
+  `GITHUB_TOKEN` (falling back to `GH_TOKEN`); with an Azure DevOps identity it
+  queries the project API at
+  `https://dev.azure.com/{org}/_apis/projects/{project}?api-version=7.1` using
+  optional `AZURE_DEVOPS_EXT_PAT` (falling back to `AZURE_DEVOPS_PAT`). Requests
+  use a short timeout.
+- **Conservative mapping:** only a definitive public answer maps to `public`
+  (for example GitHub `private: false` with public visibility, or Azure DevOps
+  project `visibility: public`) and only an explicit private answer maps to
+  `private`. Internal visibility, conflicting or malformed payloads, offline
+  or timeout errors, missing tokens, 403/404 and other non-2xx responses,
+  empty bodies, parse failures and unrecognized hosts all map to `unknown`.
+  GitHub's unauthenticated 404 for a private repo therefore stays `unknown`.
+- **No bypass:** there is no environment variable or flag that disables the
+  check. Detection is injectable at package level for tests (an injected
+  resolver function and `httptest` API endpoints) so tests never hit the
+  network.
+- `unknown` is treated exactly as `public` by the gate: it requires the same
+  acknowledgment and records the same config field.
+
+### Gate behavior
+
+- Public or unknown visibility without a matching acknowledgment fails before
+  any file, hook or git-config change is applied. The error prints the risk
+  statement and the exact displayed repository name; the CLI reports it as a
+  usage error (exit 2). `--accept-public-repo` with a missing/empty value or a
+  value that does not match the displayed name exactly fails the same way.
+- A detectable private repository proceeds without the flag and does not write
+  `publicRepoAcknowledgment` (an existing field is preserved if other config is
+  updated).
+- Accepting writes/refreshes the top-level `publicRepoAcknowledgment` object
+  described in section 2, preserving other config fields. If committed config
+  already carries a valid acknowledgment for the displayed repository name,
+  re-running `init` on public/unknown visibility proceeds without requiring the
+  flag again and preserves it. A valid acknowledgment for a different
+  repository name does not satisfy the gate; with the matching flag it is
+  refreshed.
+- Malformed `publicRepoAcknowledgment` values (wrong type, missing fields,
+  `acknowledged` not `true`, empty repository/risk) fail `init` rather than
+  being overwritten, even on a private repository.
+- `--dry-run` respects the gate (no plan or output without a valid
+  acknowledgment/flag) and plans the acknowledgment config write without
+  applying anything.
+
+### Visibility flip (private → public) — known gap
+
+Every `init` run re-checks visibility, so a repository that was private when
+`init` last ran and has since become public is gated on the next `init` run
+when no acknowledgment is committed. However, **without re-running `init`
+there is no background or periodic visibility detection**: a flip after setup
+is not noticed automatically. A CI or pre-push visibility check is possible
+future work; until then this is an explicit documented gap.
 
 ## 3. Git hooks (per clone)
 
@@ -278,11 +387,13 @@ issues land. The review skill itself is installed by `init` (or opted out).
 - Re-running `init` is safe: existing matching config, refspecs, hooks, skill
   files and wrapper pins are no-ops; mismatches are updated; unknown user files
   are never overwritten without being preserved/chained. (Implemented for the
-  git-notes wiring, hook shims, `reviewSkill` config and review-skill files in
-  #5 and the review-skill work; wrapper/pin parts remain planned.)
+  git-notes wiring, hook shims, public-repository lock config, `reviewSkill`
+  config and review-skill files in #5 and the review-skill work;
+  wrapper/pin parts remain planned.)
 - `--dry-run` lists every planned git config write, file write and external
-  command without applying any of them. (Implemented for the shipped wiring,
-  config and review-skill files.)
+  command without applying any of them, and respects the public-repository
+  gate (no plan without a valid acknowledgment/flag). (Implemented for the
+  shipped wiring, config and review-skill files.)
 - `init` never reads, writes or stores prompts; it touches repo config,
   wrapper manifests, git hooks and git config only.
 - Output ends with next steps: commit the committed changes (config, wrapper
