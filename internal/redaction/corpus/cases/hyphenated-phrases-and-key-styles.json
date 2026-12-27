@@ -1,0 +1,164 @@
+{
+  "cases": [
+    {
+      "id": "context-keyword/hyphenated-phrase/db-password-is",
+      "category": "context-keyword/hyphenated-phrase",
+      "description": "Hyphenated natural-language phrase 'db-password is: <value>' must still redact.",
+      "prompt": "db-password is: corpusdbpassalpha",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "corpusdbpassalpha"
+      ]
+    },
+    {
+      "id": "context-keyword/hyphenated-phrase/x-api-key-is",
+      "category": "context-keyword/hyphenated-phrase",
+      "description": "Hyphenated natural-language phrase 'x-api-key is <value>' must still redact.",
+      "prompt": "x-api-key is corpusxapikeyalpha",
+      "expectedPlaceholders": {
+        "api-key": 1
+      },
+      "syntheticSecrets": [
+        "corpusxapikeyalpha"
+      ]
+    },
+    {
+      "id": "context-keyword/hyphenated-phrase/service-secret-is",
+      "category": "context-keyword/hyphenated-phrase",
+      "description": "Hyphenated natural-language phrase 'service-secret is <value>' must still redact.",
+      "prompt": "service-secret is corpussecservicealpha",
+      "expectedPlaceholders": {
+        "secret": 1
+      },
+      "syntheticSecrets": [
+        "corpussecservicealpha"
+      ]
+    },
+    {
+      "id": "context-keyword/hyphenated-phrase/service-username-is",
+      "category": "context-keyword/hyphenated-phrase",
+      "description": "Hyphenated natural-language phrase 'service-username is <value>' must still redact.",
+      "prompt": "service-username is corpususerhyphen1",
+      "expectedPlaceholders": {
+        "username": 1
+      },
+      "syntheticSecrets": [
+        "corpususerhyphen1"
+      ]
+    },
+    {
+      "id": "context-keyword/hyphenated-phrase/service-host-is",
+      "category": "context-keyword/hyphenated-phrase",
+      "description": "Hyphenated natural-language phrase 'service-host is <hostname>' must still redact.",
+      "prompt": "service-host is db-01.staging for the synthetic test.",
+      "expectedPlaceholders": {
+        "hostname": 1
+      },
+      "syntheticSecrets": [
+        "db-01.staging"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/raw-value-after-placeholder",
+      "category": "context-keyword/phrase",
+      "description": "Raw trailing value text after an existing placeholder on the same line is redacted too while preserving the placeholder.",
+      "prompt": "The password is: corpuspassalpha corpuspassbeta [REDACTED:password] corpuspassgamma corpuspassdelta.",
+      "expectedPlaceholders": {
+        "password": 2
+      },
+      "syntheticSecrets": [
+        "corpuspassalpha",
+        "corpuspassbeta",
+        "corpuspassgamma",
+        "corpuspassdelta"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/raw-value-only-after-placeholder",
+      "category": "context-keyword/phrase",
+      "description": "Raw value only after an existing placeholder on the same line is redacted while preserving the placeholder.",
+      "prompt": "The password is: [REDACTED:password] corpuspassgamma corpuspassdelta.",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "corpuspassgamma",
+        "corpuspassdelta"
+      ]
+    },
+    {
+      "id": "env-dump/key-style/uppercase-hyphenated",
+      "category": "env-dump/key-style",
+      "description": "Uppercase hyphenated sensitive key: second pass must not re-redact the key prefix (corpus idempotence test).",
+      "prompt": "# synthetic example uppercase hyphenated key\nLONG-PASSWORD-2026-X9K4=synthvalue1\n",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthvalue1"
+      ]
+    },
+    {
+      "id": "env-dump/key-style/mixed-case-hyphenated",
+      "category": "env-dump/key-style",
+      "description": "Mixed-case hyphenated sensitive key: second pass must not re-redact the key prefix.",
+      "prompt": "# synthetic example mixed-case hyphenated key\nDb-Password-2026-X9K4=synthvalue2\n",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthvalue2"
+      ]
+    },
+    {
+      "id": "env-dump/key-style/leading-underscore",
+      "category": "env-dump/key-style",
+      "description": "Leading-underscore sensitive key: second pass must not re-redact the key prefix.",
+      "prompt": "# synthetic example leading underscore key\n_API_KEY_2026_R8K4M2=synthvalue3\n",
+      "expectedPlaceholders": {
+        "api-key": 1
+      },
+      "syntheticSecrets": [
+        "synthvalue3"
+      ]
+    },
+    {
+      "id": "env-dump/key-style/camel-case",
+      "category": "env-dump/key-style",
+      "description": "camelCase sensitive key without separators: second pass must not re-redact the key prefix.",
+      "prompt": "# synthetic example camelCase key\nlongNumberedPassword2026=synthvalue4\n",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthvalue4"
+      ]
+    },
+    {
+      "id": "env-dump/key-style/mixed-case-camel",
+      "category": "env-dump/key-style",
+      "description": "Mixed-case camelCase sensitive key with a numbered suffix: second pass must not re-redact the key prefix.",
+      "prompt": "# synthetic example mixedCase key\ndbPassword2026X9K4=synthvalue5\n",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthvalue5"
+      ]
+    },
+    {
+      "id": "base64/opaque/opaque-token-ending-key-before-placeholder",
+      "category": "base64/opaque",
+      "description": "Standalone opaque token ending in KEY followed by '=' and an existing placeholder must still be redacted (no substring KEY exemption).",
+      "prompt": "Synthetic example: Xk9Qm2Vr7pT4Lw8Zb3Nc6Hd1KEY=[REDACTED:password]",
+      "expectedPlaceholders": {
+        "secret": 1
+      },
+      "syntheticSecrets": [
+        "Xk9Qm2Vr7pT4Lw8Zb3Nc6Hd1KEY"
+      ]
+    }
+  ]
+}

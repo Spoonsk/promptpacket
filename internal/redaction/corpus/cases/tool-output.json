@@ -1,0 +1,59 @@
+{
+  "cases": [
+    {
+      "id": "tool-output/env/printenv-secrets",
+      "category": "tool-output/env",
+      "description": "printenv output echoing secret/token environment variables.",
+      "prompt": "$ printenv | grep -iE 'secret|token'   # synthetic example output\nSTRIPE_SECRET=CORPUSstripeSecretCANARY1\nGITHUB_TOKEN=ghp_CORPUSfakeCORPUSfakeCORPUSfake\nNPM_TOKEN=npm_CORPUSfakeCORPUSfakeCORPUSfake\n",
+      "expectedPlaceholders": {
+        "secret": 1,
+        "api-key": 2
+      },
+      "syntheticSecrets": [
+        "CORPUSstripeSecretCANARY1",
+        "ghp_CORPUSfakeCORPUSfakeCORPUSfake",
+        "npm_CORPUSfakeCORPUSfakeCORPUSfake"
+      ]
+    },
+    {
+      "id": "tool-output/env/docker-inspect",
+      "category": "tool-output/env",
+      "description": "docker inspect output echoing Env array entries with an API key and a DB password.",
+      "prompt": "$ docker inspect app   # synthetic example output\n\"Env\": [\n  \"PATH=/usr/local/bin\",\n  \"API_KEY=sk-CORPUSfakeCORPUSfakeCORPUSfake\",\n  \"DB_PASSWORD=CORPUSpassDocker99\"\n]\n",
+      "expectedPlaceholders": {
+        "api-key": 1,
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "sk-CORPUSfakeCORPUSfakeCORPUSfake",
+        "CORPUSpassDocker99"
+      ]
+    },
+    {
+      "id": "tool-output/env/curl-verbose",
+      "category": "tool-output/env",
+      "description": "curl -v output echoing Authorization: Bearer and Cookie headers.",
+      "prompt": "* synthetic curl verbose output\n> Authorization: Bearer CORPUScurlToken1234567890abcdef\n> Cookie: sid=CORPUSsession1234567890abcdef\n",
+      "expectedPlaceholders": {
+        "bearer-token": 1,
+        "token": 1
+      },
+      "syntheticSecrets": [
+        "CORPUScurlToken1234567890abcdef",
+        "CORPUSsession1234567890abcdef"
+      ]
+    },
+    {
+      "id": "tool-output/env/npmrc-authtoken",
+      "category": "tool-output/env",
+      "description": "npmrc registry auth token line exercising camelCase key tokenisation.",
+      "prompt": "; synthetic .npmrc example line\n//registry.example.com/:_authToken=CORPUSnpmAuthToken1234567890abcdef\n",
+      "expectedPlaceholders": {
+        "token": 1
+      },
+      "syntheticSecrets": [
+        "CORPUSnpmAuthToken1234567890abcdef"
+      ]
+    }
+  ]
+}

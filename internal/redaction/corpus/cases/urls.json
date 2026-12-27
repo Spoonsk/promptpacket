@@ -1,0 +1,52 @@
+{
+  "cases": [
+    {
+      "id": "urls/credentialed/https-git",
+      "category": "urls/credentialed",
+      "description": "HTTPS git URL with user:password userinfo redacted whole as credentialed-url.",
+      "prompt": "git clone https://deploy:CORPUSpass@git.example.com/org/repo.git for the synthetic example.",
+      "expectedPlaceholders": {
+        "credentialed-url": 1
+      },
+      "syntheticSecrets": [
+        "https://deploy:CORPUSpass@git.example.com/org/repo.git"
+      ]
+    },
+    {
+      "id": "urls/credentialed/ftp",
+      "category": "urls/credentialed",
+      "description": "FTP URL with credentials pointing at an internal host.",
+      "prompt": "ftp://backup:CORPUSpass@files.internal/backups is the synthetic example backup URL.",
+      "expectedPlaceholders": {
+        "credentialed-url": 1
+      },
+      "syntheticSecrets": [
+        "ftp://backup:CORPUSpass@files.internal/backups"
+      ]
+    },
+    {
+      "id": "urls/credentialed/http-private-ip",
+      "category": "urls/credentialed",
+      "description": "HTTP URL with credentials and a private IP host.",
+      "prompt": "http://admin:CORPUSpass@192.168.40.12:8080/admin (synthetic example)",
+      "expectedPlaceholders": {
+        "credentialed-url": 1
+      },
+      "syntheticSecrets": [
+        "http://admin:CORPUSpass@192.168.40.12:8080/admin"
+      ]
+    },
+    {
+      "id": "urls/credentialed/token-in-userinfo",
+      "category": "urls/credentialed",
+      "description": "HTTPS URL carrying a provider token as the username part: credentialed-url outranks api-key.",
+      "prompt": "https://x-access-token:ghp_CORPUSfakeCORPUSfakeCORPUSfake@github.com/org/repo.git (synthetic example)",
+      "expectedPlaceholders": {
+        "credentialed-url": 1
+      },
+      "syntheticSecrets": [
+        "https://x-access-token:ghp_CORPUSfakeCORPUSfakeCORPUSfake@github.com/org/repo.git"
+      ]
+    }
+  ]
+}

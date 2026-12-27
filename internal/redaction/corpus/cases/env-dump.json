@@ -1,0 +1,59 @@
+{
+  "cases": [
+    {
+      "id": "env-dump/dotenv-file",
+      "category": "env-dump",
+      "description": "Full synthetic .env dump mixing URLs, API keys, secrets, username and internal host.",
+      "prompt": "Synthetic example .env file:\nDATABASE_URL=postgres://app:CORPUSpass@db.internal:5432/app\nREDIS_URL=redis://:CORPUSpass@cache.internal:6379\nAPI_KEY=sk-CORPUSfakeCORPUSfakeCORPUSfake\nAWS_SECRET_ACCESS_KEY=CORPUSfakeAwsSecretCORPUSfake\nJWT_SECRET=CORPUSjwtsecret1234567890\nDB_USER=svc_app\nDB_HOST=db.internal\nPORT=8080\nDEBUG=true\n",
+      "expectedPlaceholders": {
+        "connection-string": 2,
+        "api-key": 1,
+        "secret": 2,
+        "username": 1,
+        "hostname": 1
+      },
+      "syntheticSecrets": [
+        "postgres://app:CORPUSpass@db.internal:5432/app",
+        "redis://:CORPUSpass@cache.internal:6379",
+        "sk-CORPUSfakeCORPUSfakeCORPUSfake",
+        "CORPUSfakeAwsSecretCORPUSfake",
+        "CORPUSjwtsecret1234567890",
+        "svc_app",
+        "db.internal"
+      ]
+    },
+    {
+      "id": "env-dump/shell-export",
+      "category": "env-dump",
+      "description": "Shell export lines with provider keys; provider-specific api-key typing wins over context token typing.",
+      "prompt": "# Synthetic example shell exports\nexport AWS_ACCESS_KEY_ID=AKIAEXAMPLEFAKE00000\nexport AWS_SECRET_ACCESS_KEY=CORPUSfakeAwsSecretCORPUSfake\nexport GITHUB_TOKEN=ghp_CORPUSfakeCORPUSfakeCORPUSfake\n",
+      "expectedPlaceholders": {
+        "api-key": 2,
+        "secret": 1
+      },
+      "syntheticSecrets": [
+        "AKIAEXAMPLEFAKE00000",
+        "CORPUSfakeAwsSecretCORPUSfake",
+        "ghp_CORPUSfakeCORPUSfakeCORPUSfake"
+      ]
+    },
+    {
+      "id": "env-dump/json-env-config",
+      "category": "env-dump",
+      "description": "JSON environment map with password, token, internal host and username keys.",
+      "prompt": "{\n  \"env\": {\n    \"DB_PASSWORD\": \"CORPUSpassJson99\",\n    \"SERVICE_TOKEN\": \"CORPUSjsonTokenCORPUSfake\",\n    \"SMTP_HOST\": \"mail.corp.internal\",\n    \"DEPLOY_USER\": \"deploybot\"\n  }\n}\n",
+      "expectedPlaceholders": {
+        "password": 1,
+        "token": 1,
+        "hostname": 1,
+        "username": 1
+      },
+      "syntheticSecrets": [
+        "CORPUSpassJson99",
+        "CORPUSjsonTokenCORPUSfake",
+        "mail.corp.internal",
+        "deploybot"
+      ]
+    }
+  ]
+}

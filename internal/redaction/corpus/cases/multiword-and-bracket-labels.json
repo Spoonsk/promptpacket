@@ -1,0 +1,253 @@
+{
+  "cases": [
+    {
+      "id": "env-dump/multiword-unquoted/env-password-multiword",
+      "category": "env-dump/multiword-unquoted",
+      "description": "Unquoted multi-word value for an uppercase PASSWORD env assignment must redact the whole value in one pass.",
+      "prompt": "Synthetic example\nPASSWORD=winter meadow lantern",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "winter meadow lantern",
+        "lantern"
+      ]
+    },
+    {
+      "id": "env-dump/multiword-unquoted/equals-password-multiword-trailing-period",
+      "category": "env-dump/multiword-unquoted",
+      "description": "Unquoted multi-word value after a lowercase spaced equals assignment must redact whole-value and preserve trailing period.",
+      "prompt": "Synthetic example\npassword = winter meadow lantern.",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "winter meadow lantern",
+        "lantern"
+      ]
+    },
+    {
+      "id": "env-dump/multiword-unquoted/client-secret-uppercase-multiword",
+      "category": "env-dump/multiword-unquoted",
+      "description": "Unquoted multi-word value for an uppercase CLIENT_SECRET assignment must redact the whole value.",
+      "prompt": "Synthetic example\nCLIENT_SECRET=meadow lantern cascade",
+      "expectedPlaceholders": {
+        "secret": 1
+      },
+      "syntheticSecrets": [
+        "meadow lantern cascade",
+        "cascade"
+      ]
+    },
+    {
+      "id": "env-dump/multiword-unquoted/api-key-underscore-multiword",
+      "category": "env-dump/multiword-unquoted",
+      "description": "Unquoted multi-word value for an underscore api_key assignment must redact the whole value.",
+      "prompt": "Synthetic example\napi_key=meadow lantern cascade",
+      "expectedPlaceholders": {
+        "api-key": 1
+      },
+      "syntheticSecrets": [
+        "meadow lantern cascade",
+        "cascade"
+      ]
+    },
+    {
+      "id": "env-dump/multiword-unquoted/access-token-underscore-multiword",
+      "category": "env-dump/multiword-unquoted",
+      "description": "Unquoted multi-word value for an underscore access_token assignment must redact the whole value.",
+      "prompt": "Synthetic example\naccess_token=meadow lantern cascade",
+      "expectedPlaceholders": {
+        "token": 1
+      },
+      "syntheticSecrets": [
+        "meadow lantern cascade",
+        "cascade"
+      ]
+    },
+    {
+      "id": "env-dump/multiword-unquoted/db-password-hyphen-multiword",
+      "category": "env-dump/multiword-unquoted",
+      "description": "Unquoted multi-word value for a hyphenated db-password assignment must redact the whole value.",
+      "prompt": "Synthetic example\ndb-password=meadow lantern cascade",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "meadow lantern cascade",
+        "cascade"
+      ]
+    },
+    {
+      "id": "context-keyword/assignment/client-secret-underscore-colon-multiword",
+      "category": "context-keyword/assignment",
+      "description": "Unquoted multi-word value for an underscore client_secret colon assignment must redact the whole value.",
+      "prompt": "Synthetic example\nclient_secret: meadow lantern cascade",
+      "expectedPlaceholders": {
+        "secret": 1
+      },
+      "syntheticSecrets": [
+        "meadow lantern cascade",
+        "cascade"
+      ]
+    },
+    {
+      "id": "env-dump/multiword-unquoted/eight-word-passphrase-one-pass",
+      "category": "env-dump/multiword-unquoted",
+      "description": "Eight-plus word unquoted passphrase must redact in one pass without exhausting the fixpoint pass budget.",
+      "prompt": "Synthetic example\nPASSWORD=meadow lantern cascade harbor timber willow granite saffron",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "granite saffron",
+        "saffron"
+      ]
+    },
+    {
+      "id": "context-keyword/assignment/placeholder-start-multiword-tail",
+      "category": "context-keyword/assignment",
+      "description": "Unquoted multi-word raw tail after an existing placeholder in a sensitive assignment must redact in one pass.",
+      "prompt": "Synthetic example\npassword: [REDACTED:password] winter meadow lantern",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "winter meadow lantern",
+        "lantern"
+      ]
+    },
+    {
+      "id": "tokens/bearer/bare-hyphenated-lowercase-token",
+      "category": "tokens/bearer",
+      "description": "Bare bearer followed by a short all-lowercase hyphenated token must redact.",
+      "prompt": "Synthetic example: Bearer winter-token",
+      "expectedPlaceholders": {
+        "bearer-token": 1
+      },
+      "syntheticSecrets": [
+        "winter-token"
+      ]
+    },
+    {
+      "id": "tokens/basic/bare-hyphenated-lowercase-token",
+      "category": "tokens/basic",
+      "description": "Bare basic followed by a short all-lowercase hyphenated token must redact.",
+      "prompt": "Synthetic example: Basic winter-token",
+      "expectedPlaceholders": {
+        "basic-auth": 1
+      },
+      "syntheticSecrets": [
+        "winter-token"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/square-bracket-label-equals",
+      "category": "context-keyword/phrase",
+      "description": "Phrase with a square-bracket label 'for [<label>] =' must redact the short value.",
+      "prompt": "Synthetic example: the password for [the staging DB] = synthpass9",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/square-bracket-label-colon",
+      "category": "context-keyword/phrase",
+      "description": "Phrase with a square-bracket label 'for [<label>]:' must redact the short value.",
+      "prompt": "Synthetic example: the password for [the staging DB]: synthpass9",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/square-bracket-label-username",
+      "category": "context-keyword/phrase",
+      "description": "Non-multiword username phrase with a square-bracket label must redact the short value.",
+      "prompt": "Synthetic example: the username for [prod] = synthuser9",
+      "expectedPlaceholders": {
+        "username": 1
+      },
+      "syntheticSecrets": [
+        "synthuser9"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/next-line-value",
+      "category": "context-keyword/phrase",
+      "description": "Phrase connector ending a line with the short password value on the next line must redact it.",
+      "prompt": "Synthetic example:\nThe password is:\nwinter7",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "winter7"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/next-line-value-for-label",
+      "category": "context-keyword/phrase",
+      "description": "Phrase 'for <label>:' ending a line with an indented next-line short value must redact it.",
+      "prompt": "Synthetic example config:\npassword for prod:\n  winter8",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "winter8"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/next-line-username-value",
+      "category": "context-keyword/phrase",
+      "description": "Non-multiword username phrase ending a line with the short value on the next line must redact it.",
+      "prompt": "Synthetic example:\nThe username is:\nwinteruser9",
+      "expectedPlaceholders": {
+        "username": 1
+      },
+      "syntheticSecrets": [
+        "winteruser9"
+      ]
+    },
+    {
+      "id": "config/xml/sensitive-element-in-comment",
+      "category": "config/xml",
+      "description": "Sensitive XML element content inside an XML comment must be scanned and redacted.",
+      "prompt": "Synthetic example XML: <!-- <password>winter7</password> -->",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "winter7"
+      ]
+    },
+    {
+      "id": "config/xml/sensitive-element-in-multiline-comment",
+      "category": "config/xml",
+      "description": "Sensitive XML element inside a multi-line XML comment must be scanned and redacted.",
+      "prompt": "Synthetic example XML:\n<!--\n  <password>winter7</password>\n-->",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "winter7"
+      ]
+    },
+    {
+      "id": "internal-hostnames/context/bare-token-after-placeholder",
+      "category": "internal-hostnames/context",
+      "description": "Bare alphabetic hostname token after an existing placeholder must redact recall-first.",
+      "prompt": "Synthetic example: the host is [REDACTED:hostname] meadow",
+      "expectedPlaceholders": {
+        "hostname": 1
+      },
+      "syntheticSecrets": [
+        "meadow"
+      ]
+    }
+  ]
+}

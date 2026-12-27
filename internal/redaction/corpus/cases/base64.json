@@ -1,0 +1,52 @@
+{
+  "cases": [
+    {
+      "id": "base64/opaque/standalone-base64",
+      "category": "base64/opaque",
+      "description": "Standalone base64 blob with no keyword: entropy tier redacts as generic secret.",
+      "prompt": "Decode this synthetic example blob and use it as the token (not a real secret): c3ludGhldGljLWNvcnB1cy1zZWNyZXQtMDAwMS1ETy1OT1QtVVNF",
+      "expectedPlaceholders": {
+        "secret": 1
+      },
+      "syntheticSecrets": [
+        "c3ludGhldGljLWNvcnB1cy1zZWNyZXQtMDAwMS1ETy1OT1QtVVNF"
+      ]
+    },
+    {
+      "id": "base64/opaque/hex-blob",
+      "category": "base64/opaque",
+      "description": "Long hex payload from tool output: entropy tier redacts as generic secret.",
+      "prompt": "Synthetic tool output (fake hex payload, not a real secret): 0ebc1e377a809838d23fe2e5fdaa9920c93094c09a7d8c4b9e58d3f84d4c3e4c",
+      "expectedPlaceholders": {
+        "secret": 1
+      },
+      "syntheticSecrets": [
+        "0ebc1e377a809838d23fe2e5fdaa9920c93094c09a7d8c4b9e58d3f84d4c3e4c"
+      ]
+    },
+    {
+      "id": "base64/opaque/base64-in-json",
+      "category": "base64/opaque",
+      "description": "Base64 blob inside a non-sensitive JSON payload field.",
+      "prompt": "Example JSON response: {\"payload\": \"ZXhhbXBsZSBmYWtlIG9wYXF1ZSBzZWNyZXQgcGF5bG9hZCAyMDI2IG5vdCBhIHJlYWwgY3JlZGVudGlhbA==\"}",
+      "expectedPlaceholders": {
+        "secret": 1
+      },
+      "syntheticSecrets": [
+        "ZXhhbXBsZSBmYWtlIG9wYXF1ZSBzZWNyZXQgcGF5bG9hZCAyMDI2IG5vdCBhIHJlYWwgY3JlZGVudGlhbA=="
+      ]
+    },
+    {
+      "id": "base64/opaque/data-uri",
+      "category": "base64/opaque",
+      "description": "Base64 data URI payload from tool output.",
+      "prompt": "Synthetic example tool output: data:image/png;base64,ZmFrZSBiaW5hcnkgb3V0cHV0IHBheWxvYWQgZm9yIGNvcnB1cyB0ZXN0IDQyIGV4YW1wbGU=",
+      "expectedPlaceholders": {
+        "secret": 1
+      },
+      "syntheticSecrets": [
+        "ZmFrZSBiaW5hcnkgb3V0cHV0IHBheWxvYWQgZm9yIGNvcnB1cyB0ZXN0IDQyIGV4YW1wbGU="
+      ]
+    }
+  ]
+}

@@ -1,0 +1,172 @@
+{
+  "cases": [
+    {
+      "id": "context-keyword/phrase/for-label-colon-hash-value",
+      "category": "context-keyword/phrase",
+      "description": "Natural-language phrase with 'for <label>:' colon connector and a '#'-leading value must redact.",
+      "prompt": "the password for the staging DB: #syntheticfor1",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "#syntheticfor1"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/to-label-colon-hash-space-value",
+      "category": "context-keyword/phrase",
+      "description": "Natural-language phrase with 'to <label>:' colon connector and a '# '-leading value must redact.",
+      "prompt": "password to the shared vault: # syntheticto2",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "# syntheticto2"
+      ]
+    },
+    {
+      "id": "context-keyword/assignment/equals-hash-value",
+      "category": "context-keyword/assignment",
+      "description": "Equals assignment with a '#<value>' value must redact (not treated as a YAML colon comment).",
+      "prompt": "password = #syntheticassign1",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "#syntheticassign1"
+      ]
+    },
+    {
+      "id": "context-keyword/assignment/equals-hash-space-value",
+      "category": "context-keyword/assignment",
+      "description": "Equals assignment with a '# <value>' value must redact recall-first.",
+      "prompt": "password = # syntheticassign2",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "# syntheticassign2"
+      ]
+    },
+    {
+      "id": "context-keyword/assignment/env-equals-hash-value",
+      "category": "context-keyword/assignment",
+      "description": "Env-style equals assignment with a '#'-leading value must redact.",
+      "prompt": "PASSWORD=#syntheticenv1",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "#syntheticenv1"
+      ]
+    },
+    {
+      "id": "env-dump/key-style/numbered-prefix-service-password",
+      "category": "env-dump/key-style",
+      "description": "Uppercase env key with numbered prefix token SERVICE2 and password keyword: prefix preserved, second pass no-op.",
+      "prompt": "# synthetic example numbered prefix key\nSERVICE2_PASSWORD=synthvalue11\n",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthvalue11"
+      ]
+    },
+    {
+      "id": "env-dump/key-style/numbered-prefix-version-secret",
+      "category": "env-dump/key-style",
+      "description": "Uppercase env key with numbered prefix token VERSION3 and secret keyword: prefix preserved, second pass no-op.",
+      "prompt": "# synthetic example numbered prefix key\nVERSION3_SECRET=synthvalue12\n",
+      "expectedPlaceholders": {
+        "secret": 1
+      },
+      "syntheticSecrets": [
+        "synthvalue12"
+      ]
+    },
+    {
+      "id": "env-dump/key-style/numbered-prefix-postgres-password",
+      "category": "env-dump/key-style",
+      "description": "Uppercase env key with numbered prefix token POSTGRES15 and password keyword plus suffix token: prefix preserved.",
+      "prompt": "# synthetic example numbered prefix key\nPOSTGRES15_PASSWORD_HASH=synthvalue13\n",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthvalue13"
+      ]
+    },
+    {
+      "id": "env-dump/key-style/numbered-prefix-api-key",
+      "category": "env-dump/key-style",
+      "description": "Uppercase env key with numbered prefix token VERSION2 and API_KEY pair: prefix preserved, second pass no-op.",
+      "prompt": "# synthetic example numbered prefix key\nVERSION2_API_KEY=synthvalue14\n",
+      "expectedPlaceholders": {
+        "api-key": 1
+      },
+      "syntheticSecrets": [
+        "synthvalue14"
+      ]
+    },
+    {
+      "id": "env-dump/key-style/numbered-separate-token-secret",
+      "category": "env-dump/key-style",
+      "description": "Uppercase env key with a separate numeric token SERVICE_2_SECRET: prefix preserved, second pass no-op.",
+      "prompt": "# synthetic example numbered prefix key\nSERVICE_2_SECRET=synthvalue15\n",
+      "expectedPlaceholders": {
+        "secret": 1
+      },
+      "syntheticSecrets": [
+        "synthvalue15"
+      ]
+    },
+    {
+      "id": "env-dump/key-style/leading-punctuation-numbered-prefix",
+      "category": "env-dump/key-style",
+      "description": "Clean numbered-prefix structured key with leading opaque punctuation: key preserved first pass and second pass no-op.",
+      "prompt": "# synthetic example leading punctuation key\n/APP2_PASSWORD_PROD_2026_X9K4=synthvalue16\n",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthvalue16"
+      ]
+    },
+    {
+      "id": "base64/opaque/keyword-middle-numeric-suffix",
+      "category": "base64/opaque",
+      "description": "Opaque random token with sensitive keyword in the middle plus numeric suffix before '=[placeholder]' must redact recall-first.",
+      "prompt": "Synthetic example: abcdefpassword2026=[REDACTED:password]",
+      "expectedPlaceholders": {
+        "secret": 1
+      },
+      "syntheticSecrets": [
+        "abcdefpassword2026"
+      ]
+    },
+    {
+      "id": "base64/opaque/keyword-middle-digit-prefix",
+      "category": "base64/opaque",
+      "description": "Opaque random token with digit-mixed prefix, sensitive keyword in the middle and numeric suffix must redact.",
+      "prompt": "Synthetic example: a1b2password2026=[REDACTED:password]",
+      "expectedPlaceholders": {
+        "secret": 1
+      },
+      "syntheticSecrets": [
+        "a1b2password2026"
+      ]
+    },
+    {
+      "id": "base64/opaque/leading-punctuation-opaque-key",
+      "category": "base64/opaque",
+      "description": "Opaque keyword-containing token with leading opaque punctuation before '=[placeholder]' must redact recall-first and stay idempotent.",
+      "prompt": "Synthetic example: /abcdefpassword2026=[REDACTED:password]",
+      "expectedPlaceholders": {
+        "secret": 1
+      },
+      "syntheticSecrets": [
+        "abcdefpassword2026"
+      ]
+    }
+  ]
+}

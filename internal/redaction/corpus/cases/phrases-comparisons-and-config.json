@@ -1,0 +1,217 @@
+{
+  "cases": [
+    {
+      "id": "context-keyword/phrase/multiword-password",
+      "category": "context-keyword/phrase",
+      "description": "Unquoted multi-word password passphrase: all trailing value words are redacted, not just the first.",
+      "prompt": "The password is: corpuspassalpha corpuspassbeta corpuspassgamma",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "corpuspassalpha",
+        "corpuspassbeta",
+        "corpuspassgamma"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/multiword-client-secret",
+      "category": "context-keyword/phrase",
+      "description": "Unquoted multi-word client secret phrase value is redacted whole.",
+      "prompt": "The client secret is corpussecalpha corpussecbeta corpussecgamma",
+      "expectedPlaceholders": {
+        "secret": 1
+      },
+      "syntheticSecrets": [
+        "corpussecalpha",
+        "corpussecbeta",
+        "corpussecgamma"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/multiword-token",
+      "category": "context-keyword/phrase",
+      "description": "Unquoted multi-word token phrase value is redacted whole.",
+      "prompt": "The token is: corpustokalpha corpustokbeta",
+      "expectedPlaceholders": {
+        "token": 1
+      },
+      "syntheticSecrets": [
+        "corpustokalpha",
+        "corpustokbeta"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/multiword-credential",
+      "category": "context-keyword/phrase",
+      "description": "Unquoted multi-word credential phrase value is redacted whole.",
+      "prompt": "The credential is: corpuscredalpha corpuscredbeta",
+      "expectedPlaceholders": {
+        "credential": 1
+      },
+      "syntheticSecrets": [
+        "corpuscredalpha",
+        "corpuscredbeta"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/multiword-api-key",
+      "category": "context-keyword/phrase",
+      "description": "Unquoted multi-word API key phrase value is redacted whole.",
+      "prompt": "The API key is: corpuskeyalpha corpuskeybeta",
+      "expectedPlaceholders": {
+        "api-key": 1
+      },
+      "syntheticSecrets": [
+        "corpuskeyalpha",
+        "corpuskeybeta"
+      ]
+    },
+    {
+      "id": "tokens/curl/provider-token-username-quoted",
+      "category": "tokens/curl",
+      "description": "curl -u quoted credential whose username is provider-key shaped: the whole credential wins over the inner api-key span.",
+      "prompt": "curl -u 'sk-CORPUSfakeCORPUSfakeCORPUSfake:synthpass91' https://api.example.com/deploy (synthetic example)",
+      "expectedPlaceholders": {
+        "credential": 1
+      },
+      "syntheticSecrets": [
+        "sk-CORPUSfakeCORPUSfakeCORPUSfake:synthpass91",
+        "synthpass91"
+      ]
+    },
+    {
+      "id": "tokens/curl/provider-token-username-attached",
+      "category": "tokens/curl",
+      "description": "curl -u<user:pass> attached credential whose username is provider-key shaped: whole credential wins.",
+      "prompt": "curl -usk-CORPUSfakeCORPUSfakeCORPUSfake:synthpass92 https://api.example.com/deploy (synthetic example)",
+      "expectedPlaceholders": {
+        "credential": 1
+      },
+      "syntheticSecrets": [
+        "sk-CORPUSfakeCORPUSfakeCORPUSfake:synthpass92",
+        "synthpass92"
+      ]
+    },
+    {
+      "id": "env-dump/long-numbered-key",
+      "category": "env-dump/long-numbered",
+      "description": "Long numbered sensitive env key whose KEY= prefix clears entropy thresholds; re-redaction must not redact the key+delimiter.",
+      "prompt": "# synthetic example long numbered key\nAPP_DB_PASSWORD_PROD_2026_R8K4M2=synthvalue1\n",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthvalue1"
+      ]
+    },
+    {
+      "id": "context-keyword/comparison/equality",
+      "category": "context-keyword/comparison",
+      "description": "Equality comparison 'password == <value>' with a quoted value.",
+      "prompt": "if password == 'CORPUSpassEqCorpus1':",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "CORPUSpassEqCorpus1"
+      ]
+    },
+    {
+      "id": "context-keyword/comparison/strict-equality",
+      "category": "context-keyword/comparison",
+      "description": "Strict equality comparison 'token === <value>'.",
+      "prompt": "assert token === CORPUStokenStrictCorpus1",
+      "expectedPlaceholders": {
+        "token": 1
+      },
+      "syntheticSecrets": [
+        "CORPUStokenStrictCorpus1"
+      ]
+    },
+    {
+      "id": "context-keyword/comparison/not-equal",
+      "category": "context-keyword/comparison",
+      "description": "Not-equal comparison 'secret != <value>'.",
+      "prompt": "check secret != corpussecretne1",
+      "expectedPlaceholders": {
+        "secret": 1
+      },
+      "syntheticSecrets": [
+        "corpussecretne1"
+      ]
+    },
+    {
+      "id": "context-keyword/comparison/strict-not-equal",
+      "category": "context-keyword/comparison",
+      "description": "Strict not-equal comparison 'secret !== <value>'.",
+      "prompt": "check secret !== corpussecretne2",
+      "expectedPlaceholders": {
+        "secret": 1
+      },
+      "syntheticSecrets": [
+        "corpussecretne2"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/is-equals-phrase",
+      "category": "context-keyword/phrase",
+      "description": "Phrase connector variant 'the password is = <value>'.",
+      "prompt": "The password is = synthpassis1 for the synthetic test.",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpassis1"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/colon-is-phrase",
+      "category": "context-keyword/phrase",
+      "description": "Phrase connector variant 'password: is <value>'.",
+      "prompt": "password: is synthpassis2 for the synthetic test.",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpassis2"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/curly-quoted-value",
+      "category": "context-keyword/phrase",
+      "description": "Curly-quoted phrase value: inner value redacted, curly quote tail must not leak.",
+      "prompt": "The password is: \u201cCORPUSpassCurly1\u201d for the synthetic test.",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "CORPUSpassCurly1"
+      ]
+    },
+    {
+      "id": "config/xml/mixed-case-open-close-tag",
+      "category": "config/xml",
+      "description": "XML element with open/close tag case mismatch still redacts its content.",
+      "prompt": "Synthetic XML: <PASSWORD>CORPUSpassXML1</password>",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "CORPUSpassXML1"
+      ]
+    },
+    {
+      "id": "config/yaml/comment-then-next-line-value",
+      "category": "config/yaml",
+      "description": "YAML sensitive key with a trailing comment and value on the next line; colon '#' content and next-line value both redact recall-first.",
+      "prompt": "password: # synthetic comment\n  CORPUSpassComment1\n",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "CORPUSpassComment1"
+      ]
+    }
+  ]
+}

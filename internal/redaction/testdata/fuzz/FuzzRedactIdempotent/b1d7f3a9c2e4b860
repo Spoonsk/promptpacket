@@ -1,0 +1,2 @@
+go test fuzz v1
+string("abcdefpassword2026=[REDACTED:password]")

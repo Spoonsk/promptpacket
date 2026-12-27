@@ -1,0 +1,109 @@
+{
+  "cases": [
+    {
+      "id": "context-keyword/phrase/multiword-before-existing-placeholder",
+      "category": "context-keyword/phrase",
+      "description": "Unquoted multi-word password value followed later on the same line by an existing placeholder: raw value must redact, existing placeholder preserved.",
+      "prompt": "The password is: corpuspassalpha corpuspassbeta [REDACTED:password]",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "corpuspassalpha",
+        "corpuspassbeta"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/multiword-before-existing-placeholder-trailing-prose",
+      "category": "context-keyword/phrase",
+      "description": "Unquoted multi-word token value before an existing placeholder with trailing prose after it: raw value and raw trailing prose redact, existing placeholder preserved.",
+      "prompt": "The token is: corpustokalpha corpustokbeta [REDACTED:token] for the synthetic test.",
+      "expectedPlaceholders": {
+        "token": 2
+      },
+      "syntheticSecrets": [
+        "corpustokalpha",
+        "corpustokbeta"
+      ]
+    },
+    {
+      "id": "base64/opaque/token-before-placeholder-space",
+      "category": "base64/opaque",
+      "description": "Standalone high-entropy token followed by a space and an existing placeholder must still be redacted.",
+      "prompt": "Synthetic example: Xk9Qm2Vr7pT4Lw8Zb3Nc6Hd1 [REDACTED:password]",
+      "expectedPlaceholders": {
+        "secret": 1
+      },
+      "syntheticSecrets": [
+        "Xk9Qm2Vr7pT4Lw8Zb3Nc6Hd1"
+      ]
+    },
+    {
+      "id": "base64/opaque/token-before-placeholder-newline",
+      "category": "base64/opaque",
+      "description": "Standalone high-entropy token followed by a newline and an existing placeholder must still be redacted.",
+      "prompt": "Synthetic example:\nXk9Qm2Vr7pT4Lw8Zb3Nc6Hd1\n[REDACTED:password]\n",
+      "expectedPlaceholders": {
+        "secret": 1
+      },
+      "syntheticSecrets": [
+        "Xk9Qm2Vr7pT4Lw8Zb3Nc6Hd1"
+      ]
+    },
+    {
+      "id": "base64/opaque/token-before-placeholder-quote",
+      "category": "base64/opaque",
+      "description": "Standalone high-entropy token followed by a quote and an existing placeholder must still be redacted.",
+      "prompt": "Synthetic example: \"Xk9Qm2Vr7pT4Lw8Zb3Nc6Hd1\" [REDACTED:password]",
+      "expectedPlaceholders": {
+        "secret": 1
+      },
+      "syntheticSecrets": [
+        "Xk9Qm2Vr7pT4Lw8Zb3Nc6Hd1"
+      ]
+    },
+    {
+      "id": "base64/opaque/token-before-placeholder-equals",
+      "category": "base64/opaque",
+      "description": "Standalone high-entropy token followed by '=' and an existing placeholder must still be redacted.",
+      "prompt": "Synthetic example: Xk9Qm2Vr7pT4Lw8Zb3Nc6Hd1=[REDACTED:password]",
+      "expectedPlaceholders": {
+        "secret": 1
+      },
+      "syntheticSecrets": [
+        "Xk9Qm2Vr7pT4Lw8Zb3Nc6Hd1"
+      ]
+    },
+    {
+      "id": "base64/opaque/token-before-placeholder-angle",
+      "category": "base64/opaque",
+      "description": "Standalone high-entropy token followed by angle brackets and an existing placeholder must still be redacted.",
+      "prompt": "Synthetic example: <Xk9Qm2Vr7pT4Lw8Zb3Nc6Hd1> [REDACTED:password]",
+      "expectedPlaceholders": {
+        "secret": 1
+      },
+      "syntheticSecrets": [
+        "Xk9Qm2Vr7pT4Lw8Zb3Nc6Hd1"
+      ]
+    },
+    {
+      "id": "base64/opaque/keyword-opaque-before-placeholder-equals",
+      "category": "base64/opaque",
+      "description": "Standalone high-entropy token that happens to contain keyword words, followed by '=' and an existing placeholder, must still be redacted (not mistaken for a sensitive assignment key).",
+      "prompt": "Synthetic example: CORPUSopaqueToken1234567890abcdef=[REDACTED:password]",
+      "expectedPlaceholders": {
+        "secret": 1
+      },
+      "syntheticSecrets": [
+        "CORPUSopaqueToken1234567890abcdef"
+      ]
+    },
+    {
+      "id": "near-misses/placeholder-text/long-key-assignment",
+      "category": "near-misses/placeholder-text",
+      "description": "Already-redacted long sensitive key assignment shape: must stay untouched (idempotence); over-redaction would be reported as acceptable-loss metric.",
+      "prompt": "Example long-key idempotence check: LONG_SENSITIVE_PASSWORD_2026=[REDACTED:password]",
+      "acceptableLoss": true
+    }
+  ]
+}

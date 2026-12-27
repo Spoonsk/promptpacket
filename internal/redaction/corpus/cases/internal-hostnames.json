@@ -1,0 +1,88 @@
+{
+  "cases": [
+    {
+      "id": "internal-hostnames/fqdn-internal",
+      "category": "internal-hostnames/fqdn",
+      "description": "Internal FQDN ending in .internal.",
+      "prompt": "Connect to db01.corp.internal on port 5432 (synthetic example).",
+      "expectedPlaceholders": {
+        "hostname": 1
+      },
+      "syntheticSecrets": [
+        "db01.corp.internal"
+      ]
+    },
+    {
+      "id": "internal-hostnames/fqdn-local",
+      "category": "internal-hostnames/fqdn",
+      "description": "Internal FQDN ending in .local with a port.",
+      "prompt": "The synthetic example cache listens at cache.svc.local:11211",
+      "expectedPlaceholders": {
+        "hostname": 1
+      },
+      "syntheticSecrets": [
+        "cache.svc.local"
+      ]
+    },
+    {
+      "id": "internal-hostnames/context-host-phrase",
+      "category": "internal-hostnames/context",
+      "description": "Natural-language host phrase with a short internal hostname.",
+      "prompt": "The host is db-01.staging for the synthetic example deployment.",
+      "expectedPlaceholders": {
+        "hostname": 1
+      },
+      "syntheticSecrets": [
+        "db-01.staging"
+      ]
+    },
+    {
+      "id": "internal-hostnames/env-db-host",
+      "category": "internal-hostnames/env",
+      "description": "DB_HOST environment variable with an internal suffix hostname.",
+      "prompt": "# synthetic example env\nDB_HOST=db.internal.example.corp\n",
+      "expectedPlaceholders": {
+        "hostname": 1
+      },
+      "syntheticSecrets": [
+        "db.internal.example.corp"
+      ]
+    },
+    {
+      "id": "internal-hostnames/url-internal-host",
+      "category": "internal-hostnames/fqdn",
+      "description": "Internal hostname inside a public URL: only the host part is replaced; scheme and path survive.",
+      "prompt": "Open https://builds.corp.internal/job/42 for the synthetic artifacts.",
+      "expectedPlaceholders": {
+        "hostname": 1
+      },
+      "syntheticSecrets": [
+        "builds.corp.internal"
+      ]
+    },
+    {
+      "id": "internal-hostnames/private-ip-10",
+      "category": "internal-hostnames/ip",
+      "description": "Private 10/8 IPv4 address.",
+      "prompt": "Connect to 10.24.8.15 for the synthetic staging database.",
+      "expectedPlaceholders": {
+        "ip-address": 1
+      },
+      "syntheticSecrets": [
+        "10.24.8.15"
+      ]
+    },
+    {
+      "id": "internal-hostnames/private-ip-192",
+      "category": "internal-hostnames/ip",
+      "description": "Private 192.168/16 IPv4 address with a port.",
+      "prompt": "Synthetic example metrics endpoint: 192.168.40.12:9090",
+      "expectedPlaceholders": {
+        "ip-address": 1
+      },
+      "syntheticSecrets": [
+        "192.168.40.12"
+      ]
+    }
+  ]
+}

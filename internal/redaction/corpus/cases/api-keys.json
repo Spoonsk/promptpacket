@@ -1,0 +1,196 @@
+{
+  "cases": [
+    {
+      "id": "api-keys/openai/legacy-env",
+      "category": "api-keys/openai",
+      "description": "OpenAI legacy sk- key in an exported environment variable.",
+      "prompt": "export OPENAI_API_KEY=sk-CORPUSfakeCORPUSfakeCORPUSfake for the synthetic test",
+      "expectedPlaceholders": {
+        "api-key": 1
+      },
+      "syntheticSecrets": [
+        "sk-CORPUSfakeCORPUSfakeCORPUSfake"
+      ]
+    },
+    {
+      "id": "api-keys/openai/project-key",
+      "category": "api-keys/openai",
+      "description": "OpenAI project-scoped sk-proj- key in prose.",
+      "prompt": "Use sk-proj-CORPUSfakeCORPUSfake as the synthetic test key.",
+      "expectedPlaceholders": {
+        "api-key": 1
+      },
+      "syntheticSecrets": [
+        "sk-proj-CORPUSfakeCORPUSfake"
+      ]
+    },
+    {
+      "id": "api-keys/anthropic/key-in-prose",
+      "category": "api-keys/anthropic",
+      "description": "Anthropic sk-ant- key in prose.",
+      "prompt": "Call Claude with key sk-ant-CORPUSfakeCORPUSfake (synthetic example).",
+      "expectedPlaceholders": {
+        "api-key": 1
+      },
+      "syntheticSecrets": [
+        "sk-ant-CORPUSfakeCORPUSfake"
+      ]
+    },
+    {
+      "id": "api-keys/aws/access-key-id",
+      "category": "api-keys/aws",
+      "description": "AWS access key ID in an exported environment variable.",
+      "prompt": "export AWS_ACCESS_KEY_ID=AKIAEXAMPLEFAKE00000  # synthetic example key ID",
+      "expectedPlaceholders": {
+        "api-key": 1
+      },
+      "syntheticSecrets": [
+        "AKIAEXAMPLEFAKE00000"
+      ]
+    },
+    {
+      "id": "api-keys/aws/secret-access-key-context",
+      "category": "api-keys/aws",
+      "description": "AWS secret access key identified by context keyword and typed generic secret.",
+      "prompt": "AWS_SECRET_ACCESS_KEY=CORPUSfakeAwsSecretCORPUSfake",
+      "expectedPlaceholders": {
+        "secret": 1
+      },
+      "syntheticSecrets": [
+        "CORPUSfakeAwsSecretCORPUSfake"
+      ]
+    },
+    {
+      "id": "api-keys/github/classic-token",
+      "category": "api-keys/github",
+      "description": "GitHub classic ghp_ token in an environment variable.",
+      "prompt": "GITHUB_TOKEN=ghp_CORPUSfakeCORPUSfakeCORPUSfake",
+      "expectedPlaceholders": {
+        "api-key": 1
+      },
+      "syntheticSecrets": [
+        "ghp_CORPUSfakeCORPUSfakeCORPUSfake"
+      ]
+    },
+    {
+      "id": "api-keys/github/fine-grained-token",
+      "category": "api-keys/github",
+      "description": "GitHub fine-grained github_pat_ token in prose.",
+      "prompt": "Use github_pat_CORPUSfakeCORPUSfakeCORPUSfake for the synthetic test.",
+      "expectedPlaceholders": {
+        "api-key": 1
+      },
+      "syntheticSecrets": [
+        "github_pat_CORPUSfakeCORPUSfakeCORPUSfake"
+      ]
+    },
+    {
+      "id": "api-keys/gitlab/personal-access-token",
+      "category": "api-keys/gitlab",
+      "description": "GitLab glpat- personal access token in prose.",
+      "prompt": "glpat-CORPUSfakeCORPUSfake (synthetic example GitLab token)",
+      "expectedPlaceholders": {
+        "api-key": 1
+      },
+      "syntheticSecrets": [
+        "glpat-CORPUSfakeCORPUSfake"
+      ]
+    },
+    {
+      "id": "api-keys/slack/bot-token",
+      "category": "api-keys/slack",
+      "description": "Slack xoxb- bot token in prose.",
+      "prompt": "xoxb-CORPUSfake-CORPUSfake (synthetic example Slack token)",
+      "expectedPlaceholders": {
+        "api-key": 1
+      },
+      "syntheticSecrets": [
+        "xoxb-CORPUSfake-CORPUSfake"
+      ]
+    },
+    {
+      "id": "api-keys/stripe/secret-key",
+      "category": "api-keys/stripe",
+      "description": "Stripe sk_live_ secret key in an environment variable.",
+      "prompt": "STRIPE_KEY=sk_live_CORPUSfakeFAKE66 for the synthetic test",
+      "expectedPlaceholders": {
+        "api-key": 1
+      },
+      "syntheticSecrets": [
+        "sk_live_CORPUSfakeFAKE66"
+      ]
+    },
+    {
+      "id": "api-keys/google/api-key",
+      "category": "api-keys/google",
+      "description": "Google AIza API key in prose.",
+      "prompt": "Use AIzaCORPUSfakeCORPUSfakeCORPUSfakeFAKE5 for the synthetic Maps call.",
+      "expectedPlaceholders": {
+        "api-key": 1
+      },
+      "syntheticSecrets": [
+        "AIzaCORPUSfakeCORPUSfakeCORPUSfakeFAKE5"
+      ]
+    },
+    {
+      "id": "api-keys/sendgrid/key",
+      "category": "api-keys/sendgrid",
+      "description": "SendGrid SG. key in prose.",
+      "prompt": "SG.CORPUSfakeCORPUSfake.CORPUSfakeCORPUSfake is the synthetic SendGrid example key.",
+      "expectedPlaceholders": {
+        "api-key": 1
+      },
+      "syntheticSecrets": [
+        "SG.CORPUSfakeCORPUSfake.CORPUSfakeCORPUSfake"
+      ]
+    },
+    {
+      "id": "api-keys/npm/token",
+      "category": "api-keys/npm",
+      "description": "npm automation token in an environment variable.",
+      "prompt": "NPM_TOKEN=npm_CORPUSfakeCORPUSfakeCORPUSfake for publish (synthetic example).",
+      "expectedPlaceholders": {
+        "api-key": 1
+      },
+      "syntheticSecrets": [
+        "npm_CORPUSfakeCORPUSfakeCORPUSfake"
+      ]
+    },
+    {
+      "id": "api-keys/huggingface/token",
+      "category": "api-keys/huggingface",
+      "description": "Hugging Face hf_ token in prose.",
+      "prompt": "hf_CORPUSfakeCORPUSfake (synthetic example HF token)",
+      "expectedPlaceholders": {
+        "api-key": 1
+      },
+      "syntheticSecrets": [
+        "hf_CORPUSfakeCORPUSfake"
+      ]
+    },
+    {
+      "id": "api-keys/pypi/token",
+      "category": "api-keys/pypi",
+      "description": "PyPI pypi- token in prose.",
+      "prompt": "pypi-CORPUSfakeCORPUSfakeCORPUSfake (synthetic example PyPI token)",
+      "expectedPlaceholders": {
+        "api-key": 1
+      },
+      "syntheticSecrets": [
+        "pypi-CORPUSfakeCORPUSfakeCORPUSfake"
+      ]
+    },
+    {
+      "id": "api-keys/openrouter/sk-or-key",
+      "category": "api-keys/openrouter",
+      "description": "OpenRouter sk-or-v1 key matched by the generic sk- provider format.",
+      "prompt": "export OPENROUTER_API_KEY=sk-or-v1-CORPUSfakeCORPUSfake for the synthetic test",
+      "expectedPlaceholders": {
+        "api-key": 1
+      },
+      "syntheticSecrets": [
+        "sk-or-v1-CORPUSfakeCORPUSfake"
+      ]
+    }
+  ]
+}

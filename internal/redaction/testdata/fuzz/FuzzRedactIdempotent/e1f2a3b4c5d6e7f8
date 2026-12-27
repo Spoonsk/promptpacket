@@ -1,0 +1,2 @@
+go test fuzz v1
+string("the password for [REDACTED:token] synthpass9")

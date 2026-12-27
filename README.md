@@ -60,6 +60,26 @@ work. CI builds, vets and tests on Linux and Windows and cross-compiles
 static `CGO_ENABLED=0` binaries for linux/darwin/windows on amd64/arm64; see
 [docs/release-process.md](docs/release-process.md).
 
+## Redaction engine and test corpus
+
+Redaction is deterministic capture-time logic in `internal/redaction`: known
+secret formats, context keywords and entropy-only opaque strings are replaced
+with typed placeholders such as `[REDACTED:api-key]` or
+`[REDACTED:connection-string]` (generic `[REDACTED:secret]` where the shape is
+indistinguishable). The synthetic test corpus that measures per-category catch
+rates and acceptable-loss near-misses lives in `internal/redaction/corpus`;
+see [internal/redaction/corpus/README.md](internal/redaction/corpus/README.md)
+for the case format, placeholder vocabulary and how to add synthetic cases.
+Run the report locally with:
+
+```bash
+go run ./cmd/redaction-corpus
+```
+
+CI runs the same report on Linux and Windows for visibility; it does not
+enforce a catch-rate threshold (the maintainer sets the trusted bar once the
+corpus exists).
+
 ## Planned installation
 
 promptreceipts will ship as a **single static binary** (Go) with thin

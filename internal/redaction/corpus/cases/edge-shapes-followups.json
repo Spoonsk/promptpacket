@@ -1,0 +1,419 @@
+{
+  "cases": [
+    {
+      "id": "near-misses/placeholder-text/for-placeholder-label-password-eol",
+      "category": "near-misses/placeholder-text",
+      "description": "No-connector for-label that is an existing placeholder at end of line stays intact rather than being corrupted.",
+      "prompt": "Synthetic example: the password for [REDACTED:token]",
+      "acceptableLoss": true
+    },
+    {
+      "id": "near-misses/placeholder-text/for-placeholder-label-secret-eol",
+      "category": "near-misses/placeholder-text",
+      "description": "No-connector secret for-label with an existing placeholder at end of line stays intact.",
+      "prompt": "Synthetic example: the secret for [REDACTED:token]",
+      "acceptableLoss": true
+    },
+    {
+      "id": "near-misses/placeholder-text/for-placeholder-label-token-eol",
+      "category": "near-misses/placeholder-text",
+      "description": "No-connector token for-label with an existing placeholder at end of line stays intact.",
+      "prompt": "Synthetic example: the token for [REDACTED:password]",
+      "acceptableLoss": true
+    },
+    {
+      "id": "near-misses/placeholder-text/for-placeholder-label-api-key-eol",
+      "category": "near-misses/placeholder-text",
+      "description": "No-connector api-key for-label with an existing placeholder at end of line stays intact.",
+      "prompt": "Synthetic example: the api key for [REDACTED:password]",
+      "acceptableLoss": true
+    },
+    {
+      "id": "near-misses/placeholder-text/for-placeholder-label-username-eol",
+      "category": "near-misses/placeholder-text",
+      "description": "No-connector username for-label with an existing placeholder at end of line stays intact.",
+      "prompt": "Synthetic example: the username for [REDACTED:password]",
+      "acceptableLoss": true
+    },
+    {
+      "id": "near-misses/placeholder-text/for-placeholder-label-followed-by-placeholder",
+      "category": "near-misses/placeholder-text",
+      "description": "No-connector for-label placeholder followed by another placeholder preserves both placeholders.",
+      "prompt": "Synthetic example: the password for [REDACTED:token] [REDACTED:secret]",
+      "acceptableLoss": true
+    },
+    {
+      "id": "context-keyword/phrase/secret-for-placeholder-label-raw-tail",
+      "category": "context-keyword/phrase",
+      "description": "No-connector secret for-label placeholder followed by a raw token must redact the raw tail.",
+      "prompt": "Synthetic example: the secret for [REDACTED:token] synthsec9",
+      "expectedPlaceholders": {
+        "secret": 1
+      },
+      "syntheticSecrets": [
+        "synthsec9"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/token-for-placeholder-label-raw-tail",
+      "category": "context-keyword/phrase",
+      "description": "No-connector token for-label placeholder followed by a raw token must redact the raw tail.",
+      "prompt": "Synthetic example: the token for [REDACTED:password] synthtoken9",
+      "expectedPlaceholders": {
+        "token": 1
+      },
+      "syntheticSecrets": [
+        "synthtoken9"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/api-key-for-placeholder-label-raw-tail",
+      "category": "context-keyword/phrase",
+      "description": "No-connector api-key for-label placeholder followed by a raw token must redact the raw tail.",
+      "prompt": "Synthetic example: the api key for [REDACTED:password] synthkey9",
+      "expectedPlaceholders": {
+        "api-key": 1
+      },
+      "syntheticSecrets": [
+        "synthkey9"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/for-placeholder-label-followed-by-placeholder-raw-tail",
+      "category": "context-keyword/phrase",
+      "description": "No-connector for-label placeholder followed by another placeholder and a raw tail must preserve placeholders and redact the tail.",
+      "prompt": "Synthetic example: the password for [REDACTED:token] [REDACTED:secret] synthpass9",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/password-for-placeholder-label-raw-tail",
+      "category": "context-keyword/phrase",
+      "description": "No-connector password for-label placeholder followed by a raw token must redact the raw tail.",
+      "prompt": "Synthetic example: the password for [REDACTED:token] synthpass9",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/username-for-placeholder-label-raw-tail",
+      "category": "context-keyword/phrase",
+      "description": "No-connector username for-label placeholder followed by a raw token must redact the raw username tail.",
+      "prompt": "Synthetic example: the username for [REDACTED:username] synthuser9",
+      "expectedPlaceholders": {
+        "username": 1
+      },
+      "syntheticSecrets": [
+        "synthuser9"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/password-for-wrapped-placeholder-label-raw-tail",
+      "category": "context-keyword/phrase",
+      "description": "No-connector for-label with a double-bracket wrapped placeholder and raw tail must preserve the wrapper and redact the tail.",
+      "prompt": "Synthetic example: the password for [[REDACTED:token]] synthpass9",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "env-dump/dockerfile/env-line-continuation-space",
+      "category": "env-dump/dockerfile",
+      "description": "Dockerfile ENV space-separated key with a backslash line continuation must redact the next-line value.",
+      "prompt": "Synthetic example Dockerfile:\nENV DB_PASSWORD \\\nsynthpass9",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "env-dump/dockerfile/env-line-continuation-equals",
+      "category": "env-dump/dockerfile",
+      "description": "Dockerfile ENV equals assignment ending in a backslash line continuation must redact the next-line value.",
+      "prompt": "Synthetic example Dockerfile:\nENV DB_PASSWORD=\\\nsynthpass9",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "env-dump/dockerfile/env-line-continuation-indented-quoted",
+      "category": "env-dump/dockerfile",
+      "description": "Dockerfile ENV line continuation with an indented quoted next-line value must redact it.",
+      "prompt": "Synthetic example Dockerfile:\nENV DB_PASSWORD \\\n  \"synthpass9\"",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "env-dump/windows/setx-machine-flag",
+      "category": "env-dump/windows",
+      "description": "setx with the /M machine-scope flag before the variable name must redact the value.",
+      "prompt": "Synthetic example:\nsetx /M DB_PASSWORD synthpass9",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "env-dump/windows/setx-host-flag",
+      "category": "env-dump/windows",
+      "description": "setx with the /S host flag before the variable name must still redact the value.",
+      "prompt": "Synthetic example:\nsetx /S host DB_PASSWORD synthpass9",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "env-dump/windows/setx-quoted-variable",
+      "category": "env-dump/windows",
+      "description": "setx with a quoted variable name must redact the value.",
+      "prompt": "Synthetic example:\nsetx \"DB_PASSWORD\" synthpass9",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "env-dump/windows/setx-password-flag-and-variable",
+      "category": "env-dump/windows",
+      "description": "setx /P password flag and a sensitive variable must both redact their values.",
+      "prompt": "Synthetic example:\nsetx /P synthpass8 DB_PASSWORD synthpass9",
+      "expectedPlaceholders": {
+        "password": 2
+      },
+      "syntheticSecrets": [
+        "synthpass8",
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "env-dump/powershell/set-name-value-flags",
+      "category": "env-dump/powershell",
+      "description": "PowerShell set alias with -Name/-Value flags must redact the value.",
+      "prompt": "Synthetic example:\nset -Name DB_PASSWORD -Value synthpass9",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "env-dump/powershell/set-quoted-variable",
+      "category": "env-dump/powershell",
+      "description": "PowerShell set alias with a quoted variable name must redact the value.",
+      "prompt": "Synthetic example:\nset \"DB_PASSWORD\" synthpass9",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "env-dump/aws-cli/configure-set-profile-before-key",
+      "category": "env-dump/aws-cli",
+      "description": "aws configure set with --profile between set and the key must redact the value.",
+      "prompt": "Synthetic example:\naws configure set --profile synth aws_secret_access_key synthpass9",
+      "expectedPlaceholders": {
+        "secret": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "env-dump/aws-cli/global-profile-before-subcommand",
+      "category": "env-dump/aws-cli",
+      "description": "aws --profile before configure set must still redact the value.",
+      "prompt": "Synthetic example:\naws --profile synth configure set aws_secret_access_key synthpass9",
+      "expectedPlaceholders": {
+        "secret": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "env-dump/gh-cli/secret-set-repo-before-subcommand",
+      "category": "env-dump/gh-cli",
+      "description": "gh --repo global flag before secret set must still redact the --body value.",
+      "prompt": "Synthetic example:\ngh --repo synthetic/repo secret set DB_PASSWORD --body synthpass9",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "env-dump/npm-cli/config-set-password",
+      "category": "env-dump/npm-cli",
+      "description": "npm config set password must redact the value.",
+      "prompt": "Synthetic example:\nnpm config set password synthpass9",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "usernames/user-id-phrase",
+      "category": "usernames",
+      "description": "Natural phrase 'the user id is <name>' must redact the username.",
+      "prompt": "Synthetic example: the user id is synthuser9",
+      "expectedPlaceholders": {
+        "username": 1
+      },
+      "syntheticSecrets": [
+        "synthuser9"
+      ]
+    },
+    {
+      "id": "usernames/uid-phrase",
+      "category": "usernames",
+      "description": "Natural phrase 'the uid is <name>' must redact the username.",
+      "prompt": "Synthetic example: the uid is synthuser9",
+      "expectedPlaceholders": {
+        "username": 1
+      },
+      "syntheticSecrets": [
+        "synthuser9"
+      ]
+    },
+    {
+      "id": "internal-hostnames/context/host-name-phrase",
+      "category": "internal-hostnames",
+      "description": "Natural phrase 'the host name is <host>' must redact the hostname.",
+      "prompt": "Synthetic example: the host name is synth-host01",
+      "expectedPlaceholders": {
+        "hostname": 1
+      },
+      "syntheticSecrets": [
+        "synth-host01"
+      ]
+    },
+    {
+      "id": "internal-hostnames/context/server-name-phrase",
+      "category": "internal-hostnames",
+      "description": "Natural phrase 'the server name is <host>' must redact the hostname.",
+      "prompt": "Synthetic example: the server name is synth-host02",
+      "expectedPlaceholders": {
+        "hostname": 1
+      },
+      "syntheticSecrets": [
+        "synth-host02"
+      ]
+    },
+    {
+      "id": "credentials/password/passcode-phrase",
+      "category": "credentials/password",
+      "description": "Natural phrase 'the passcode is <value>' must redact the passcode.",
+      "prompt": "Synthetic example: the passcode is synthpass9",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "credentials/password/passcode-assignment",
+      "category": "credentials/password",
+      "description": "passcode key assignment must redact the value.",
+      "prompt": "Synthetic example: passcode=synthpass9",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "credentials/password/pw-equals-assignment",
+      "category": "credentials/password",
+      "description": "pw shorthand key with equals assignment must redact the value.",
+      "prompt": "Synthetic example: pw=synthpass9",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "credentials/password/pw-colon-assignment",
+      "category": "credentials/password",
+      "description": "pw shorthand key with colon assignment must redact the value.",
+      "prompt": "Synthetic example: pw: synthpass9",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "credentials/password/pw-json-key",
+      "category": "credentials/password",
+      "description": "pw shorthand JSON key must redact the value.",
+      "prompt": "Synthetic example JSON: {\"pw\": \"synthpass9\"}",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "credentials/password/db-pw-assignment",
+      "category": "credentials/password",
+      "description": "db_pw shorthand key assignment must redact the value.",
+      "prompt": "Synthetic example: db_pw=synthpass9",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "context-keyword/placeholder/double-bracket-raw-tail",
+      "category": "context-keyword/placeholder",
+      "description": "Double-bracket wrapped placeholder in an assignment must stay wrapped while the raw tail is redacted.",
+      "prompt": "Synthetic example: password: [[REDACTED:password]] synthpass9",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    }
+  ]
+}

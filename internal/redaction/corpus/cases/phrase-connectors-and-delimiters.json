@@ -1,0 +1,531 @@
+{
+  "cases": [
+    {
+      "id": "context-keyword/phrase/is-colon-after",
+      "category": "context-keyword/phrase",
+      "description": "Phrase connector 'is:' after a keyword: password value redacted.",
+      "prompt": "The password is: CORPUSpassConn1 for the synthetic test.",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "CORPUSpassConn1"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/is-space-colon-after",
+      "category": "context-keyword/phrase",
+      "description": "Phrase connector 'is :' after a keyword: password value redacted.",
+      "prompt": "The password is : CORPUSpassConn2 for the synthetic test.",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "CORPUSpassConn2"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/password-for-label",
+      "category": "context-keyword/phrase",
+      "description": "Phrase connector 'password for <label> is <value>'.",
+      "prompt": "The password for the staging database is CORPUSpassFor1 (synthetic example).",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "CORPUSpassFor1"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/password-to-label",
+      "category": "context-keyword/phrase",
+      "description": "Phrase connector 'password to <label> is: <value>'.",
+      "prompt": "The password to the shared vault is: CORPUSpassTo1 (synthetic example).",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "CORPUSpassTo1"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/api-key-for-label",
+      "category": "context-keyword/phrase",
+      "description": "Phrase connector 'API key for <label> is <value>'.",
+      "prompt": "The API key for the billing service is CORPUSapiKeyFor1 (synthetic example).",
+      "expectedPlaceholders": {
+        "api-key": 1
+      },
+      "syntheticSecrets": [
+        "CORPUSapiKeyFor1"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/client-secret-colon",
+      "category": "context-keyword/phrase",
+      "description": "Phrase connector 'client secret is: <value>'.",
+      "prompt": "The client secret is: synthclient9 for the synthetic test.",
+      "expectedPlaceholders": {
+        "secret": 1
+      },
+      "syntheticSecrets": [
+        "synthclient9"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/token-space-colon",
+      "category": "context-keyword/phrase",
+      "description": "Phrase connector 'token is : <value>'.",
+      "prompt": "The token is : CORPUStokenConn1 for the synthetic test.",
+      "expectedPlaceholders": {
+        "token": 1
+      },
+      "syntheticSecrets": [
+        "CORPUStokenConn1"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/username-colon",
+      "category": "context-keyword/phrase",
+      "description": "Phrase connector 'username is: <value>'.",
+      "prompt": "The username is: corpususerconn1 for the synthetic test.",
+      "expectedPlaceholders": {
+        "username": 1
+      },
+      "syntheticSecrets": [
+        "corpususerconn1"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/credential-space-colon",
+      "category": "context-keyword/phrase",
+      "description": "Phrase connector 'credential is : <value>'.",
+      "prompt": "The credential is : CORPUScredConn1 for the synthetic test.",
+      "expectedPlaceholders": {
+        "credential": 1
+      },
+      "syntheticSecrets": [
+        "CORPUScredConn1"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/parenthesized-value",
+      "category": "context-keyword/phrase",
+      "description": "Parenthesized phrase value: the inner value is redacted, parentheses survive.",
+      "prompt": "The password is (CORPUSpassParen1) for the synthetic test.",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "CORPUSpassParen1"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/quoted-parenthesized-value",
+      "category": "context-keyword/phrase",
+      "description": "Quoted value inside parentheses: quotes and parentheses survive, value is redacted.",
+      "prompt": "The password is (\"CORPUSpassQuoted1\") for the synthetic test.",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "CORPUSpassQuoted1"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/multiword-parenthesized-value",
+      "category": "context-keyword/phrase",
+      "description": "Multi-word parenthesized value: the whole parenthesized content is redacted.",
+      "prompt": "my token is (CORPUS token multi1) for the synthetic test.",
+      "expectedPlaceholders": {
+        "token": 1
+      },
+      "syntheticSecrets": [
+        "CORPUS token multi1"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/host-is-colon",
+      "category": "context-keyword/phrase",
+      "description": "Host phrase with 'is:' connector.",
+      "prompt": "The host is: db-01.staging for the synthetic test.",
+      "expectedPlaceholders": {
+        "hostname": 1
+      },
+      "syntheticSecrets": [
+        "db-01.staging"
+      ]
+    },
+    {
+      "id": "context-keyword/assignment/after-config-password",
+      "category": "context-keyword/assignment",
+      "description": "Sensitive assignment on the same line after a non-sensitive 'config:' key.",
+      "prompt": "config: password = CORPUSpassAfter1",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "CORPUSpassAfter1"
+      ]
+    },
+    {
+      "id": "context-keyword/assignment/after-note-token",
+      "category": "context-keyword/assignment",
+      "description": "Sensitive token assignment on the same line after 'note:'.",
+      "prompt": "note: token=CORPUStokenAfter1",
+      "expectedPlaceholders": {
+        "token": 1
+      },
+      "syntheticSecrets": [
+        "CORPUStokenAfter1"
+      ]
+    },
+    {
+      "id": "context-keyword/assignment/after-note-username",
+      "category": "context-keyword/assignment",
+      "description": "Sensitive username assignment on the same line after 'note:'.",
+      "prompt": "note: username=corpususerAfter1",
+      "expectedPlaceholders": {
+        "username": 1
+      },
+      "syntheticSecrets": [
+        "corpususerAfter1"
+      ]
+    },
+    {
+      "id": "context-keyword/delimiters/go-short-declaration",
+      "category": "context-keyword/delimiters",
+      "description": "Go short declaration ':=' must capture the whole value after the compound delimiter.",
+      "prompt": "password := CORPUSpassGo1",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "CORPUSpassGo1"
+      ]
+    },
+    {
+      "id": "context-keyword/delimiters/arrow-assignment",
+      "category": "context-keyword/delimiters",
+      "description": "Arrow '->' assignment delimiter.",
+      "prompt": "api_key -> CORPUSapiKeyArrow1",
+      "expectedPlaceholders": {
+        "api-key": 1
+      },
+      "syntheticSecrets": [
+        "CORPUSapiKeyArrow1"
+      ]
+    },
+    {
+      "id": "context-keyword/sql/password-clause",
+      "category": "context-keyword/sql",
+      "description": "SQL PASSWORD '<value>' clause without an equals sign.",
+      "prompt": "CREATE USER corpus_app WITH PASSWORD 'CORPUSpassSql1';",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "CORPUSpassSql1"
+      ]
+    },
+    {
+      "id": "context-keyword/sql/identified-by-clause",
+      "category": "context-keyword/sql",
+      "description": "SQL IDENTIFIED BY \"<value>\" clause.",
+      "prompt": "ALTER USER corpus_app IDENTIFIED BY \"CORPUSpassIdent1\";",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "CORPUSpassIdent1"
+      ]
+    },
+    {
+      "id": "context-keyword/command-flags/sshpass-attached",
+      "category": "context-keyword/command-flags",
+      "description": "sshpass -p<password> attached password flag.",
+      "prompt": "sshpass -pCORPUSpassSsh1 ssh deploy@example.com (synthetic example)",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "CORPUSpassSsh1"
+      ]
+    },
+    {
+      "id": "context-keyword/command-flags/sshpass-separate",
+      "category": "context-keyword/command-flags",
+      "description": "sshpass -p '<password>' separate quoted password flag.",
+      "prompt": "sshpass -p 'CORPUSpassSsh2' ssh deploy@example.com (synthetic example)",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "CORPUSpassSsh2"
+      ]
+    },
+    {
+      "id": "context-keyword/command-flags/mysql-attached",
+      "category": "context-keyword/command-flags",
+      "description": "mysql -p<password> attached password flag with an internal host flag.",
+      "prompt": "mysql -pCORPUSpassMysql1 -h db.internal (synthetic example)",
+      "expectedPlaceholders": {
+        "password": 1,
+        "hostname": 1
+      },
+      "syntheticSecrets": [
+        "CORPUSpassMysql1",
+        "db.internal"
+      ]
+    },
+    {
+      "id": "context-keyword/command-flags/mysql-separate",
+      "category": "context-keyword/command-flags",
+      "description": "mysql -p '<password>' separate quoted password flag.",
+      "prompt": "mysql -p 'CORPUSpassMysql2' (synthetic example)",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "CORPUSpassMysql2"
+      ]
+    },
+    {
+      "id": "context-keyword/command-flags/docker-login",
+      "category": "context-keyword/command-flags",
+      "description": "docker login -p <password> flag.",
+      "prompt": "docker login -p CORPUSpassDocker1 -u deploy (synthetic example)",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "CORPUSpassDocker1"
+      ]
+    },
+    {
+      "id": "tokens/curl/attached-short-user-flag",
+      "category": "tokens/curl",
+      "description": "curl -u<user:pass> attached credential form.",
+      "prompt": "curl -udeploy:CORPUSpassCurl1 https://api.example.com/deploy (synthetic example)",
+      "expectedPlaceholders": {
+        "credential": 1
+      },
+      "syntheticSecrets": [
+        "deploy:CORPUSpassCurl1"
+      ]
+    },
+    {
+      "id": "tokens/curl/attached-quoted-user-flag",
+      "category": "tokens/curl",
+      "description": "curl -u'<user:pass>' attached quoted credential form.",
+      "prompt": "curl -u'deploy:CORPUSpassCurl2' https://api.example.com/deploy (synthetic example)",
+      "expectedPlaceholders": {
+        "credential": 1
+      },
+      "syntheticSecrets": [
+        "deploy:CORPUSpassCurl2"
+      ]
+    },
+    {
+      "id": "urls/credentialed/empty-username",
+      "category": "urls/credentialed",
+      "description": "Credentialed URL with an empty username and password userinfo: scheme://:password@host/path.",
+      "prompt": "https://:CORPUSpassUrl1@deploy.example.com/app (synthetic example)",
+      "expectedPlaceholders": {
+        "credentialed-url": 1
+      },
+      "syntheticSecrets": [
+        "https://:CORPUSpassUrl1@deploy.example.com/app"
+      ]
+    },
+    {
+      "id": "urls/credentialed/token-only-userinfo",
+      "category": "urls/credentialed",
+      "description": "Credentialed URL with short generic token-only userinfo: scheme://token@host.",
+      "prompt": "https://CORPUSshorttoken1@files.example.org/repo.git (synthetic example)",
+      "expectedPlaceholders": {
+        "credentialed-url": 1
+      },
+      "syntheticSecrets": [
+        "https://CORPUSshorttoken1@files.example.org/repo.git"
+      ]
+    },
+    {
+      "id": "env-dump/concatenated-uppercase-keys",
+      "category": "env-dump/concatenated",
+      "description": "Concatenated uppercase keys with no separators: PGPASSWORD, PGUSER, DBPASSWORD, DBHOST, SECRETKEY, CLIENTSECRET.",
+      "prompt": "# synthetic example concatenated env keys\nPGPASSWORD=CORPUSpgpass1\nPGUSER=corpuspguser1\nDBPASSWORD=CORPUSdbpass1\nDBHOST=db.internal\nSECRETKEY=synthsecretkey\nCLIENTSECRET=synthclientsec\n",
+      "expectedPlaceholders": {
+        "password": 2,
+        "username": 1,
+        "hostname": 1,
+        "secret": 2
+      },
+      "syntheticSecrets": [
+        "CORPUSpgpass1",
+        "corpuspguser1",
+        "CORPUSdbpass1",
+        "db.internal",
+        "synthsecretkey",
+        "synthclientsec"
+      ]
+    },
+    {
+      "id": "config/json/numeric-values",
+      "category": "config/json",
+      "description": "Numeric JSON values for sensitive keys: password and username numbers.",
+      "prompt": "Example JSON config: {\"password\": 4728103, \"username\": 884201}",
+      "expectedPlaceholders": {
+        "password": 1,
+        "username": 1
+      },
+      "syntheticSecrets": [
+        "4728103",
+        "884201"
+      ]
+    },
+    {
+      "id": "config/json/authorization-key",
+      "category": "config/json",
+      "description": "Quoted JSON authorization key with a short generic token value.",
+      "prompt": "Example JSON: {\"authorization\": \"shortCORPUStoken1\"}",
+      "expectedPlaceholders": {
+        "token": 1
+      },
+      "syntheticSecrets": [
+        "shortCORPUStoken1"
+      ]
+    },
+    {
+      "id": "config/yaml/newline-value",
+      "category": "config/yaml",
+      "description": "YAML value on the next line after a sensitive key.",
+      "prompt": "password:\n  CORPUSpassNewline1\nhost: db.internal\n",
+      "expectedPlaceholders": {
+        "password": 1,
+        "hostname": 1
+      },
+      "syntheticSecrets": [
+        "CORPUSpassNewline1",
+        "db.internal"
+      ]
+    },
+    {
+      "id": "config/yaml/block-scalar",
+      "category": "config/yaml",
+      "description": "YAML block scalar ('|') content following a sensitive key.",
+      "prompt": "password: |\n  CORPUSpassBlock1\n  CORPUStailBlock1\nhost: db.internal\n",
+      "expectedPlaceholders": {
+        "password": 1,
+        "hostname": 1
+      },
+      "syntheticSecrets": [
+        "CORPUSpassBlock1",
+        "CORPUStailBlock1",
+        "db.internal"
+      ]
+    },
+    {
+      "id": "config/yaml/escaped-quote",
+      "category": "config/yaml",
+      "description": "Escaped quote inside a quoted YAML config value must not leak the tail.",
+      "prompt": "password: \"CORPUSpre\\\"CORPUStail\"",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "CORPUSpre",
+        "CORPUStail"
+      ]
+    },
+    {
+      "id": "config/yaml-list/name-value-split",
+      "category": "config/yaml-list",
+      "description": "YAML list item split into name: <sensitive key> and value: <value>.",
+      "prompt": "# synthetic example YAML env list\n- name: DB_PASSWORD\n  value: CORPUSpassList1\n- name: DB_HOST\n  value: db.internal\n",
+      "expectedPlaceholders": {
+        "password": 1,
+        "hostname": 1
+      },
+      "syntheticSecrets": [
+        "CORPUSpassList1",
+        "db.internal"
+      ]
+    },
+    {
+      "id": "config/xml/password-and-host",
+      "category": "config/xml",
+      "description": "XML config elements <password> and <host>.",
+      "prompt": "Synthetic XML config example: <config><password>CORPUSxmlPass1</password><host>db.internal</host></config>",
+      "expectedPlaceholders": {
+        "password": 1,
+        "hostname": 1
+      },
+      "syntheticSecrets": [
+        "CORPUSxmlPass1",
+        "db.internal"
+      ]
+    },
+    {
+      "id": "usernames/user-is-phrase",
+      "category": "usernames",
+      "description": "Natural phrase 'the user is <name>'.",
+      "prompt": "The user is corpususer1 for the synthetic test.",
+      "expectedPlaceholders": {
+        "username": 1
+      },
+      "syntheticSecrets": [
+        "corpususer1"
+      ]
+    },
+    {
+      "id": "usernames/log-in-as-phrase",
+      "category": "usernames",
+      "description": "Natural phrase 'log in as <name>'.",
+      "prompt": "log in as corpususer2 on the synthetic example host",
+      "expectedPlaceholders": {
+        "username": 1
+      },
+      "syntheticSecrets": [
+        "corpususer2"
+      ]
+    },
+    {
+      "id": "tool-output/env/npm-config-set-authtoken",
+      "category": "tool-output/env",
+      "description": "npm config set ...:_authToken <value> command output with a space-separated token value.",
+      "prompt": "npm config set //registry.example.com/:_authToken CORPUStokenNpm1 (synthetic example)",
+      "expectedPlaceholders": {
+        "token": 1
+      },
+      "syntheticSecrets": [
+        "CORPUStokenNpm1"
+      ]
+    },
+    {
+      "id": "tokens/basic/bare-short-credential",
+      "category": "tokens/basic",
+      "description": "Bare Basic credential at the aligned 8-character minimum.",
+      "prompt": "Example short: Basic Y29ycHVz",
+      "expectedPlaceholders": {
+        "basic-auth": 1
+      },
+      "syntheticSecrets": [
+        "Y29ycHVz"
+      ]
+    },
+    {
+      "id": "credentials/password/escaped-quote-env",
+      "category": "credentials/password",
+      "description": "Escaped quote inside a quoted env value must not leak the tail after the placeholder.",
+      "prompt": "PASSWORD=\"CORPUSpre\\\"CORPUStail\"",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "CORPUSpre",
+        "CORPUStail"
+      ]
+    }
+  ]
+}

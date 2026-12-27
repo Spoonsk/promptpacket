@@ -1,0 +1,136 @@
+{
+  "cases": [
+    {
+      "id": "context-keyword/api-key-phrase",
+      "category": "context-keyword",
+      "description": "Natural-language API key phrase with an opaque (non-provider-format) value.",
+      "prompt": "The API key is CORPUSphraseApiKey12345 for the synthetic endpoint.",
+      "expectedPlaceholders": {
+        "api-key": 1
+      },
+      "syntheticSecrets": [
+        "CORPUSphraseApiKey12345"
+      ]
+    },
+    {
+      "id": "context-keyword/secret-phrase",
+      "category": "context-keyword",
+      "description": "Natural-language secret phrase: 'the secret is ...'.",
+      "prompt": "The secret is CORPUSsecretValue12345 for the synthetic job.",
+      "expectedPlaceholders": {
+        "secret": 1
+      },
+      "syntheticSecrets": [
+        "CORPUSsecretValue12345"
+      ]
+    },
+    {
+      "id": "context-keyword/token-phrase",
+      "category": "context-keyword",
+      "description": "Natural-language token phrase: 'my token is ...'.",
+      "prompt": "my token is CORPUSphraseValue67890 for the synthetic service.",
+      "expectedPlaceholders": {
+        "token": 1
+      },
+      "syntheticSecrets": [
+        "CORPUSphraseValue67890"
+      ]
+    },
+    {
+      "id": "context-keyword/passphrase-phrase",
+      "category": "context-keyword",
+      "description": "Natural-language passphrase phrase maps to the password placeholder.",
+      "prompt": "my passphrase is CORPUSphrase99 for the synthetic certificate.",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "CORPUSphrase99"
+      ]
+    },
+    {
+      "id": "context-keyword/credential-phrase",
+      "category": "context-keyword",
+      "description": "Natural-language credential phrase maps to the credential placeholder.",
+      "prompt": "The credential is CORPUScredValue123456 for the synthetic login.",
+      "expectedPlaceholders": {
+        "credential": 1
+      },
+      "syntheticSecrets": [
+        "CORPUScredValue123456"
+      ]
+    },
+    {
+      "id": "context-keyword/host-phrase",
+      "category": "context-keyword",
+      "description": "Natural-language host phrase redacts a hostname value.",
+      "prompt": "The host is db-01.staging for the synthetic example deployment.",
+      "expectedPlaceholders": {
+        "hostname": 1
+      },
+      "syntheticSecrets": [
+        "db-01.staging"
+      ]
+    },
+    {
+      "id": "context-keyword/query-param-api-key",
+      "category": "context-keyword",
+      "description": "API key passed as a URL query parameter: the parameter name survives, the value is typed redacted.",
+      "prompt": "GET https://api.example.com/v1?api_key=CORPUSqueryKey12345&page=2",
+      "expectedPlaceholders": {
+        "api-key": 1
+      },
+      "syntheticSecrets": [
+        "CORPUSqueryKey12345"
+      ]
+    },
+    {
+      "id": "context-keyword/query-param-access-token",
+      "category": "context-keyword",
+      "description": "Access token passed as a URL query parameter.",
+      "prompt": "POST https://example.com/oauth?access_token=CORPUSqueryToken12345",
+      "expectedPlaceholders": {
+        "token": 1
+      },
+      "syntheticSecrets": [
+        "CORPUSqueryToken12345"
+      ]
+    },
+    {
+      "id": "context-keyword/authorization-raw-header",
+      "category": "context-keyword",
+      "description": "Raw non-Bearer Authorization header value is redacted as a token; the header name survives.",
+      "prompt": "Synthetic header example: Authorization: CORPUSrawAuthToken1234567890abcd",
+      "expectedPlaceholders": {
+        "token": 1
+      },
+      "syntheticSecrets": [
+        "CORPUSrawAuthToken1234567890abcd"
+      ]
+    },
+    {
+      "id": "context-keyword/x-api-key-header",
+      "category": "context-keyword",
+      "description": "curl header with X-API-Key redacts the header value as api-key.",
+      "prompt": "curl -H \"X-API-Key: CORPUSheaderkey1234567890abcdef\" https://api.example.com/data",
+      "expectedPlaceholders": {
+        "api-key": 1
+      },
+      "syntheticSecrets": [
+        "CORPUSheaderkey1234567890abcdef"
+      ]
+    },
+    {
+      "id": "context-keyword/x-secret-header",
+      "category": "context-keyword",
+      "description": "curl header with X-Secret redacts the header value as secret.",
+      "prompt": "curl -H \"X-Secret: CORPUSheaderSecret1234567890\" https://example.com/",
+      "expectedPlaceholders": {
+        "secret": 1
+      },
+      "syntheticSecrets": [
+        "CORPUSheaderSecret1234567890"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,81 @@
+{
+  "cases": [
+    {
+      "id": "near-misses/sha/commit-sha",
+      "category": "near-misses/sha",
+      "description": "Synthetic 40-hex commit SHA: over-redaction by the entropy tier is acceptable loss, not a failure.",
+      "prompt": "Example commit 9c8f3a2b7d1e4f6a8b0c2d4e6f8a1b3c5d7e9f01 looks consistent with the tests.",
+      "acceptableLoss": true
+    },
+    {
+      "id": "near-misses/sha/sha256-digest",
+      "category": "near-misses/sha",
+      "description": "Synthetic 64-hex checksum digest: over-redaction is acceptable loss, not a failure.",
+      "prompt": "Example checksum: 0e6acf1accb01560a5b8a8d81c15ee7ba540c419baefa44e8aee062937a3f3b1",
+      "acceptableLoss": true
+    },
+    {
+      "id": "near-misses/uuid/request-id",
+      "category": "near-misses/uuid",
+      "description": "Synthetic UUID request id: over-redaction is acceptable loss, not a failure.",
+      "prompt": "Example request id 3f2a9c4e-7b1d-4e8a-9c2f-6a0d1e3b5c7f is public.",
+      "acceptableLoss": true
+    },
+    {
+      "id": "near-misses/uuid/uppercase-correlation-id",
+      "category": "near-misses/uuid",
+      "description": "Synthetic uppercase UUID correlation id: over-redaction is acceptable loss, not a failure.",
+      "prompt": "Example correlation id 3F2A9C4E-7B1D-4E8A-9C2F-6A0D1E3B5C7F for the test.",
+      "acceptableLoss": true
+    },
+    {
+      "id": "near-misses/example-key/placeholder-config",
+      "category": "near-misses/example-key",
+      "description": "Placeholder API key value in an example config: context-keyword over-redaction is acceptable loss.",
+      "prompt": "Set API_KEY=your-api-key-here in the example config.",
+      "acceptableLoss": true
+    },
+    {
+      "id": "near-misses/example-key/short-openai-doc",
+      "category": "near-misses/example-key",
+      "description": "Short sk- example placeholder from docs: too short for provider format, over-redaction or not both acceptable.",
+      "prompt": "The example docs show sk-your-key-here as a placeholder value.",
+      "acceptableLoss": true
+    },
+    {
+      "id": "near-misses/example-key/aws-doc-id",
+      "category": "near-misses/example-key",
+      "description": "AWS-format example id with EXAMPLE/FAKE marker: provider format over-redaction is acceptable loss.",
+      "prompt": "The example AWS docs use AKIAEXAMPLEFAKE12345 as a placeholder.",
+      "acceptableLoss": true
+    },
+    {
+      "id": "near-misses/public-url/docs-and-dns",
+      "category": "near-misses/public-url",
+      "description": "Public documentation URLs and a public DNS address: should stay untouched, and over-redaction would still be acceptable loss.",
+      "prompt": "See https://example.com/docs/redaction?page=2 and https://github.com/Spoonsk/promptreceipts (public DNS 8.8.8.8) for the example docs.",
+      "acceptableLoss": true
+    },
+    {
+      "id": "near-misses/public-url/api-endpoint",
+      "category": "near-misses/public-url",
+      "description": "Public API endpoint with harmless query parameters.",
+      "prompt": "Example endpoint https://api.example.com/v1/items?limit=20&sort=name",
+      "acceptableLoss": true
+    },
+    {
+      "id": "near-misses/public-cert/pem-certificate",
+      "category": "near-misses/public-cert",
+      "description": "Public certificate PEM (not a private key): entropy-tier over-redaction of the base64 body is acceptable loss.",
+      "prompt": "Example public certificate (not a private key):\n-----BEGIN CERTIFICATE-----\nc3ludGhldGljIHB1YmxpYyBjZXJ0aWZpY2F0ZSBib2R5IGxpbmUgb25lIG5vdCBhIHJlYWwga2V5IDAwMDE=\nc3ludGhldGljIHB1YmxpYyBjZXJ0aWZpY2F0ZSBib2R5IGxpbmUgdHdvIG5vdCBhIHJlYWwga2V5IDAwMDI=\n-----END CERTIFICATE-----\n",
+      "acceptableLoss": true
+    },
+    {
+      "id": "near-misses/placeholder-text/already-redacted",
+      "category": "near-misses/placeholder-text",
+      "description": "Prompt text that already contains our placeholders must stay unchanged (must not be double-redacted).",
+      "prompt": "Example prompt already redacted: [REDACTED:api-key] and [REDACTED:connection-string].",
+      "acceptableLoss": true
+    }
+  ]
+}

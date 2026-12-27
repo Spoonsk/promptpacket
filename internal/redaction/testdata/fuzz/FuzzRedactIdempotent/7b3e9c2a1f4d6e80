@@ -1,0 +1,2 @@
+go test fuzz v1
+string("password2026x9k4=synthvalue1")
