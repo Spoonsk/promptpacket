@@ -29,7 +29,7 @@ const (
 	phraseEqualsPart   = `=[ \t]*`
 	phrasePlaceholder  = `\[REDACTED:[^\]\r\n]+\]`
 	phraseBracketLabel = `\[[^\[\]\r\n]+\]`
-	phraseLabelAtom    = `(?:` + phrasePlaceholder + `|` + phraseBracketLabel + `|[^\[\]\r\n])`
+	phraseLabelAtom    = `(?:` + phrasePlaceholder + `|` + phraseBracketLabel + `|[^\[\]\r\n]|\[|\])`
 	phraseLabelPart    = `(?:` + phraseLabelAtom + `)+?`
 	phraseLabelConn    = `(?:[ \t]+` + phraseIsPart + `|[ \t]*` + phraseColonPart + `|[ \t]*` + phraseEqualsPart + `)`
 	phraseParenLabel   = `[ \t]*\([ \t]*(?:for|to)[ \t]+` + phraseLabelPart + `\)` + phraseLabelConn
@@ -50,20 +50,35 @@ var (
 	rePhraseUsername = phraseRegex(`username|user[ \t-]*name|user|login`)
 	rePhraseHostname = phraseRegex(`hostname|host|server`)
 
-	rePhraseLogInAs         = regexp.MustCompile(`(?i)\b(?:log[ \t]*in|login|sign[ \t]*in|signin)[ \t]+as[ \t]+`)
+	rePhraseLogInAs         = regexp.MustCompile(`(?i)\b(?:log[ \t]*in|login|sign[ \t]*in|signin)[ \t]+as(?:[ \t]*:[ \t]*|[ \t]+)`)
 	reSQLPasswordPrefix     = regexp.MustCompile(`(?i)\b(?:password|passwd)[ \t]+`)
 	reSQLIdentifiedByPrefix = regexp.MustCompile(`(?i)\bidentified[ \t]+by[ \t]+`)
 
-	reAuthHeader     = regexp.MustCompile(`(?i)\b((?:proxy-)?authorization|x-api-key|x-auth-token|x-access-token|x-api-token|x-secret|cookie|set-cookie)[ \t]*:[ \t]*([^\r\n"']+)`)
-	reQueryParam     = regexp.MustCompile(`(?i)([?&]([A-Za-z0-9_.-]+)[ \t]*=)([^&\s'"#\r\n]+)`)
-	reJSONPair       = regexp.MustCompile(`"([^"\r\n]+)"[ \t]*:[ \t]*"((?:[^"\\\r\n]|\\.)*)"`)
-	reJSONNumber     = regexp.MustCompile(`"([^"\r\n]+)"[ \t]*:[ \t]*(-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)`)
-	reAssignmentHead = regexp.MustCompile(`(?:\b([A-Za-z_][A-Za-z0-9_.-]*)|"([^"\r\n]+)"|'([^'\r\n]+)')[ \t]*(===|!==|==|!=|:[ \t]*=|->|=>|:|=)[ \t]*`)
+	reAuthHeader       = regexp.MustCompile(`(?i)\b((?:proxy-)?authorization|x-api-key|x-auth-token|x-access-token|x-api-token|x-secret|cookie|set-cookie)[ \t]*:[ \t]*([^\r\n"']+)`)
+	reQueryParam       = regexp.MustCompile(`(?i)([?&]([A-Za-z0-9_.-]+)[ \t]*=)([^&\s'"#\r\n]+)`)
+	reJSONPair         = regexp.MustCompile(`"([^"\r\n]+)"[ \t]*:[ \t]*"((?:[^"\\\r\n]|\\.)*)"`)
+	reJSONUnclosedPair = regexp.MustCompile(`"([^"\r\n]+)"[ \t]*:[ \t]*"([^"\r\n]*)`)
+	reJSONNumber       = regexp.MustCompile(`"([^"\r\n]+)"[ \t]*:[ \t]*(-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)`)
+	reAssignmentHead   = regexp.MustCompile(`(?i)(?:\b([A-Za-z_][A-Za-z0-9_.-]*|user[ \t]+id|user[ \t]+name)|"([^"\r\n]+)"|'([^'\r\n]+)')[ \t]*(===|!==|==|!=|:[ \t]*=|->|=>|:|=)[ \t]*`)
 
 	reSshpassFlag     = regexp.MustCompile(`(?i)\bsshpass\b[^\r\n]*?[ \t]-p[ \t]*=?[ \t]*`)
 	reMySQLFlag       = regexp.MustCompile(`(?i)\b(?:mysql(?:dump|admin)?|mariadb)\b[^\r\n]*?[ \t]-p[ \t]*=?[ \t]*`)
 	reDockerLoginFlag = regexp.MustCompile(`(?i)\bdocker[ \t]+login\b[^\r\n]*?[ \t](?:-p[ \t]*=?[ \t]*|--password(?:[ \t]*=[ \t]*|[ \t]+))`)
 	reNpmAuthTokenSet = regexp.MustCompile(`(?i)\bnpm[ \t]+(?:config[ \t]+)?set\b[^\r\n]*?:_authToken[ \t]*(?:=[ \t]*)?`)
+	reKeytoolPassFlag = regexp.MustCompile(`(?i)(?:^|[ \t])(?:-storepass|-keypass)(?:[ \t]*=[ \t]*|[ \t]+)`)
+	reRedisAuthFlag   = regexp.MustCompile(`(?i)\bredis-cli\b[^\r\n]*?[ \t](?:-a[ \t]+|--pass(?:[ \t]*=[ \t]*|[ \t]+))`)
+
+	// Space-separated env/CLI assignment forms: Dockerfile ENV, Windows setx,
+	// PowerShell set / Set-Variable, aws configure set, gh secret set --body.
+	reDockerfileENV    = regexp.MustCompile(`(?i)\bENV[ \t]+`)
+	reSetxSpace        = regexp.MustCompile(`(?i)\bsetx[ \t]+`)
+	reSetSpace         = regexp.MustCompile(`(?i)\bset[ \t]+`)
+	reSetVariableCmd   = regexp.MustCompile(`(?i)\bset-variable\b`)
+	reSetVariableName  = regexp.MustCompile(`(?i)[ \t]-name[ \t]+["']?([A-Za-z_][A-Za-z0-9_.-]*)`)
+	reSetVariableValue = regexp.MustCompile(`(?i)[ \t]-value(?:[ \t]*=[ \t]*|[ \t]+)`)
+	reAwsConfigureSet  = regexp.MustCompile(`(?i)\baws[ \t]+configure[ \t]+set[ \t]+`)
+	reGHSecretSet      = regexp.MustCompile(`(?i)\bgh[ \t]+secret[ \t]+set[ \t]+`)
+	reGHSecretBody     = regexp.MustCompile(`(?i)(?:^|[ \t])(?:--body(?:[ \t]*=[ \t]*|[ \t]+)|-b(?:[ \t]*=[ \t]*|[ \t]+))`)
 
 	reNameField  = regexp.MustCompile(`(?i)(?:^|[\s\-])name[ \t]*:[ \t]*("[^"\r\n]*"|'[^'\r\n]*'|[^\r\n#]+)`)
 	reValueField = regexp.MustCompile(`(?i)\bvalue[ \t]*:[ \t]*`)
@@ -135,6 +150,22 @@ func collectContextKeywords(text string, out *[]span) {
 		emitValue(text, loc, []int{2}, typ, prioJSONPair, out)
 	}
 
+	// Unclosed JSON string values: {"password": "raw-to-line-end. The string
+	// value has no closing quote before the line break; fall back to
+	// redacting the line-end remainder instead of dropping the pair.
+	for _, loc := range reJSONUnclosedPair.FindAllStringSubmatchIndex(text, -1) {
+		if loc[5] < len(text) && text[loc[5]] == '"' {
+			// Closed pair: owned by reJSONPair above.
+			continue
+		}
+		key := text[loc[2]:loc[3]]
+		typ, ok := classifyKey(key, isEnvStyleKey(key))
+		if !ok {
+			continue
+		}
+		emitValue(text, loc, []int{2}, typ, prioJSONPair, out)
+	}
+
 	// Simple XML elements: <password>...</password>. Opening and closing tag
 	// names must match; the element content (including multi-line content and
 	// CDATA sections) is redacted with the tag's type.
@@ -176,9 +207,15 @@ func collectContextKeywords(text string, out *[]span) {
 	addFlagMatches(text, reMySQLFlag, TypePassword, false, out)
 	addFlagMatches(text, reDockerLoginFlag, TypePassword, false, out)
 	addFlagMatches(text, reNpmAuthTokenSet, TypeToken, true, out)
+	addFlagMatches(text, reKeytoolPassFlag, TypePassword, false, out)
+	addFlagMatches(text, reRedisAuthFlag, TypePassword, false, out)
 
 	// YAML name/value split items: "name: DB_PASSWORD" / "value: <value>".
 	collectNameValuePairs(text, out)
+
+	// Space-separated env/CLI assignment forms (Dockerfile ENV, setx, set,
+	// Set-Variable, aws configure set, gh secret set --body).
+	collectSpaceSeparatedAssignments(text, out)
 
 	// Key/value assignments (env, YAML, JSON-ish, code, Go :=, arrows, SQL
 	// boundary newline/block scalars).
@@ -241,10 +278,10 @@ func emitPhraseValueSpans(text string, start, end int, typ Type, out *[]span) {
 			if looksLikeHostnameValue(seg) {
 				return true
 			}
-			// Recall-first at the placeholder boundary: a bare alphabetic
-			// token adjacent to an existing placeholder is redacted rather than
-			// exempted just because it has no dot/digit/dash shape.
-			return hasPlaceholder && isBareHostnameToken(seg)
+			// Recall-first at the placeholder boundary: bare alphabetic tokens
+			// adjacent to an existing placeholder are redacted rather than
+			// exempted just because they have no dot/digit/dash shape.
+			return hasPlaceholder && areBareHostnameTokens(seg)
 		}
 		return true
 	}
@@ -258,6 +295,19 @@ func isBareHostnameToken(seg string) bool {
 	for i := 0; i < len(seg); i++ {
 		c := seg[i]
 		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') {
+			return false
+		}
+	}
+	return true
+}
+
+func areBareHostnameTokens(seg string) bool {
+	fields := strings.Fields(seg)
+	if len(fields) == 0 {
+		return false
+	}
+	for _, f := range fields {
+		if !isBareHostnameToken(f) {
 			return false
 		}
 	}
@@ -362,6 +412,216 @@ func addFlagMatches(text string, re *regexp.Regexp, typ Type, allowLeadingHyphen
 		}
 		emitPlaceholderAwareSegments(text, start, end, typ, prioCommandFlag, out, nil)
 	}
+}
+
+// scanIdentifierToken reads an identifier-like key token starting at pos.
+func scanIdentifierToken(text string, pos int) (start, end, next int, ok bool) {
+	if pos >= len(text) {
+		return 0, 0, pos, false
+	}
+	c := text[pos]
+	if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_') {
+		return 0, 0, pos, false
+	}
+	i := pos + 1
+	for i < len(text) {
+		b := text[i]
+		if (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '.' || b == '-' {
+			i++
+			continue
+		}
+		break
+	}
+	return pos, i, i, true
+}
+
+// scanSpaceAssignment parses "KEY value" after a command keyword at pos: the
+// key token must be followed by horizontal whitespace and a same-line value;
+// "KEY=value" (assignment delimiter) is left to the assignment rule.
+func scanSpaceAssignment(text string, pos int) (keyStart, keyEnd, valuePos int, ok bool) {
+	ks, ke, next, ok := scanIdentifierToken(text, pos)
+	if !ok {
+		return 0, 0, 0, false
+	}
+	vp := skipHSpace(text, next)
+	if vp == next || vp >= len(text) || text[vp] == '\r' || text[vp] == '\n' || text[vp] == '=' {
+		return 0, 0, 0, false
+	}
+	return ks, ke, vp, true
+}
+
+func emitSpaceSameLineValue(text string, valuePos int, typ Type, priority int, out *[]span) {
+	if valuePos >= len(text) || text[valuePos] == '\r' || text[valuePos] == '\n' {
+		return
+	}
+	start, end, _, ok := scanSameLineValue(text, valuePos)
+	if !ok || end <= start {
+		return
+	}
+	emitPlaceholderAwareSegments(text, start, end, typ, priority, out, nil)
+}
+
+func emitSpaceFlagValue(text string, valuePos int, typ Type, priority int, out *[]span) {
+	start, end, _, _, ok := scanFlagValue(text, valuePos)
+	if !ok || end <= start {
+		return
+	}
+	emitPlaceholderAwareSegments(text, start, end, typ, priority, out, nil)
+}
+
+// collectSpaceSeparatedAssignments handles space-separated sensitive
+// key=value forms that carry no '=' or ':' delimiter:
+//
+//	ENV DB_PASSWORD value            (Dockerfile)
+//	setx DB_PASSWORD value           (Windows)
+//	set DB_PASSWORD value            (PowerShell)
+//	Set-Variable -Name DB_PASSWORD -Value value
+//	aws configure set aws_secret_access_key value
+//	gh secret set DB_PASSWORD --body value
+//
+// Keys are classified with the same sensitivity rules as assignments, so
+// ordinary prose without a sensitive key is left untouched (recall-first).
+func collectSpaceSeparatedAssignments(text string, out *[]span) {
+	// Dockerfile ENV KEY value.
+	for _, m := range reDockerfileENV.FindAllStringIndex(text, -1) {
+		ks, ke, vp, ok := scanSpaceAssignment(text, m[1])
+		if !ok {
+			continue
+		}
+		key := text[ks:ke]
+		typ, sensitive := classifyKey(key, isEnvStyleKey(key))
+		if !sensitive {
+			continue
+		}
+		emitSpaceSameLineValue(text, vp, typ, prioEnvAssignment, out)
+	}
+
+	// Windows setx KEY value.
+	for _, m := range reSetxSpace.FindAllStringIndex(text, -1) {
+		ks, ke, vp, ok := scanSpaceAssignment(text, m[1])
+		if !ok {
+			continue
+		}
+		key := text[ks:ke]
+		typ, sensitive := classifyKey(key, isEnvStyleKey(key))
+		if !sensitive {
+			continue
+		}
+		emitSpaceSameLineValue(text, vp, typ, prioEnvAssignment, out)
+	}
+
+	// PowerShell set KEY value (alias of Set-Variable with a positional name).
+	// Skip "set" used as a subcommand of another tool (aws configure set,
+	// gh secret set, npm config set, ...), which their own rules handle.
+	for _, m := range reSetSpace.FindAllStringIndex(text, -1) {
+		if precededByCommandSubcommand(text, m[0]) {
+			continue
+		}
+		ks, ke, vp, ok := scanSpaceAssignment(text, m[1])
+		if !ok {
+			continue
+		}
+		key := text[ks:ke]
+		typ, sensitive := classifyKey(key, isEnvStyleKey(key))
+		if !sensitive {
+			continue
+		}
+		emitSpaceSameLineValue(text, vp, typ, prioEnvAssignment, out)
+	}
+
+	// PowerShell Set-Variable -Name KEY -Value value (flags in either order).
+	for _, m := range reSetVariableCmd.FindAllStringIndex(text, -1) {
+		lineEnd := lineEndIndex(text, m[1])
+		segment := text[m[1]:lineEnd]
+		nl := reSetVariableName.FindStringSubmatchIndex(segment)
+		if nl == nil {
+			continue
+		}
+		name := segment[nl[2]:nl[3]]
+		typ, sensitive := classifyKey(name, isEnvStyleKey(name))
+		if !sensitive {
+			continue
+		}
+		vl := reSetVariableValue.FindStringIndex(segment)
+		if vl == nil {
+			continue
+		}
+		emitSpaceFlagValue(text, m[1]+vl[1], typ, prioCommandFlag, out)
+	}
+
+	// aws configure set KEY value.
+	for _, m := range reAwsConfigureSet.FindAllStringIndex(text, -1) {
+		_, _, vp, ok := scanSpaceAssignment(text, m[1])
+		if !ok {
+			continue
+		}
+		// Re-read the key from the same match start.
+		ks, ke, _, _ := scanIdentifierToken(text, m[1])
+		key := text[ks:ke]
+		typ, sensitive := classifyKey(key, isEnvStyleKey(key))
+		if !sensitive {
+			continue
+		}
+		emitSpaceFlagValue(text, vp, typ, prioCommandFlag, out)
+	}
+
+	// gh secret set KEY --body value (also -b / --body=value).
+	for _, m := range reGHSecretSet.FindAllStringIndex(text, -1) {
+		lineEnd := lineEndIndex(text, m[1])
+		segment := text[m[1]:lineEnd]
+		bl := reGHSecretBody.FindStringIndex(segment)
+		if bl == nil {
+			continue
+		}
+		name := firstCommandToken(segment)
+		typ := TypeSecret
+		if t, sensitive := classifyKey(name, isEnvStyleKey(name)); sensitive {
+			typ = t
+		}
+		emitSpaceFlagValue(text, m[1]+bl[1], typ, prioCommandFlag, out)
+	}
+}
+
+// precededByCommandSubcommand reports whether the word before pos (skipping
+// horizontal whitespace) is a tool subcommand word such as configure/config/
+// secret, so "set" there is not treated as the PowerShell set alias.
+func precededByCommandSubcommand(text string, pos int) bool {
+	i := pos
+	for i > 0 && (text[i-1] == ' ' || text[i-1] == '\t') {
+		i--
+	}
+	end := i
+	for i > 0 && isWordByte(text[i-1]) {
+		i--
+	}
+	if i == end {
+		return false
+	}
+	switch strings.ToLower(text[i:end]) {
+	case "configure", "config", "secret", "option":
+		return true
+	}
+	return false
+}
+
+func firstCommandToken(segment string) string {
+	i := skipHSpace(segment, 0)
+	if i >= len(segment) {
+		return ""
+	}
+	if segment[i] == '"' || segment[i] == '\'' {
+		q := segment[i]
+		j := i + 1
+		for j < len(segment) && segment[j] != q {
+			j++
+		}
+		return segment[i+1 : j]
+	}
+	j := i
+	for j < len(segment) && segment[j] != ' ' && segment[j] != '\t' {
+		j++
+	}
+	return segment[i:j]
 }
 
 // scanFlagValue parses a command-line flag's value starting at pos. Quoted
@@ -562,11 +822,14 @@ func assignmentValueValidator(text string, start, end int, typ Type) func(string
 }
 
 // assignmentKeyFromLoc extracts the key text (interior of quotes for quoted
-// keys) from a reAssignmentHead submatch.
+// keys) from a reAssignmentHead submatch. reAssignmentHead captures keys in
+// groups 1..3 (unquoted, double-quoted, single-quoted; delimiter is group 4),
+// so each key group's byte span sits at loc[2*g], loc[2*g+1].
 func assignmentKeyFromLoc(text string, loc []int) string {
-	for _, g := range []int{2, 4, 6} {
-		if 2*g+1 < len(loc) && loc[2*g] >= 0 {
-			return text[loc[2*g]:loc[2*g+1]]
+	for _, g := range []int{1, 2, 3} {
+		idx := 2 * g
+		if idx+1 < len(loc) && loc[idx] >= 0 {
+			return text[loc[idx]:loc[idx+1]]
 		}
 	}
 	return ""
@@ -751,8 +1014,9 @@ func isValueTokenBoundary(c byte) bool {
 
 // scanPhrasePlaceholderContinuation returns the end of a non-multi-word phrase
 // value that starts at pos with an existing placeholder: consecutive
-// placeholders are skipped and, if the next token is not a common prose word,
-// that single raw token is included for redaction.
+// placeholders are skipped and the following run of raw non-prose tokens is
+// included for redaction in the same pass (so an 8+ token raw value converges
+// in a bounded number of passes instead of one token per fixpoint pass).
 func scanPhrasePlaceholderContinuation(text string, pos, lineEnd int) int {
 	pEnd, ok := placeholderEndWithin(text, pos, lineEnd)
 	if !ok {
@@ -762,8 +1026,8 @@ func scanPhrasePlaceholderContinuation(text string, pos, lineEnd int) int {
 }
 
 // extendPlaceholderRunWithNextToken walks a run of placeholders separated by
-// horizontal whitespace and includes one following raw token unless it is
-// ordinary prose or starts a punctuation/clause boundary.
+// horizontal whitespace and includes the following run of raw tokens until a
+// prose stopword or punctuation/clause boundary.
 func extendPlaceholderRunWithNextToken(text string, pEnd, lineEnd int) int {
 	end := pEnd
 	cur := pEnd
@@ -778,16 +1042,18 @@ func extendPlaceholderRunWithNextToken(text string, pEnd, lineEnd int) int {
 		}
 		break
 	}
-	nxt := skipHSpace(text, end)
-	if nxt < lineEnd && !isValueTokenBoundary(text[nxt]) {
-		tokEnd := nxt
+	pos := skipHSpace(text, end)
+	for pos < lineEnd && !isValueTokenBoundary(text[pos]) {
+		tokEnd := pos
 		for tokEnd < lineEnd && !isValueTokenBoundary(text[tokEnd]) {
 			tokEnd++
 		}
-		word := strings.TrimRight(text[nxt:tokEnd], ".,;:!?")
-		if word != "" && !isPhraseProseTailStopword(word) {
-			end = tokEnd
+		word := strings.TrimRight(text[pos:tokEnd], ".,;:!?")
+		if word == "" || isPhraseProseTailStopword(word) {
+			break
 		}
+		end = tokEnd
+		pos = skipHSpace(text, end)
 	}
 	return end
 }
@@ -1029,10 +1295,15 @@ func scanPhraseValueBounded(text string, pos, bound int, multiWord bool) (start,
 
 // scanQuotedValue scans a quoted string starting at the opening quote and
 // returns the interior span. Backslash escapes and doubled quote characters
-// stay part of the value so an escaped quote never leaks the tail.
+// stay part of the value so an escaped quote never leaks the tail. If the
+// closing quote is missing before the bound/line end, recall-first falls back
+// to the remainder up to that bound so an unclosed quote cannot hide the value.
 func scanQuotedValue(text string, pos, bound int) (start, end, next int, ok bool) {
 	if pos >= bound || pos >= len(text) {
 		return 0, 0, 0, false
+	}
+	if bound > len(text) {
+		bound = len(text)
 	}
 	quote := text[pos]
 	if quote != '"' && quote != '\'' && quote != '`' {
@@ -1042,7 +1313,7 @@ func scanQuotedValue(text string, pos, bound int) (start, end, next int, ok bool
 	for i < bound && i < len(text) {
 		c := text[i]
 		if c == '\r' || c == '\n' {
-			return 0, 0, 0, false
+			break
 		}
 		if c == '\\' && i+1 < bound && i+1 < len(text) {
 			i += 2
@@ -1059,6 +1330,9 @@ func scanQuotedValue(text string, pos, bound int) (start, end, next int, ok bool
 			return pos + 1, i, i + 1, true
 		}
 		i++
+	}
+	if i > pos+1 {
+		return pos + 1, i, i, true
 	}
 	return 0, 0, 0, false
 }
@@ -1090,7 +1364,14 @@ func scanCurlyQuoted(text string, pos, bound int) (start, end, next int, ok bool
 			lineEnd++
 		}
 		idx := strings.Index(text[contentStart:lineEnd], pair[1])
-		if idx <= 0 {
+		if idx == 0 {
+			return 0, 0, 0, false
+		}
+		if idx < 0 {
+			// Unclosed curly quote: fall back to the line-end remainder.
+			if lineEnd > contentStart {
+				return contentStart, lineEnd, lineEnd, true
+			}
 			return 0, 0, 0, false
 		}
 		endPos := contentStart + idx
@@ -1316,6 +1597,9 @@ func collectXMLElementsRange(text string, start, end int, out *[]span) {
 		case strings.HasPrefix(rest, "<!--"):
 			e := strings.Index(text[lt+4:end], "-->")
 			if e < 0 {
+				// Malformed unclosed comment: scan the remaining content for
+				// sensitive elements (commented-out markup is scanned too).
+				collectXMLElementsRange(text, lt+4, end, out)
 				return
 			}
 			contentStart := lt + 4
@@ -1356,26 +1640,116 @@ func collectXMLElementsRange(text string, start, end int, out *[]span) {
 		name := text[lt+1 : k]
 		gtRel := strings.IndexByte(text[k:end], '>')
 		if gtRel < 0 {
-			return
-		}
-		gt := k + gtRel
-		if gt > 0 && text[gt-1] == '/' {
-			i = gt + 1
+			// Malformed unclosed opening tag: keep scanning the remainder for
+			// sensitive elements/tags instead of stopping the document.
+			i = lt + 2
 			continue
 		}
+		gt := k + gtRel
+		selfClosing := gt > 0 && text[gt-1] == '/'
 		openEnd := gt + 1
-		typ, ok := classifyKey(name, isEnvStyleKey(name))
-		if !ok {
+		typ, sensitive := classifyKey(name, isEnvStyleKey(name))
+		collectXMLTagAttributes(text, k, gt, selfClosing, typ, sensitive, out)
+		if selfClosing {
+			i = openEnd
+			continue
+		}
+		if !sensitive {
 			i = openEnd
 			continue
 		}
 		closeStart, _, found := findXMLClosingTag(text, openEnd, end, name)
 		if !found {
+			// Malformed or missing closing tag: redact the content to the end
+			// of the line recall-first so the value cannot survive raw.
+			fallbackEnd := lineEndIndex(text, openEnd)
+			if fallbackEnd > end {
+				fallbackEnd = end
+			}
+			emitXMLContentSpans(text, openEnd, fallbackEnd, typ, out)
 			i = openEnd
 			continue
 		}
 		emitXMLContentSpans(text, openEnd, closeStart, typ, out)
 		i = openEnd
+	}
+}
+
+// collectXMLTagAttributes redacts values of sensitive XML attributes. For a
+// self-closing sensitive element every attribute value is redacted
+// recall-first (e.g. <password value="..."/>); on an opening sensitive tag the
+// "value" attribute is redacted too, while unrelated attributes such as
+// type="text" remain review signal.
+func collectXMLTagAttributes(text string, nameEnd, gt int, selfClosing bool, elementTyp Type, elementSensitive bool, out *[]span) {
+	limit := gt
+	if selfClosing && limit > nameEnd && text[limit-1] == '/' {
+		limit--
+	}
+	i := nameEnd
+	for i < limit {
+		for i < limit && isXMLSpace(text[i]) {
+			i++
+		}
+		if i >= limit {
+			break
+		}
+		if text[i] == '/' {
+			i++
+			continue
+		}
+		if !isXMLNameStart(text[i]) {
+			i++
+			continue
+		}
+		ns := i
+		for i < limit && isXMLNameChar(text[i]) {
+			i++
+		}
+		attr := text[ns:i]
+		for i < limit && isXMLSpace(text[i]) {
+			i++
+		}
+		if i >= limit || text[i] != '=' {
+			continue
+		}
+		i++
+		for i < limit && isXMLSpace(text[i]) {
+			i++
+		}
+		if i >= limit {
+			break
+		}
+		var vstart, vend int
+		if text[i] == '"' || text[i] == '\'' {
+			quote := text[i]
+			vstart = i + 1
+			vend = vstart
+			for vend < limit && text[vend] != quote {
+				vend++
+			}
+			if vend < limit {
+				i = vend + 1
+			} else {
+				i = limit
+			}
+		} else {
+			vstart = i
+			for i < limit && !isXMLSpace(text[i]) && text[i] != '/' {
+				i++
+			}
+			vend = i
+		}
+		if vend <= vstart {
+			continue
+		}
+		attrTyp, attrSensitive := classifyKey(attr, isEnvStyleKey(attr))
+		if !attrSensitive && elementSensitive && (selfClosing || strings.EqualFold(attr, "value")) {
+			attrTyp, attrSensitive = elementTyp, true
+		}
+		if !attrSensitive {
+			continue
+		}
+		emitPlaceholderAwareSegments(text, vstart, vend, attrTyp, prioXML, out, nil)
 	}
 }
 
@@ -1604,7 +1978,7 @@ func classifyKey(key string, skipBarePWD bool) (Type, bool) {
 		return TypeCredential, true
 	case hasAuth:
 		return TypeToken, true
-	case has("username", "user", "users", "login") || hasPair("user", "name") || hasJoined("username", "user", "login"):
+	case has("username", "user", "users", "login", "uid", "userid") || hasPair("user", "name") || hasPair("user", "id") || hasJoined("username", "user", "login", "userid"):
 		return TypeUsername, true
 	case has("hostname", "host", "hosts") || hasJoined("hostname", "host"):
 		return TypeHostname, true

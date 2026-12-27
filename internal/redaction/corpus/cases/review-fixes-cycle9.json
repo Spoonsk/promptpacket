@@ -1,0 +1,491 @@
+{
+  "cases": [
+    {
+      "id": "connection-strings/sqlserver-user-id-without-password",
+      "category": "connection-strings/sqlserver",
+      "description": "Prose-prefixed key-value connection string with Server and User Id but no password key must redact whole and not leak the username.",
+      "prompt": "Synthetic example: Connect using Server=db07.example.net;User Id=synthuser9;",
+      "expectedPlaceholders": {
+        "connection-string": 1
+      },
+      "syntheticSecrets": [
+        "Server=db07.example.net;User Id=synthuser9",
+        "synthuser9"
+      ]
+    },
+    {
+      "id": "connection-strings/sqlserver-uid-without-password",
+      "category": "connection-strings/sqlserver",
+      "description": "Key-value connection string with Server and uid but no password key must redact whole.",
+      "prompt": "Synthetic example: Server=db07.example.net;uid=synthuser9;",
+      "expectedPlaceholders": {
+        "connection-string": 1
+      },
+      "syntheticSecrets": [
+        "Server=db07.example.net;uid=synthuser9",
+        "synthuser9"
+      ]
+    },
+    {
+      "id": "connection-strings/sqlserver-prose-prefixed-password",
+      "category": "connection-strings/sqlserver",
+      "description": "Password-bearing key-value connection string preceded by prose without ':' or '=' must redact whole rather than leaving the username raw.",
+      "prompt": "Use the synthetic connection Server=db07.example.net;User Id=synthuser9;Password=synthpass9;",
+      "expectedPlaceholders": {
+        "connection-string": 1
+      },
+      "syntheticSecrets": [
+        "Server=db07.example.net;User Id=synthuser9;Password=synthpass9",
+        "synthuser9",
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "usernames/uid-assignment",
+      "category": "usernames",
+      "description": "uid key assignment is classified as a username and redacts its value.",
+      "prompt": "Synthetic example: uid=synthuser9",
+      "expectedPlaceholders": {
+        "username": 1
+      },
+      "syntheticSecrets": [
+        "synthuser9"
+      ]
+    },
+    {
+      "id": "usernames/user-id-assignment",
+      "category": "usernames",
+      "description": "Spaced User Id key assignment is classified as a username and redacts its value.",
+      "prompt": "Synthetic example: User Id=synthuser8",
+      "expectedPlaceholders": {
+        "username": 1
+      },
+      "syntheticSecrets": [
+        "synthuser8"
+      ]
+    },
+    {
+      "id": "env-dump/dockerfile/env-space-password",
+      "category": "env-dump/dockerfile",
+      "description": "Dockerfile ENV space-separated sensitive key must redact the value.",
+      "prompt": "Synthetic example Dockerfile:\nENV DB_PASSWORD synthpass9",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "env-dump/dockerfile/env-tab-password",
+      "category": "env-dump/dockerfile",
+      "description": "Dockerfile ENV tab-separated sensitive key must redact the value.",
+      "prompt": "Synthetic example Dockerfile:\nENV DB_PASSWORD\tsynthpass9",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "env-dump/windows/setx-space-password",
+      "category": "env-dump/windows",
+      "description": "Windows setx space-separated sensitive key must redact the value.",
+      "prompt": "Synthetic example:\nsetx DB_PASSWORD synthpass9",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "env-dump/powershell/set-space-password",
+      "category": "env-dump/powershell",
+      "description": "PowerShell set alias space-separated sensitive key must redact the value.",
+      "prompt": "Synthetic example:\nset DB_PASSWORD synthpass9",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "env-dump/powershell/set-variable-name-value",
+      "category": "env-dump/powershell",
+      "description": "PowerShell Set-Variable -Name/-Value with a sensitive name must redact the value.",
+      "prompt": "Synthetic example:\nSet-Variable -Name DB_PASSWORD -Value synthpass9",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "env-dump/aws-cli/configure-set-secret-access-key",
+      "category": "env-dump/aws-cli",
+      "description": "aws configure set aws_secret_access_key must redact the value while preserving trailing profile flag.",
+      "prompt": "Synthetic example:\naws configure set aws_secret_access_key synthpass9 --profile synth",
+      "expectedPlaceholders": {
+        "secret": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "env-dump/aws-cli/configure-set-access-key-id",
+      "category": "env-dump/aws-cli",
+      "description": "aws configure set aws_access_key_id must redact as api-key.",
+      "prompt": "Synthetic example:\naws configure set aws_access_key_id synthid9 --profile synth",
+      "expectedPlaceholders": {
+        "api-key": 1
+      },
+      "syntheticSecrets": [
+        "synthid9"
+      ]
+    },
+    {
+      "id": "env-dump/gh-cli/secret-set-body",
+      "category": "env-dump/gh-cli",
+      "description": "gh secret set --body must redact the body value typed from the secret name.",
+      "prompt": "Synthetic example:\ngh secret set DB_PASSWORD --body synthpass9",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "env-dump/gh-cli/secret-set-body-api-key-repo-flag",
+      "category": "env-dump/gh-cli",
+      "description": "gh secret set --body with api key name must redact body and preserve --repo flag.",
+      "prompt": "Synthetic example:\ngh secret set API_KEY --body synthtoken9 --repo synthetic/repo",
+      "expectedPlaceholders": {
+        "api-key": 1
+      },
+      "syntheticSecrets": [
+        "synthtoken9"
+      ]
+    },
+    {
+      "id": "context-keyword/command-flags/keytool-storepass-keypass",
+      "category": "context-keyword/command-flags",
+      "description": "keytool -storepass and -keypass must redact both flag values.",
+      "prompt": "Synthetic example:\nkeytool -storepass synthpass9 -keypass synthkey9",
+      "expectedPlaceholders": {
+        "password": 2
+      },
+      "syntheticSecrets": [
+        "synthpass9",
+        "synthkey9"
+      ]
+    },
+    {
+      "id": "context-keyword/command-flags/redis-cli-short-a",
+      "category": "context-keyword/command-flags",
+      "description": "redis-cli -a password flag must redact its value.",
+      "prompt": "Synthetic example:\nredis-cli -a synthpass9 get synthkey",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "context-keyword/command-flags/redis-cli-long-pass",
+      "category": "context-keyword/command-flags",
+      "description": "redis-cli --pass password flag must redact its value.",
+      "prompt": "Synthetic example:\nredis-cli --pass synthpass9 get synthkey",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "context-keyword/assignment/next-line-unquoted-sensitive-assignment",
+      "category": "context-keyword/assignment",
+      "description": "A sensitive assignment on the next line (unquoted key) is not swallowed as the previous sensitive key's value.",
+      "prompt": "Synthetic example:\npassword:\nusername=synthuser9",
+      "expectedPlaceholders": {
+        "username": 1
+      },
+      "syntheticSecrets": [
+        "synthuser9"
+      ]
+    },
+    {
+      "id": "context-keyword/assignment/next-line-single-quoted-sensitive-assignment",
+      "category": "context-keyword/assignment",
+      "description": "A sensitive assignment on the next line with a single-quoted key is refused as the previous key's value.",
+      "prompt": "Synthetic example:\npassword:\n'username'=synthuser9",
+      "expectedPlaceholders": {
+        "username": 1
+      },
+      "syntheticSecrets": [
+        "synthuser9"
+      ]
+    },
+    {
+      "id": "context-keyword/assignment/next-line-different-type-sensitive-assignment",
+      "category": "context-keyword/assignment",
+      "description": "A next-line sensitive assignment of a different type keeps its own placeholder type.",
+      "prompt": "Synthetic example:\npassword:\nAPI_KEY=synthkey9",
+      "expectedPlaceholders": {
+        "api-key": 1
+      },
+      "syntheticSecrets": [
+        "synthkey9"
+      ]
+    },
+    {
+      "id": "context-keyword/assignment/phrase-next-line-different-type-sensitive-assignment",
+      "category": "context-keyword/assignment",
+      "description": "A phrase connector followed by a different-type sensitive assignment on the next line keeps that type.",
+      "prompt": "Synthetic example:\nThe password is:\nAPI_KEY=synthkey9",
+      "expectedPlaceholders": {
+        "api-key": 1
+      },
+      "syntheticSecrets": [
+        "synthkey9"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/username-eight-content-tokens",
+      "category": "context-keyword/phrase",
+      "description": "Non-multiword username phrase with 8+ content tokens must converge instead of exhausting the pass budget.",
+      "prompt": "Synthetic example: the username is: meadow lantern cascade harbor timber willow granite saffron",
+      "expectedPlaceholders": {
+        "username": 1
+      },
+      "syntheticSecrets": [
+        "granite saffron",
+        "saffron"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/host-eight-content-tokens",
+      "category": "context-keyword/phrase",
+      "description": "Non-multiword host phrase with 8+ content tokens must converge instead of exhausting the pass budget.",
+      "prompt": "Synthetic example: the host is: host01 host02 host03 host04 host05 host06 host07 host08 host09",
+      "expectedPlaceholders": {
+        "hostname": 1
+      },
+      "syntheticSecrets": [
+        "host08",
+        "host09"
+      ]
+    },
+    {
+      "id": "context-keyword/assignment/unclosed-quote-line-end-fallback",
+      "category": "context-keyword/assignment",
+      "description": "Unclosed quoted sensitive assignment value must fall back to the line-end remainder.",
+      "prompt": "Synthetic example:\npassword=\"synthpass9",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/unclosed-quote-line-end-fallback",
+      "category": "context-keyword/phrase",
+      "description": "Unclosed quoted phrase value must fall back to the line-end remainder.",
+      "prompt": "Synthetic example: the password is \"synthpass9",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "config/json/unclosed-quoted-pair-line-end-fallback",
+      "category": "config/json",
+      "description": "Unclosed JSON quoted sensitive pair must fall back to the line-end remainder.",
+      "prompt": "Synthetic example: {\"password\": \"synthpass9",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/unclosed-bracket-label",
+      "category": "context-keyword/phrase",
+      "description": "Phrase with an unclosed square-bracket label must still match and redact its value.",
+      "prompt": "Synthetic example: the password for [the staging DB: synthpass9",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/nested-bracket-label",
+      "category": "context-keyword/phrase",
+      "description": "Phrase with a nested square-bracket label must still match and redact its value.",
+      "prompt": "Synthetic example: the password for [[the staging DB]]: synthpass9",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "config/xml/unclosed-comment-sensitive-element",
+      "category": "config/xml",
+      "description": "Sensitive element after an unclosed XML comment must still be scanned and redacted.",
+      "prompt": "Synthetic example XML: <!-- <password>synthpass9</password>",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "config/xml/missing-closing-tag",
+      "category": "config/xml",
+      "description": "Sensitive element with a missing closing tag must redact its content recall-first.",
+      "prompt": "Synthetic example XML: <password>synthpass9",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "config/xml/mismatched-closing-tag",
+      "category": "config/xml",
+      "description": "Sensitive element with a mismatched closing tag must redact its content recall-first.",
+      "prompt": "Synthetic example XML: <password>synthpass9</passwd>",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "config/xml/self-closing-sensitive-value-attribute",
+      "category": "config/xml",
+      "description": "Self-closing sensitive XML element value attribute must be redacted.",
+      "prompt": "Synthetic example XML: <password value=\"synthpass9\"/>",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "tokens/bearer/quoted-bare-token",
+      "category": "tokens/bearer",
+      "description": "Quoted bare bearer token must be redacted (quotes preserved).",
+      "prompt": "Synthetic example: Bearer \"winter7token\"",
+      "expectedPlaceholders": {
+        "bearer-token": 1
+      },
+      "syntheticSecrets": [
+        "winter7token"
+      ]
+    },
+    {
+      "id": "tokens/bearer/bracket-wrapped-token",
+      "category": "tokens/bearer",
+      "description": "Square-bracket-wrapped bare bearer token must be redacted.",
+      "prompt": "Synthetic example: Bearer [winter7token]",
+      "expectedPlaceholders": {
+        "bearer-token": 1
+      },
+      "syntheticSecrets": [
+        "winter7token"
+      ]
+    },
+    {
+      "id": "tokens/bearer/header-quoted-token",
+      "category": "tokens/bearer",
+      "description": "Quoted token after a bearer header scheme must be redacted.",
+      "prompt": "Synthetic example: Authorization: Bearer \"winter7token\"",
+      "expectedPlaceholders": {
+        "bearer-token": 1
+      },
+      "syntheticSecrets": [
+        "winter7token"
+      ]
+    },
+    {
+      "id": "tokens/basic/quoted-header-token",
+      "category": "tokens/basic",
+      "description": "Quoted token after a Basic header scheme must be redacted.",
+      "prompt": "Synthetic example: Authorization: Basic \"dXNlcjpwYXNz\"",
+      "expectedPlaceholders": {
+        "basic-auth": 1
+      },
+      "syntheticSecrets": [
+        "dXNlcjpwYXNz"
+      ]
+    },
+    {
+      "id": "tokens/basic/quoted-bare-token",
+      "category": "tokens/basic",
+      "description": "Quoted bare Basic credential must be redacted.",
+      "prompt": "Synthetic example: Basic \"dXNlcjpwYXNz\"",
+      "expectedPlaceholders": {
+        "basic-auth": 1
+      },
+      "syntheticSecrets": [
+        "dXNlcjpwYXNz"
+      ]
+    },
+    {
+      "id": "tokens/basic/bracket-wrapped-token",
+      "category": "tokens/basic",
+      "description": "Square-bracket-wrapped bare Basic credential must be redacted.",
+      "prompt": "Synthetic example: Basic [dXNlcjpwYXNz]",
+      "expectedPlaceholders": {
+        "basic-auth": 1
+      },
+      "syntheticSecrets": [
+        "dXNlcjpwYXNz"
+      ]
+    },
+    {
+      "id": "tokens/basic/underscore-token",
+      "category": "tokens/basic",
+      "description": "Bare Basic token containing an underscore must be redacted.",
+      "prompt": "Synthetic example: Basic winter_token",
+      "expectedPlaceholders": {
+        "basic-auth": 1
+      },
+      "syntheticSecrets": [
+        "winter_token"
+      ]
+    },
+    {
+      "id": "tokens/basic/dot-token-after-header",
+      "category": "tokens/basic",
+      "description": "Basic header token containing a dot must be redacted as basic-auth.",
+      "prompt": "Synthetic example: Authorization: Basic winter.token",
+      "expectedPlaceholders": {
+        "basic-auth": 1
+      },
+      "syntheticSecrets": [
+        "winter.token"
+      ]
+    }
+  ]
+}

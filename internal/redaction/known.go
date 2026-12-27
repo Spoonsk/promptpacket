@@ -36,13 +36,17 @@ var providerKeyPatterns = []*regexp.Regexp{
 
 var (
 	reJWT           = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)
-	reBearer        = regexp.MustCompile(`(?i)\bbearer[ \t]+([A-Za-z0-9._~+/=-]{8,})`)
-	reBasicHeader   = regexp.MustCompile(`(?i)\b(?:proxy-)?authorization[ \t]*:[ \t]*basic[ \t]+([A-Za-z0-9+/=-]{8,})`)
-	reBasicBare     = regexp.MustCompile(`(?i)\bbasic[ \t]+([A-Za-z0-9+/=-]{8,})`)
+	reBearer        = regexp.MustCompile(`(?i)\bbearer[ \t]+["'\x60<\[(]?([A-Za-z0-9._~+/=-]{8,})`)
+	reBasicHeader   = regexp.MustCompile(`(?i)\b(?:proxy-)?authorization[ \t]*:[ \t]*basic[ \t]+["'\x60<\[(]?([A-Za-z0-9+/=._~-]{8,})`)
+	reBasicBare     = regexp.MustCompile(`(?i)\bbasic[ \t]+["'\x60<\[(]?([A-Za-z0-9+/=._~-]{8,})`)
 	reCurlUserShort = regexp.MustCompile(`(?i)\bcurl\b[^\r\n]*?[ \t]-u[ \t]*=?[ \t]*`)
 	reCurlUserLong  = regexp.MustCompile(`(?i)\bcurl\b[^\r\n]*?[ \t]--user(?:[ \t]*=[ \t]*|[ \t]+)`)
 	reConnectionURI = regexp.MustCompile(`(?i)\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|mssql|sqlserver|clickhouse|oracle|jdbc:[a-z0-9]+|cockroachdb|neo4j(?:\+s)?|cassandra|couchdb|elasticsearch|memcached|influxdb)://[^\s'"<>\x60)\]]+`)
-	reKeyValueConn  = regexp.MustCompile(`(?i)[A-Za-z_][A-Za-z0-9 _-]*[ \t]*=[ \t]*[^;\r\n'"]+(?:;[ \t]*[A-Za-z_][A-Za-z0-9 _-]*[ \t]*=[ \t]*[^;\r\n'"]+)+`)
+	// Key-value connection strings start at a key token, never at arbitrary
+	// prose: only single-token keys and the common multi-word ADO.NET/JDBC key
+	// names are allowed, so a prose prefix ("connect using Server=...") is not
+	// absorbed into the first key.
+	reKeyValueConn = regexp.MustCompile(`(?i)(?:[A-Za-z_][A-Za-z0-9_.-]*|user[ \t]+id|user[ \t]+name|data[ \t]+source|network[ \t]+address|initial[ \t]+catalog|trust[ \t]+server[ \t]+certificate|integrated[ \t]+security|application[ \t]+name)[ \t]*=[ \t]*[^;\r\n'"]+(?:;[ \t]*(?:[A-Za-z_][A-Za-z0-9_.-]*|user[ \t]+id|user[ \t]+name|data[ \t]+source|network[ \t]+address|initial[ \t]+catalog|trust[ \t]+server[ \t]+certificate|integrated[ \t]+security|application[ \t]+name)[ \t]*=[ \t]*[^;\r\n'"]+)+`)
 	// Credentialed URLs: user:password@ (user may be empty), or token-only
 	// userinfo user@. Both are redacted whole as credentialed-url.
 	reCredentialedURL  = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://(?:[^/\s:@'"<>\x60]*:[^/\s@'"<>\x60]+|[^/\s:@'"<>\x60]+)@[^\s'"<>\x60)\]]+`)
@@ -93,11 +97,18 @@ func collectKnownFormats(text string, out *[]span) {
 		if start < 0 || end <= start || !looksLikeOpaqueToken(text[start:end]) {
 			continue
 		}
+		// A bracket wrapper must not turn an existing "[REDACTED:...]"
+		// placeholder into a redacted token.
+		if isBracketPlaceholderInterior(text, start) {
+			continue
+		}
+		start, end = expandBracketWrapper(text, start, end)
 		*out = append(*out, span{start, end, TypeBearerToken, tierKnownFormat, prioBearer})
 	}
 	for _, loc := range reBasicHeader.FindAllStringSubmatchIndex(text, -1) {
 		start, end := loc[2], loc[3]
-		if end > start {
+		if end > start && !isBracketPlaceholderInterior(text, start) {
+			start, end = expandBracketWrapper(text, start, end)
 			*out = append(*out, span{start, end, TypeBasicAuth, tierKnownFormat, prioBasicAuth})
 		}
 	}
@@ -110,6 +121,10 @@ func collectKnownFormats(text string, out *[]span) {
 		if !looksLikeBasicCredential(text[start:end]) {
 			continue
 		}
+		if isBracketPlaceholderInterior(text, start) {
+			continue
+		}
+		start, end = expandBracketWrapper(text, start, end)
 		*out = append(*out, span{start, end, TypeBasicAuth, tierKnownFormat, prioBasicAuth})
 	}
 
@@ -181,13 +196,32 @@ func looksLikeOpaqueToken(value string) bool {
 // looksLikeBasicCredential filters ordinary prose ("basic authentication")
 // and accepts base64-looking values, plus short all-lowercase tokens
 // (including hyphenated ones) that are not common auth-prose words.
+// isBracketPlaceholderInterior reports whether start is the first byte after a
+// '[' wrapper that opens one of our own [REDACTED:...] placeholder tokens, so
+// an optional bracket wrapper in an auth-scheme pattern never redacts a
+// placeholder's label.
+func isBracketPlaceholderInterior(text string, start int) bool {
+	return start > 0 && text[start-1] == '[' && strings.HasPrefix(text[start-1:], "[REDACTED:")
+}
+
+// expandBracketWrapper widens a matched token to include a balanced
+// square-bracket wrapper so "[token]" becomes "[REDACTED:type]" rather than
+// "[[REDACTED:type]]".
+func expandBracketWrapper(text string, start, end int) (int, int) {
+	if start > 0 && end < len(text) && text[start-1] == '[' && text[end] == ']' {
+		return start - 1, end + 1
+	}
+	return start, end
+}
+
 func looksLikeBasicCredential(value string) bool {
 	if len(value) < 8 {
 		return false
 	}
 	for i := 0; i < len(value); i++ {
 		c := value[i]
-		if (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || c == '+' || c == '/' || c == '=' {
+		if (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || c == '+' || c == '/' || c == '=' ||
+			c == '_' || c == '.' || c == '~' {
 			return true
 		}
 	}
@@ -241,22 +275,24 @@ var authSchemeProseWords = map[string]struct{}{
 
 // isConnectionKeyValue validates an ADO.NET/JDBC-style "Key=Value;..."
 // connection string: it must contain both a server/host endpoint key and a
-// password key.
+// credential key (password or username/user id/uid). Recall-first: a
+// connection string that names a user but omits the password is still a
+// connection string and is redacted whole so the username never survives raw.
 func isConnectionKeyValue(match string) bool {
-	hasEndpoint, hasPassword := false, false
+	hasEndpoint, hasCredential := false, false
 	for _, part := range strings.Split(match, ";") {
 		key, _, ok := strings.Cut(part, "=")
 		if !ok {
 			continue
 		}
-		switch strings.ToLower(strings.TrimSpace(key)) {
+		switch strings.ToLower(strings.Join(strings.Fields(key), " ")) {
 		case "server", "host", "data source", "datasource", "address", "addr", "network address", "hostname":
 			hasEndpoint = true
-		case "password", "pwd", "passwd":
-			hasPassword = true
+		case "password", "pwd", "passwd", "username", "user name", "user", "user id", "userid", "uid", "login":
+			hasCredential = true
 		}
 	}
-	return hasEndpoint && hasPassword
+	return hasEndpoint && hasCredential
 }
 
 // isPrivateIPv4 reports whether an IPv4-looking string is syntactically valid

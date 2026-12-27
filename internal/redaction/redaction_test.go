@@ -2257,6 +2257,352 @@ func TestRedactReviewCycleEightShapes(t *testing.T) {
 	}
 }
 
+func TestRedactReviewCycleNineShapes(t *testing.T) {
+	tests := []struct {
+		name       string
+		in         string
+		want       string
+		wantCounts map[Type]int
+	}{
+		// Finding 1: connection-string username leaks.
+		{
+			name:       "connection-string-prose-prefix-user-id-no-password",
+			in:         "Connect using synthetic Server=db07.example.net;User Id=synthuser9;",
+			want:       "Connect using synthetic [REDACTED:connection-string];",
+			wantCounts: map[Type]int{TypeConnectionString: 1},
+		},
+		{
+			name:       "connection-string-uid-without-password",
+			in:         "Server=db07.example.net;uid=synthuser9;",
+			want:       "[REDACTED:connection-string];",
+			wantCounts: map[Type]int{TypeConnectionString: 1},
+		},
+		{
+			name:       "connection-string-prose-prefixed-password",
+			in:         "Use the synthetic connection Server=db07.example.net;User Id=synthuser9;Password=synthpass9;",
+			want:       "Use the synthetic connection [REDACTED:connection-string];",
+			wantCounts: map[Type]int{TypeConnectionString: 1},
+		},
+		{
+			name:       "uid-assignment-username",
+			in:         "Synthetic example: uid=synthuser9",
+			want:       "Synthetic example: uid=[REDACTED:username]",
+			wantCounts: map[Type]int{TypeUsername: 1},
+		},
+		{
+			name:       "user-id-assignment-username",
+			in:         "Synthetic example: User Id=synthuser8",
+			want:       "Synthetic example: User Id=[REDACTED:username]",
+			wantCounts: map[Type]int{TypeUsername: 1},
+		},
+
+		// Finding 2: space-separated env/CLI assignment forms.
+		{
+			name:       "dockerfile-env-space",
+			in:         "ENV DB_PASSWORD synthpass9",
+			want:       "ENV DB_PASSWORD [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "dockerfile-env-tab",
+			in:         "ENV DB_PASSWORD\tsynthpass9",
+			want:       "ENV DB_PASSWORD\t[REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "setx-space-assignment",
+			in:         "setx DB_PASSWORD synthpass9",
+			want:       "setx DB_PASSWORD [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "powershell-set-space-assignment",
+			in:         "set DB_PASSWORD synthpass9",
+			want:       "set DB_PASSWORD [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "powershell-set-variable-name-value",
+			in:         "Set-Variable -Name DB_PASSWORD -Value synthpass9",
+			want:       "Set-Variable -Name DB_PASSWORD -Value [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "aws-configure-set-secret-access-key",
+			in:         "aws configure set aws_secret_access_key synthpass9 --profile synth",
+			want:       "aws configure set aws_secret_access_key [REDACTED:secret] --profile synth",
+			wantCounts: map[Type]int{TypeSecret: 1},
+		},
+		{
+			name:       "aws-configure-set-access-key-id",
+			in:         "aws configure set aws_access_key_id synthid9 --profile synth",
+			want:       "aws configure set aws_access_key_id [REDACTED:api-key] --profile synth",
+			wantCounts: map[Type]int{TypeAPIKey: 1},
+		},
+		{
+			name:       "gh-secret-set-body",
+			in:         "gh secret set DB_PASSWORD --body synthpass9",
+			want:       "gh secret set DB_PASSWORD --body [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "gh-secret-set-body-preserves-repo-flag",
+			in:         "gh secret set API_KEY --body synthtoken9 --repo synthetic/repo",
+			want:       "gh secret set API_KEY --body [REDACTED:api-key] --repo synthetic/repo",
+			wantCounts: map[Type]int{TypeAPIKey: 1},
+		},
+		{
+			name:       "keytool-storepass-and-keypass",
+			in:         "keytool -storepass synthpass9 -keypass synthkey9",
+			want:       "keytool -storepass [REDACTED:password] -keypass [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 2},
+		},
+		{
+			name:       "redis-cli-short-a-password",
+			in:         "redis-cli -a synthpass9 get synthkey",
+			want:       "redis-cli -a [REDACTED:password] get synthkey",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "redis-cli-long-pass-password",
+			in:         "redis-cli --pass synthpass9 get synthkey",
+			want:       "redis-cli --pass [REDACTED:password] get synthkey",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+
+		// Finding 3: next-line sensitive assignment refusal for all key styles.
+		{
+			name:       "next-line-unquoted-sensitive-assignment-refused",
+			in:         "password:\nusername=synthuser9",
+			want:       "password:\nusername=[REDACTED:username]",
+			wantCounts: map[Type]int{TypeUsername: 1},
+		},
+		{
+			name:       "next-line-single-quoted-sensitive-assignment-refused",
+			in:         "password:\n'username'=synthuser9",
+			want:       "password:\n'username'=[REDACTED:username]",
+			wantCounts: map[Type]int{TypeUsername: 1},
+		},
+		{
+			name:       "next-line-double-quoted-sensitive-assignment-refused",
+			in:         "password:\n\"username\"=synthuser9",
+			want:       "password:\n\"username\"=[REDACTED:username]",
+			wantCounts: map[Type]int{TypeUsername: 1},
+		},
+		{
+			name:       "next-line-placeholder-aware-assignment-preserved",
+			in:         "password:\nSERVICE2_PASSWORD=[REDACTED:password]",
+			want:       "password:\nSERVICE2_PASSWORD=[REDACTED:password]",
+			wantCounts: map[Type]int{},
+		},
+		{
+			name:       "phrase-next-line-placeholder-aware-assignment-preserved",
+			in:         "The password is:\nSERVICE2_PASSWORD=[REDACTED:password]",
+			want:       "The password is:\nSERVICE2_PASSWORD=[REDACTED:password]",
+			wantCounts: map[Type]int{},
+		},
+		{
+			name:       "next-line-different-type-sensitive-assignment",
+			in:         "The password is:\nAPI_KEY=synthkey9",
+			want:       "The password is:\nAPI_KEY=[REDACTED:api-key]",
+			wantCounts: map[Type]int{TypeAPIKey: 1},
+		},
+
+		// Finding 4: non-multiword phrases with 8+ content tokens converge.
+		{
+			name:       "phrase-username-eight-tokens",
+			in:         "the username is: meadow lantern cascade harbor timber willow granite saffron",
+			want:       "the username is: [REDACTED:username] [REDACTED:username]",
+			wantCounts: map[Type]int{TypeUsername: 2},
+		},
+		{
+			name:       "phrase-host-eight-tokens",
+			in:         "the host is: host01 host02 host03 host04 host05 host06 host07 host08 host09",
+			want:       "the host is: [REDACTED:hostname] [REDACTED:hostname]",
+			wantCounts: map[Type]int{TypeHostname: 2},
+		},
+		{
+			name:       "phrase-user-eight-tokens",
+			in:         "the user is alpha bravo charlie delta echo foxtrot golf hotel india",
+			want:       "the user is [REDACTED:username] [REDACTED:username]",
+			wantCounts: map[Type]int{TypeUsername: 2},
+		},
+		{
+			name:       "phrase-log-in-as-eight-tokens",
+			in:         "log in as user1 user2 user3 user4 user5 user6 user7 user8 user9",
+			want:       "log in as [REDACTED:username] [REDACTED:username]",
+			wantCounts: map[Type]int{TypeUsername: 2},
+		},
+		{
+			name:       "phrase-hostname-colon-eight-tokens",
+			in:         "hostname: host1 host2 host3 host4 host5 host6 host7 host8",
+			want:       "hostname: [REDACTED:hostname] [REDACTED:hostname]",
+			wantCounts: map[Type]int{TypeHostname: 2},
+		},
+
+		// Finding 5: bounded low/contrived edges.
+		{
+			name:       "unclosed-quote-assignment-line-end-fallback",
+			in:         "password=\"synthpass9",
+			want:       "password=\"[REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "unclosed-quote-next-line-fallback",
+			in:         "password:\n\"synthpass9",
+			want:       "password:\n\"[REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "unclosed-quote-phrase-fallback",
+			in:         "the password is \"synthpass9",
+			want:       "the password is \"[REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "unclosed-json-pair-fallback",
+			in:         "{\"password\": \"synthpass9",
+			want:       "{\"password\": \"[REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "unclosed-bracket-phrase-label",
+			in:         "the password for [the staging DB: synthpass9",
+			want:       "the password for [the staging DB: [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "nested-bracket-phrase-label",
+			in:         "the password for [[the staging DB]]: synthpass9",
+			want:       "the password for [[the staging DB]]: [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "xml-unclosed-comment-scans-rest",
+			in:         "<!-- <password>synthpass9</password>",
+			want:       "<!-- <password>[REDACTED:password]</password>",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "xml-missing-closing-tag-line-fallback",
+			in:         "<password>synthpass9",
+			want:       "<password>[REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "xml-mismatched-closing-tag-line-fallback",
+			in:         "<password>synthpass9</passwd>",
+			want:       "<password>[REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "xml-self-closing-sensitive-element-value-attr",
+			in:         "<password value=\"synthpass9\"/>",
+			want:       "<password value=\"[REDACTED:password]\"/>",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "xml-sensitive-attribute-on-non-sensitive-element",
+			in:         "<config secret=\"synthpass9\"/>",
+			want:       "<config secret=\"[REDACTED:secret]\"/>",
+			wantCounts: map[Type]int{TypeSecret: 1},
+		},
+		{
+			name:       "bearer-quoted-header-token",
+			in:         "Authorization: Bearer \"winter7token\"",
+			want:       "Authorization: Bearer \"[REDACTED:bearer-token]\"",
+			wantCounts: map[Type]int{TypeBearerToken: 1},
+		},
+		{
+			name:       "bearer-quoted-bare-token",
+			in:         "Bearer \"winter7token\"",
+			want:       "Bearer \"[REDACTED:bearer-token]\"",
+			wantCounts: map[Type]int{TypeBearerToken: 1},
+		},
+		{
+			name:       "bearer-bracket-wrapped-token",
+			in:         "Bearer [winter7token]",
+			want:       "Bearer [REDACTED:bearer-token]",
+			wantCounts: map[Type]int{TypeBearerToken: 1},
+		},
+		{
+			name:       "bearer-angle-wrapped-token",
+			in:         "Bearer <winter7token>",
+			want:       "Bearer <[REDACTED:bearer-token]>",
+			wantCounts: map[Type]int{TypeBearerToken: 1},
+		},
+		{
+			name:       "bearer-bracket-placeholder-preserved",
+			in:         "Bearer [REDACTED:bearer-token]",
+			want:       "Bearer [REDACTED:bearer-token]",
+			wantCounts: map[Type]int{},
+		},
+		{
+			name:       "basic-quoted-header-token",
+			in:         "Authorization: Basic \"dXNlcjpwYXNz\"",
+			want:       "Authorization: Basic \"[REDACTED:basic-auth]\"",
+			wantCounts: map[Type]int{TypeBasicAuth: 1},
+		},
+		{
+			name:       "basic-quoted-bare-token",
+			in:         "Basic \"dXNlcjpwYXNz\"",
+			want:       "Basic \"[REDACTED:basic-auth]\"",
+			wantCounts: map[Type]int{TypeBasicAuth: 1},
+		},
+		{
+			name:       "basic-bracket-wrapped-token",
+			in:         "Basic [dXNlcjpwYXNz]",
+			want:       "Basic [REDACTED:basic-auth]",
+			wantCounts: map[Type]int{TypeBasicAuth: 1},
+		},
+		{
+			name:       "basic-underscore-token",
+			in:         "Basic winter_token",
+			want:       "Basic [REDACTED:basic-auth]",
+			wantCounts: map[Type]int{TypeBasicAuth: 1},
+		},
+		{
+			name:       "basic-dot-token",
+			in:         "Basic winter.token",
+			want:       "Basic [REDACTED:basic-auth]",
+			wantCounts: map[Type]int{TypeBasicAuth: 1},
+		},
+		{
+			name:       "basic-underscore-header-token",
+			in:         "Authorization: Basic winter_token",
+			want:       "Authorization: Basic [REDACTED:basic-auth]",
+			wantCounts: map[Type]int{TypeBasicAuth: 1},
+		},
+		{
+			name:       "basic-bracket-placeholder-preserved",
+			in:         "Basic [REDACTED:basic-auth]",
+			want:       "Basic [REDACTED:basic-auth]",
+			wantCounts: map[Type]int{},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Redact(tt.in)
+			if err != nil {
+				t.Fatalf("Redact(%q) error = %v", tt.in, err)
+			}
+			if got.Text != tt.want {
+				t.Fatalf("Redact(%q)\n got: %q\nwant: %q", tt.in, got.Text, tt.want)
+			}
+			if !reflect.DeepEqual(got.Counts, tt.wantCounts) {
+				t.Fatalf("Counts = %v, want %v", got.Counts, tt.wantCounts)
+			}
+			again, err := Redact(got.Text)
+			if err != nil {
+				t.Fatalf("Redact(redacted) error = %v", err)
+			}
+			if again.Text != got.Text || again.Total() != 0 {
+				t.Fatalf("not idempotent:\n first: %q\nsecond: %q counts=%v", got.Text, again.Text, again.Counts)
+			}
+		})
+	}
+}
+
 func FuzzRedactIdempotent(f *testing.F) {
 	seeds := []string{
 		"the password is: alpha beta [REDACTED:password] gamma",
@@ -2291,6 +2637,47 @@ func FuzzRedactIdempotent(f *testing.F) {
 		"the host is [REDACTED:hostname] meadow",
 		"password: [REDACTED:password] winter meadow lantern",
 		"api_key=[REDACTED:api-key]&page=2",
+		"Connect using synthetic Server=db07.example.net;User Id=synthuser9;",
+		"Server=db07.example.net;uid=synthuser9;",
+		"Use the synthetic connection Server=db07.example.net;User Id=synthuser9;Password=synthpass9;",
+		"ENV DB_PASSWORD synthpass9",
+		"ENV DB_PASSWORD\tsynthpass9",
+		"setx DB_PASSWORD synthpass9",
+		"set DB_PASSWORD synthpass9",
+		"Set-Variable -Name DB_PASSWORD -Value synthpass9",
+		"aws configure set aws_secret_access_key synthpass9 --profile synth",
+		"gh secret set DB_PASSWORD --body synthpass9",
+		"keytool -storepass synthpass9 -keypass synthkey9",
+		"redis-cli -a synthpass9 get synthkey",
+		"redis-cli --pass synthpass9 get synthkey",
+		"password:\nusername=synthuser9",
+		"password:\n'username'=synthuser9",
+		"password:\n\"username\"=synthuser9",
+		"password:\nSERVICE2_PASSWORD=[REDACTED:password]",
+		"The password is:\nSERVICE2_PASSWORD=[REDACTED:password]",
+		"The password is:\nAPI_KEY=synthkey9",
+		"the username is: meadow lantern cascade harbor timber willow granite saffron",
+		"the host is: host01 host02 host03 host04 host05 host06 host07 host08 host09",
+		"log in as user1 user2 user3 user4 user5 user6 user7 user8 user9",
+		"hostname: host1 host2 host3 host4 host5 host6 host7 host8",
+		"password=\"synthpass9",
+		"password:\n\"synthpass9",
+		"the password is \"synthpass9",
+		"{\"password\": \"synthpass9",
+		"the password for [the staging DB: synthpass9",
+		"the password for [[the staging DB]]: synthpass9",
+		"<!-- <password>synthpass9</password>",
+		"<password>synthpass9",
+		"<password>synthpass9</passwd>",
+		"<password value=\"synthpass9\"/>",
+		"<config secret=\"synthpass9\"/>",
+		"Authorization: Bearer \"winter7token\"",
+		"Bearer [winter7token]",
+		"Authorization: Basic \"dXNlcjpwYXNz\"",
+		"Basic winter_token",
+		"Basic winter.token",
+		"Bearer [REDACTED:bearer-token]",
+		"Basic [REDACTED:basic-auth]",
 	}
 	for _, seed := range seeds {
 		f.Add(seed)
