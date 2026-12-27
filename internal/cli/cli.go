@@ -230,8 +230,13 @@ Usage:
 
 Installed hook shims call these during git commit and git push. They are
 warn-only: warnings go to stderr and the commands always exit 0 so commits and
-pushes are never blocked. Normal use is through promptreceipts init, not by
-invoking this directly.
+pushes are never blocked. Commit hooks (commit-msg and post-commit) are bounded
+by a hard 5s internal commit-path timeout: a slow hook warns once, stops work
+promptly and exits 0 (the commit succeeds without a new trailer/note) rather
+than stalling the commit; the timeout will become configurable in issue #28.
+Commit hooks make no network calls; org rules come from the per-clone cache and
+the pre-push notes push (network by design) is not on the commit path. Normal
+use is through promptreceipts init, not by invoking this directly.
 
 Transport details: docs/transport.md`,
 	},

@@ -1,6 +1,7 @@
 package rulelayers
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,7 +34,20 @@ type Loaded struct {
 // LoadForRepo loads the layered custom rules for a git repository using its
 // root and its common git dir (shared across linked worktrees).
 func LoadForRepo(r gitutil.Repo) Loaded {
-	return Load(r.Root, r.CommonGitDir())
+	return LoadForRepoContext(context.Background(), r)
+}
+
+// LoadForRepoContext is LoadForRepo with cancellation for the commit-path hook
+// timeout. Org rules are always served from the per-clone cache here; no
+// network fetch happens on this path (refresh happens only in init). When the
+// context is already expired it returns no rules and no warnings so the hook
+// reports only its timeout banner, not a misleading missing-layer warning.
+func LoadForRepoContext(ctx context.Context, r gitutil.Repo) Loaded {
+	commonGitDir := r.CommonGitDirContext(ctx)
+	if ctx.Err() != nil {
+		return Loaded{}
+	}
+	return Load(r.Root, commonGitDir)
 }
 
 // Load loads repo rules, then org rules (from the per-clone cache pointed to

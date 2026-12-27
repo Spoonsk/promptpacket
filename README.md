@@ -82,7 +82,11 @@ network traffic is the git/forge traffic your configured workflow requires:
   skip one push with `PROMPTRECEIPTS_PRE_PUSH_ACTIVE=1`).
 
 The `commit-msg` and `post-commit` hooks, redaction, `extract`, `review-table`
-and `rules` run locally without network access. The example PR pipelines under
+and `rules` run locally without network access (org rules are served from the
+per-clone cache; refresh stays in `init`). Commit hooks are also bounded by a
+hard 5s internal timeout per hook: a stuck hook warns once and exits 0 rather
+than stalling the commit ([docs/transport.md](docs/transport.md#commit-path-performance-budget-issue-27)).
+The example PR pipelines under
 `examples/` and the canary under `canary/` call forge APIs when run, but they
 are copy-and-own CI examples and test tooling, not part of the binary's
 runtime.

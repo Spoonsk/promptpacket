@@ -1,6 +1,7 @@
 package gitutil
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -8,9 +9,17 @@ import (
 
 // NotesRefExists reports whether a notes ref exists in this clone.
 func (r Repo) NotesRefExists(ref string) (bool, error) {
-	_, _, err := r.Run("show-ref", "--verify", "--quiet", ref)
+	return r.NotesRefExistsContext(context.Background(), ref)
+}
+
+// NotesRefExistsContext is NotesRefExists with cancellation.
+func (r Repo) NotesRefExistsContext(ctx context.Context, ref string) (bool, error) {
+	_, _, err := r.RunContext(ctx, "show-ref", "--verify", "--quiet", ref)
 	if err == nil {
 		return true, nil
+	}
+	if ctx.Err() != nil {
+		return false, ctx.Err()
 	}
 	if ExitCode(err) == 1 {
 		return false, nil
@@ -22,15 +31,23 @@ func (r Repo) NotesRefExists(ref string) (bool, error) {
 // false when the notes ref is absent or the commit has no note. A note body
 // is returned verbatim (git notes stores a trailing newline).
 func (r Repo) ReadNote(ref, commit string) (body []byte, exists bool, err error) {
-	refExists, err := r.NotesRefExists(ref)
+	return r.ReadNoteContext(context.Background(), ref, commit)
+}
+
+// ReadNoteContext is ReadNote with cancellation.
+func (r Repo) ReadNoteContext(ctx context.Context, ref, commit string) (body []byte, exists bool, err error) {
+	refExists, err := r.NotesRefExistsContext(ctx, ref)
 	if err != nil {
 		return nil, false, err
 	}
 	if !refExists {
 		return nil, false, nil
 	}
-	out, stderr, err := r.Run("notes", "--ref="+ref, "list", commit)
+	out, stderr, err := r.RunContext(ctx, "notes", "--ref="+ref, "list", commit)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, false, ctx.Err()
+		}
 		msg := strings.ToLower(string(stderr))
 		if ExitCode(err) == 1 && (strings.Contains(msg, "no note found") || strings.Contains(msg, "no note")) {
 			return nil, false, nil
@@ -44,8 +61,11 @@ func (r Repo) ReadNote(ref, commit string) (body []byte, exists bool, err error)
 	if oid == "" {
 		return nil, false, nil
 	}
-	blob, _, err := r.Run("cat-file", "blob", oid)
+	blob, _, err := r.RunContext(ctx, "cat-file", "blob", oid)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, false, ctx.Err()
+		}
 		return nil, false, err
 	}
 	return blob, true, nil
@@ -54,10 +74,15 @@ func (r Repo) ReadNote(ref, commit string) (body []byte, exists bool, err error)
 // WriteNote replaces the note for commit under ref with body (via stdin, -F
 // -). The note ref is created on first write.
 func (r Repo) WriteNote(ref, commit string, body []byte) error {
+	return r.WriteNoteContext(context.Background(), ref, commit, body)
+}
+
+// WriteNoteContext is WriteNote with cancellation.
+func (r Repo) WriteNoteContext(ctx context.Context, ref, commit string, body []byte) error {
 	if len(body) == 0 {
 		return errors.New("refusing to write an empty note body")
 	}
-	_, stderr, err := r.RunInput(body, "notes", "--ref="+ref, "add", "-f", "-F", "-", commit)
+	_, stderr, err := r.RunInputContext(ctx, body, "notes", "--ref="+ref, "add", "-f", "-F", "-", commit)
 	if err != nil {
 		return fmt.Errorf("git notes add failed: %w", err)
 	}

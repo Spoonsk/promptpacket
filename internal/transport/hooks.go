@@ -2,11 +2,14 @@ package transport
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/Spoonsk/promptreceipts/internal/gitutil"
 	"github.com/Spoonsk/promptreceipts/internal/logschema"
@@ -21,11 +24,45 @@ func warn(w io.Writer, format string, args ...any) {
 	fmt.Fprintf(w, "promptreceipts: warning: "+format+"\n", args...)
 }
 
+// hookTimedOut reports whether a hook run hit its internal timeout (or its
+// context was canceled). The hook wrapper then prints one value-free timeout
+// warning and returns nil so the installed shim exits 0 and the commit/push
+// continues. No prompt text, secrets, entry content or config values are ever
+// included.
+func hookTimedOut(ctx context.Context, err error) bool {
+	if ctx.Err() != nil {
+		return true
+	}
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
+}
+
+// contextErr prefers the context error when cancellation killed a git child,
+// so callers can distinguish a timeout from an ordinary git failure.
+func contextErr(ctx context.Context, err error) error {
+	if err != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
+}
+
+// hookTimeoutWarning is the loud, value-free banner printed when the hard
+// internal hook timeout fires. Semantics: the hook stops promptly, the commit
+// still succeeds, and no new trailer/note is attached by the timed-out run.
+func hookTimeoutWarning(hookName string, timeout time.Duration) string {
+	switch hookName {
+	case "commit-msg":
+		return fmt.Sprintf("commit-msg hook exceeded the %s internal commit-path timeout; this run stopped promptly before writing any promptreceipts trailer (the commit message is unchanged and the commit succeeds; warn-only)", timeout)
+	default:
+		return fmt.Sprintf("post-commit hook exceeded the %s internal commit-path timeout; this run stopped promptly and did not complete the note attach (an existing note is not rewritten by this run, pending entries may remain in the spool for the next commit, and the commit already succeeded; warn-only)", timeout)
+	}
+}
+
 // loadRuleLayers loads repo/org/local custom rules for the transport defensive
 // redaction pass and surfaces every layer warning loudly on stderr. Failures
-// are warn-only: built-in rules still run and commits are never blocked.
-func loadRuleLayers(r gitutil.Repo, stderr io.Writer) []*redaction.RuleSet {
-	loaded := rulelayers.LoadForRepo(r)
+// are warn-only: built-in rules still run and commits are never blocked. Org
+// rules are served from the per-clone cache only; no network call happens here.
+func loadRuleLayersContext(ctx context.Context, r gitutil.Repo, stderr io.Writer) []*redaction.RuleSet {
+	loaded := rulelayers.LoadForRepoContext(ctx, r)
 	for _, w := range loaded.Warnings {
 		warn(stderr, "%s", w)
 	}
@@ -39,22 +76,26 @@ func shortSHA(sha string) string {
 	return sha
 }
 
-func commentPrefixOf(r gitutil.Repo) string {
-	if v, err := r.RunString("config", "--get", "core.commentString"); err == nil {
+func commentPrefixOfContext(ctx context.Context, r gitutil.Repo) (string, error) {
+	if v, err := r.RunStringContext(ctx, "config", "--get", "core.commentString"); err == nil {
 		v = strings.TrimSpace(v)
 		if v != "" && v != "auto" {
-			return v
+			return v, nil
 		}
+	} else if ctx.Err() != nil {
+		return "", ctx.Err()
 	}
-	if v, err := r.RunString("config", "--get", "core.commentChar"); err == nil {
+	if v, err := r.RunStringContext(ctx, "config", "--get", "core.commentChar"); err == nil {
 		v = strings.TrimSpace(v)
 		if v != "" && v != "auto" {
 			if runes := []rune(v); len(runes) > 0 {
-				return string(runes[0])
+				return string(runes[0]), nil
 			}
 		}
+	} else if ctx.Err() != nil {
+		return "", ctx.Err()
 	}
-	return "#"
+	return "#", nil
 }
 
 // HookCommitMsg is the git commit-msg hook: it appends the identifier trailer
@@ -68,15 +109,45 @@ func HookCommitMsg(r gitutil.Repo, msgFile string, stderr io.Writer) error {
 }
 
 // HookCommitMsgWithOptions is HookCommitMsg with injectable seams for tests
-// (a fixed clock so stale/future-skew filter decisions are deterministic).
+// (a fixed clock so stale/future-skew filter decisions are deterministic, a
+// timeout override and a phase seam for timeout tests). The run is bounded by
+// HookOptions.hookTimeout() (DefaultHookTimeout = 5s when unset).
 func HookCommitMsgWithOptions(r gitutil.Repo, msgFile string, stderr io.Writer, opts HookOptions) error {
-	rules := loadRuleLayers(r, stderr)
+	timeout := opts.hookTimeout()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	err := hookCommitMsg(ctx, r, msgFile, stderr, opts)
+	if err == nil {
+		return nil
+	}
+	if hookTimedOut(ctx, err) {
+		warn(stderr, "%s", hookTimeoutWarning("commit-msg", timeout))
+		return nil
+	}
+	return err
+}
+
+// hookCommitMsg is the cancellable implementation behind HookCommitMsgWithOptions.
+// It only writes the commit message file once, after git interpret-trailers has
+// succeeded on the in-memory candidate, so cancellation/timeout leaves the
+// message untouched (no partial strip/trailer write).
+func hookCommitMsg(ctx context.Context, r gitutil.Repo, msgFile string, stderr io.Writer, opts HookOptions) error {
+	if err := opts.step(ctx, "commit-msg:start"); err != nil {
+		return err
+	}
+	rules := loadRuleLayersContext(ctx, r, stderr)
+	if err := opts.step(ctx, "commit-msg:spool"); err != nil {
+		return err
+	}
 	entries, _, err := ReadPending(r)
 	if err != nil {
 		return nil // post-commit reports spool problems (single banner)
 	}
 	if len(entries) == 0 {
 		return nil
+	}
+	if err := opts.step(ctx, "commit-msg:merge"); err != nil {
+		return err
 	}
 	if mergeInProgress(r) {
 		// Git invokes commit-msg but not post-commit for an automatic merge
@@ -87,10 +158,19 @@ func HookCommitMsgWithOptions(r gitutil.Repo, msgFile string, stderr io.Writer, 
 		return nil
 	}
 	now := opts.currentTime()
-	filterCfg := loadFilterConfig(r)
+	if err := opts.step(ctx, "commit-msg:filter"); err != nil {
+		return err
+	}
+	filterCfg := loadFilterConfigContext(ctx, r)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	kept, _ := filterPendingEntries(entries, filterCfg.Excluded, now)
 	if len(kept) == 0 {
 		return nil // post-commit warns about filtered entries and drains
+	}
+	if err := opts.step(ctx, "commit-msg:normalize"); err != nil {
+		return err
 	}
 	normalized, _, err := NormalizeEntriesWithRules(kept, rules...)
 	if err != nil {
@@ -99,12 +179,24 @@ func HookCommitMsgWithOptions(r gitutil.Repo, msgFile string, stderr io.Writer, 
 	if len(normalized) == 0 {
 		return nil
 	}
-	normalized = AttributeBranchesAt(r, normalized, "", now)
+	if err := opts.step(ctx, "commit-msg:attribute"); err != nil {
+		return err
+	}
+	normalized, err = AttributeBranchesAtContext(ctx, r, normalized, "", now)
+	if err != nil {
+		return err
+	}
+	if err := opts.step(ctx, "commit-msg:encode"); err != nil {
+		return err
+	}
 	body, err := logschema.EncodeContainer(normalized)
 	if err != nil {
 		return err
 	}
 	trailerLines := BuildTrailerLines(normalized, body)
+	if err := opts.step(ctx, "commit-msg:message"); err != nil {
+		return err
+	}
 
 	absMsg, err := filepath.Abs(msgFile)
 	if err != nil {
@@ -119,29 +211,42 @@ func HookCommitMsgWithOptions(r gitutil.Repo, msgFile string, stderr io.Writer, 
 		return err
 	}
 	content := string(original)
-	if !HasCommitMessageContent(content, commentPrefixOf(r)) {
+	commentPrefix, err := commentPrefixOfContext(ctx, r)
+	if err != nil {
+		return err
+	}
+	if !HasCommitMessageContent(content, commentPrefix) {
 		// Empty message: let git abort as usual instead of turning the trailer
 		// into a commit message.
 		return nil
 	}
-	stripped := content
-	if HasPromptreceiptsTrailer(content) {
-		stripped = StripPromptreceiptsTrailers(content)
-		if err := os.WriteFile(absMsg, []byte(stripped), info.Mode().Perm()); err != nil {
-			return err
-		}
+	if err := opts.step(ctx, "commit-msg:write"); err != nil {
+		return err
 	}
-	args := []string{"interpret-trailers", "--in-place"}
+	candidate := content
+	if HasPromptreceiptsTrailer(content) {
+		candidate = StripPromptreceiptsTrailers(content)
+	}
+	args := []string{"interpret-trailers"}
 	for _, line := range trailerLines {
 		args = append(args, "--trailer", line)
 	}
-	args = append(args, absMsg)
-	if _, _, err := r.Run(args...); err != nil {
-		// Restore the original message and let the commit proceed without a
-		// trailer; post-commit still attaches the note and warns about the
-		// missing trailer.
-		_ = os.WriteFile(absMsg, original, info.Mode().Perm())
+	out, _, err := r.RunInputContext(ctx, []byte(candidate), args...)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		// Let the commit proceed without a trailer; post-commit still attaches
+		// the note and warns about the missing trailer.
 		warn(stderr, "could not add promptreceipts trailer to the commit message; commit continues without a trailer")
+		return nil
+	}
+	if err := opts.step(ctx, "commit-msg:commit"); err != nil {
+		return err
+	}
+	if err := os.WriteFile(absMsg, out, info.Mode().Perm()); err != nil {
+		_ = os.WriteFile(absMsg, original, info.Mode().Perm())
+		warn(stderr, "could not write the promptreceipts trailer to the commit message; commit continues without a trailer")
 		return nil
 	}
 	return nil
@@ -157,10 +262,36 @@ func HookPostCommit(r gitutil.Repo, stderr io.Writer) error {
 }
 
 // HookPostCommitWithOptions is HookPostCommit with injectable seams for tests.
+// The run is bounded by HookOptions.hookTimeout() (DefaultHookTimeout = 5s
+// when unset); a timeout warns once and returns nil (exit 0).
 func HookPostCommitWithOptions(r gitutil.Repo, stderr io.Writer, opts HookOptions) error {
-	rules := loadRuleLayers(r, stderr)
-	message, err := r.RunString("log", "-1", "--format=%B", "HEAD")
+	timeout := opts.hookTimeout()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	err := hookPostCommit(ctx, r, stderr, opts)
+	if err == nil {
+		return nil
+	}
+	if hookTimedOut(ctx, err) {
+		warn(stderr, "%s", hookTimeoutWarning("post-commit", timeout))
+		return nil
+	}
+	return err
+}
+
+func hookPostCommit(ctx context.Context, r gitutil.Repo, stderr io.Writer, opts HookOptions) error {
+	if err := opts.step(ctx, "post-commit:start"); err != nil {
+		return err
+	}
+	rules := loadRuleLayersContext(ctx, r, stderr)
+	if err := opts.step(ctx, "post-commit:message"); err != nil {
+		return err
+	}
+	message, err := r.RunStringContext(ctx, "log", "-1", "--format=%B", "HEAD")
 	if err != nil {
+		return contextErr(ctx, err)
+	}
+	if err := opts.step(ctx, "post-commit:spool"); err != nil {
 		return err
 	}
 	entries, exists, readErr := ReadPending(r)
@@ -173,9 +304,12 @@ func HookPostCommitWithOptions(r gitutil.Repo, stderr io.Writer, opts HookOption
 	var commit string
 	var isMerge bool
 	if sequenceKind != "" || len(entries) > 0 {
-		commit, isMerge, err = headCommitAndMerge(r)
-		if err != nil {
+		if err := opts.step(ctx, "post-commit:head"); err != nil {
 			return err
+		}
+		commit, isMerge, err = headCommitAndMergeContext(ctx, r)
+		if err != nil {
+			return contextErr(ctx, err)
 		}
 	}
 	if len(entries) == 0 {
@@ -183,14 +317,20 @@ func HookPostCommitWithOptions(r gitutil.Repo, stderr io.Writer, opts HookOption
 			// Git's rebase note rewrite copies source notes after the hook, so
 			// a copied trailer without a note already present at hook time is
 			// normal; only flag a genuinely missing copied log/trailer pairing.
-			hasNote := headNotePresent(r, commit)
+			hasNote, err := headNotePresentContext(ctx, r, commit)
+			if err != nil {
+				return err
+			}
 			if !trailerPresent && !hasNote {
 				warn(stderr, "no prompt log attached to this commit: no pending entries were captured and no promptreceipts trailer is present (capture/redaction missing or not running; commit succeeded; PR will show no prompt log attached)")
 			} else if !trailerPresent && hasNote {
 				warn(stderr, "%s", sequenceCopiedStateWarning(sequenceKind, false, true))
 			}
 		} else if sequenceKind != "" {
-			hasNote := headNotePresent(r, commit)
+			hasNote, err := headNotePresentContext(ctx, r, commit)
+			if err != nil {
+				return err
+			}
 			switch {
 			case trailerPresent && !hasNote:
 				warn(stderr, "%s", sequenceCopiedStateWarning(sequenceKind, true, false))
@@ -211,6 +351,9 @@ func HookPostCommitWithOptions(r gitutil.Repo, stderr io.Writer, opts HookOption
 		}
 		return nil
 	}
+	if err := opts.step(ctx, "post-commit:sequence"); err != nil {
+		return err
+	}
 	if sequenceKind != "" {
 		// Git runs post-commit but not commit-msg for an automatic cherry-pick,
 		// revert or rebase-pick commit: attaching pending entries here would
@@ -218,7 +361,10 @@ func HookPostCommitWithOptions(r gitutil.Repo, stderr io.Writer, opts HookOption
 		// rewritten from the source commit). Skip attach and keep the spool
 		// pending for the next ordinary commit.
 		warn(stderr, "%s", sequencePendingWarning(sequenceKind, len(entries)))
-		hasNote := headNotePresent(r, commit)
+		hasNote, err := headNotePresentContext(ctx, r, commit)
+		if err != nil {
+			return err
+		}
 		if w := sequenceCopiedStateWarning(sequenceKind, trailerPresent, hasNote); w != "" {
 			warn(stderr, "%s", w)
 		}
@@ -234,7 +380,13 @@ func HookPostCommitWithOptions(r gitutil.Repo, stderr io.Writer, opts HookOption
 		return nil
 	}
 	now := opts.currentTime()
-	filterCfg := loadFilterConfig(r)
+	if err := opts.step(ctx, "post-commit:filter"); err != nil {
+		return err
+	}
+	filterCfg := loadFilterConfigContext(ctx, r)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	kept, report := filterPendingEntries(entries, filterCfg.Excluded, now)
 	if len(kept) == 0 {
 		for _, w := range filterWarnings(report, filterCfg) {
@@ -249,6 +401,9 @@ func HookPostCommitWithOptions(r gitutil.Repo, stderr io.Writer, opts HookOption
 			warn(stderr, "could not clear pending spool after skipping filtered entries: %v", err)
 		}
 		return nil
+	}
+	if err := opts.step(ctx, "post-commit:normalize"); err != nil {
+		return err
 	}
 	normalized, redactionSummary, err := NormalizeEntriesWithRules(kept, rules...)
 	if err != nil {
@@ -265,19 +420,34 @@ func HookPostCommitWithOptions(r gitutil.Repo, stderr io.Writer, opts HookOption
 	// reflog event excluded, so it produces identical fields/note body to what
 	// commit-msg hashed into the trailer (including the shared future-skew
 	// clock guard).
-	normalized = AttributeBranchesAt(r, normalized, commit, now)
+	if err := opts.step(ctx, "post-commit:attribute"); err != nil {
+		return err
+	}
+	normalized, err = AttributeBranchesAtContext(ctx, r, normalized, commit, now)
+	if err != nil {
+		return err
+	}
+	if err := opts.step(ctx, "post-commit:encode"); err != nil {
+		return err
+	}
 	body, err := logschema.EncodeContainer(normalized)
 	if err != nil {
 		warn(stderr, "could not encode prompt log entries; no prompt log attached to this commit: %v (commit succeeded)", err)
 		return nil
 	}
-	existing, exists, err := r.ReadNote(logschema.NoteRef, commit)
+	if err := opts.step(ctx, "post-commit:read-note"); err != nil {
+		return err
+	}
+	existing, noteExists, err := r.ReadNoteContext(ctx, logschema.NoteRef, commit)
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		warn(stderr, "could not read existing prompt log note on %s; no note attached (commit succeeded)", shortSHA(commit))
 		return nil
 	}
 	noteBody := body
-	if exists && len(bytes.TrimSpace(existing)) > 0 {
+	if noteExists && len(bytes.TrimSpace(existing)) > 0 {
 		// Preserve an existing note (e.g. a re-run or user edit) by
 		// concatenating containers, the same shape native notes concatenation
 		// produces; the extractor parses the stream and deduplicates triples.
@@ -285,10 +455,26 @@ func HookPostCommitWithOptions(r gitutil.Repo, stderr io.Writer, opts HookOption
 		combined = append(combined, body...)
 		noteBody = combined
 	}
-	if err := r.WriteNote(logschema.NoteRef, commit, noteBody); err != nil {
+	commitBranch, err := currentBranchNameContext(ctx, r)
+	if err != nil {
+		return err
+	}
+	if err := opts.step(ctx, "post-commit:write-note"); err != nil {
+		return err
+	}
+	// Commit point: the note write is the only mutation that must not be
+	// interrupted once started; if cancellation kills git the note is not
+	// written and the spool remains for the next commit.
+	if err := r.WriteNoteContext(ctx, logschema.NoteRef, commit, noteBody); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		warn(stderr, "could not attach prompt log note to commit %s; pending entries were left for the next commit (commit succeeded)", shortSHA(commit))
 		return nil
 	}
+	// After a successful note write, drain the spool and print value-free
+	// warnings without additional timeout checkpoints so a note never lands
+	// without clearing the consumed spool.
 	if err := ConsumePending(r); err != nil {
 		warn(stderr, "prompt log note attached to commit %s but the pending spool could not be cleared: %v", shortSHA(commit), err)
 	}
@@ -298,7 +484,7 @@ func HookPostCommitWithOptions(r gitutil.Repo, stderr io.Writer, opts HookOption
 	if redactionSummary != "" {
 		warn(stderr, "transport redaction replaced sensitive text in pending entries before storing (%s); capture should have redacted already", redactionSummary)
 	}
-	if branchWarning := branchAttributionWarning(normalized, currentBranchName(r)); branchWarning != "" {
+	if branchWarning := branchAttributionWarning(normalized, commitBranch); branchWarning != "" {
 		warn(stderr, "%s", branchWarning)
 	}
 	trailers := ParseTrailers(message)
@@ -316,12 +502,12 @@ func HookPostCommitWithOptions(r gitutil.Repo, stderr io.Writer, opts HookOption
 	return nil
 }
 
-// headCommitAndMerge resolves HEAD and reports whether it is a merge commit
-// (more than one parent) in a single git invocation.
-func headCommitAndMerge(r gitutil.Repo) (string, bool, error) {
-	out, err := r.RunString("rev-list", "--parents", "-n", "1", "HEAD")
+// headCommitAndMergeContext resolves HEAD and reports whether it is a merge
+// commit (more than one parent) in a single git invocation.
+func headCommitAndMergeContext(ctx context.Context, r gitutil.Repo) (string, bool, error) {
+	out, err := r.RunStringContext(ctx, "rev-list", "--parents", "-n", "1", "HEAD")
 	if err != nil {
-		return "", false, err
+		return "", false, contextErr(ctx, err)
 	}
 	fields := strings.Fields(out)
 	if len(fields) == 0 {
@@ -403,15 +589,18 @@ func rebaseInProgress(r gitutil.Repo) bool {
 	return err == nil
 }
 
-func headNotePresent(r gitutil.Repo, commit string) bool {
+func headNotePresentContext(ctx context.Context, r gitutil.Repo, commit string) (bool, error) {
 	if commit == "" {
-		return false
+		return false, nil
 	}
-	_, exists, err := r.ReadNote(logschema.NoteRef, commit)
+	_, exists, err := r.ReadNoteContext(ctx, logschema.NoteRef, commit)
 	if err != nil {
-		return false
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		return false, nil
 	}
-	return exists
+	return exists, nil
 }
 
 func sequencePendingWarning(kind string, count int) string {

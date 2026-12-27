@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -70,12 +71,40 @@ func AttributeBranches(r gitutil.Repo, entries []logschema.Entry, excludeHeadCom
 // to guess a branch, resolving to explicit unknown unless they already carry
 // an explicit branchBasis. The injected clock keeps tests deterministic.
 func AttributeBranchesAt(r gitutil.Repo, entries []logschema.Entry, excludeHeadCommit string, now time.Time) []logschema.Entry {
+	out, _ := AttributeBranchesAtContext(context.Background(), r, entries, excludeHeadCommit, now)
+	return out
+}
+
+// AttributeBranchesAtContext is AttributeBranchesAt with cancellation for the
+// commit-path hook timeout (issue #27). Its git lookups (rev-parse,
+// symbolic-ref, for-each-ref) are context-aware and bounded by the pending
+// entry count, local branch count and this worktree's HEAD reflog; no commit
+// history is scanned.
+func AttributeBranchesAtContext(ctx context.Context, r gitutil.Repo, entries []logschema.Entry, excludeHeadCommit string, now time.Time) ([]logschema.Entry, error) {
 	if len(entries) == 0 {
-		return make([]logschema.Entry, 0)
+		return make([]logschema.Entry, 0), nil
 	}
-	stateNow := currentBranchName(r)
-	localBranches := localBranchNames(r)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	stateNow, err := currentBranchNameContext(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	localBranches, err := localBranchNamesContext(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	events, reflogOK, droppedOrphanStart := readWorktreeHeadReflog(r, excludeHeadCommit)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if droppedOrphanStart {
 		// Pre-commit HEAD was unborn on the orphan branch; the branch ref did
 		// not exist yet, and the current branch/ref must not leak backwards.
@@ -84,7 +113,7 @@ func AttributeBranchesAt(r gitutil.Repo, entries []logschema.Entry, excludeHeadC
 		}
 		stateNow = ""
 	}
-	return attributeEntriesFromReflogAt(entries, events, reflogOK, stateNow, localBranches, now)
+	return attributeEntriesFromReflogAt(entries, events, reflogOK, stateNow, localBranches, now), nil
 }
 
 // attributeEntriesFromReflog is the pure attribution core shared by
@@ -175,36 +204,46 @@ func branchAttributionWarning(entries []logschema.Entry, commitBranch string) st
 	return b.String()
 }
 
-// currentBranchName returns the worktree's attached branch only when HEAD
-// resolves to a commit. A detached HEAD and an unborn/orphan branch both
+// currentBranchNameContext returns the worktree's attached branch only when
+// HEAD resolves to a commit. A detached HEAD and an unborn/orphan branch both
 // return "", so neither can be used to guess earlier interval attribution.
-func currentBranchName(r gitutil.Repo) string {
-	if _, err := r.RunString("rev-parse", "--verify", "--quiet", "HEAD^{commit}"); err != nil {
-		return ""
+func currentBranchNameContext(ctx context.Context, r gitutil.Repo) (string, error) {
+	if _, err := r.RunStringContext(ctx, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"); err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", nil
 	}
-	out, err := r.RunString("symbolic-ref", "-q", "HEAD")
+	out, err := r.RunStringContext(ctx, "symbolic-ref", "-q", "HEAD")
 	if err != nil {
-		return ""
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", nil
 	}
 	out = strings.TrimSpace(out)
 	const prefix = "refs/heads/"
 	if !strings.HasPrefix(out, prefix) {
-		return ""
+		return "", nil
 	}
 	name := strings.TrimPrefix(out, prefix)
 	if !logschema.IsValidBranchName(name) {
-		return ""
+		return "", nil
 	}
-	return name
+	return name, nil
 }
 
-// localBranchNames returns the repository's current local branch short names.
-// It is used only as evidence that a reflog checkout "from" branch actually
-// exists/was established (an orphan branch left while unborn never does).
-func localBranchNames(r gitutil.Repo) map[string]bool {
-	out, err := r.RunString("for-each-ref", "--format=%(refname)", "refs/heads")
+// localBranchNamesContext returns the repository's current local branch short
+// names. It is used only as evidence that a reflog checkout "from" branch
+// actually exists/was established (an orphan branch left while unborn never
+// does).
+func localBranchNamesContext(ctx context.Context, r gitutil.Repo) (map[string]bool, error) {
+	out, err := r.RunStringContext(ctx, "for-each-ref", "--format=%(refname)", "refs/heads")
 	if err != nil {
-		return map[string]bool{}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return map[string]bool{}, nil
 	}
 	names := map[string]bool{}
 	for _, raw := range strings.Split(out, "\n") {
@@ -213,7 +252,7 @@ func localBranchNames(r gitutil.Repo) map[string]bool {
 			names[strings.TrimPrefix(line, "refs/heads/")] = true
 		}
 	}
-	return names
+	return names, nil
 }
 
 // readWorktreeHeadReflog reads this worktree's own HEAD reflog. In a normal

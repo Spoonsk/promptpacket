@@ -75,7 +75,7 @@ func findModuleRoot(start string) (string, error) {
 	}
 }
 
-func newE2EEnv(t *testing.T) []string {
+func newE2EEnv(t testing.TB) []string {
 	t.Helper()
 	global := filepath.Join(t.TempDir(), "gitconfig")
 	if err := os.WriteFile(global, nil, 0o644); err != nil {
@@ -114,7 +114,7 @@ type cmdResult struct {
 	code   int
 }
 
-func runCmdE2E(t *testing.T, name, dir string, env []string, stdin []byte, args ...string) cmdResult {
+func runCmdE2E(t testing.TB, name, dir string, env []string, stdin []byte, args ...string) cmdResult {
 	t.Helper()
 	cmd := exec.Command(name, args...)
 	cmd.Dir = dir
@@ -141,13 +141,13 @@ func runCmdE2E(t *testing.T, name, dir string, env []string, stdin []byte, args 
 }
 
 type testRepo struct {
-	t    *testing.T
+	t    testing.TB
 	dir  string
 	env  []string
 	name string
 }
 
-func newTestRepo(t *testing.T, env []string) *testRepo {
+func newTestRepo(t testing.TB, env []string) *testRepo {
 	t.Helper()
 	dir := t.TempDir()
 	r := &testRepo{t: t, dir: dir, env: env}

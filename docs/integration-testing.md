@@ -74,6 +74,8 @@ Existing real-git transport tests run on every PR (temp repos, real `git`):
 | Pre-push warn-only/recursion guard | `TestE2EPrePushWarnOnlyAndRecursionGuard` |
 | Normalize/validate/redact/trailer units | `internal/transport/transport_test.go`, `internal/transport/branch_test.go` |
 | Branch attribution: branch switch per-entry attribution + trailer hash match, detached/missing/expired reflog unknown, linked-worktree own reflog, spanning-switch warning, legacy 0.1 pending upgrade, legacy 0.1 note no Branch column/no warning, review-table Branch column/JSON | `internal/cli/branch_e2e_test.go`, `internal/logschema/schema_test.go`, `internal/transport/branch_test.go`, `internal/reviewtable/reviewtable_test.go` |
+| Commit-path budget fixture + latency report (small and large synthetic long-lived workspace/history with #25/#26 guards and rule layers active) | `TestCommitPathLatencyReport`, `BenchmarkCommitPath` in `internal/cli/commitpath_fixture_test.go`, `commitpath_bench_test.go`; CI reporting step `go test ./internal/cli -run '^$' -bench '^BenchmarkCommitPath$' -benchtime=3x -v` (no tight wall-clock failure) |
+| Commit-path timeout (5s default; warning/exit 0, message/spool/note safety with injectable phase seam) and no-network proof/audit | `internal/transport/timeout_test.go`, `internal/transport/commitpath_audit_test.go`, `TestE2ECommitPathMakesNoNetworkCalls` in `internal/cli/commitpath_e2e_test.go` |
 
 These tests build the real `promptreceipts` binary and use isolated git
 configuration; no network or forge access is involved.
@@ -120,10 +122,13 @@ never touch the network.
 ## PR gate vs live canary gating
 
 **Required PR gate — layers 1–3 on every PR, including forks.** `.github/workflows/ci.yml`
-runs `go build ./...`, `go vet ./...`, `go test ./...`, the redaction corpus
-report, `gofmt -l .` (Linux) and cross-compilation; `go test ./...` includes
-layers 1–3 and the canary script's local mock tests. Fork PRs need no secrets
-to run this gate.
+runs `go build ./...`, `go vet ./...`, `go test ./...`, the commit-path
+latency benchmark reporting step (`go test ./internal/cli -run '^$' -bench
+'^BenchmarkCommitPath$' -benchtime=3x -v`; reports fixture facts and ns/op on
+Linux and Windows, no tight wall-clock failure), the redaction corpus report,
+`gofmt -l .` (Linux) and cross-compilation; `go test ./...` includes layers 1–3
+and the canary script's local mock tests. Fork PRs need no secrets to run this
+gate.
 
 **Live canary — not a required PR check.**
 
@@ -154,6 +159,7 @@ secrets/variables table and current limitations/live-pending legs — is in
 go build ./...
 go vet ./...
 go test ./... -count=1
+go test ./internal/cli -run '^$' -bench '^BenchmarkCommitPath$' -benchtime=3x -v
 go run ./cmd/redaction-corpus
 gofmt -l .
 ```

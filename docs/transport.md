@@ -1,16 +1,21 @@
 # Git-notes transport — hooks, spool, trailers and extractor
 
 *Status: implemented for issue #5, with attach-time branch attribution added
-for issue #25 (schema `promptreceipts-log/0.2`) and log-pollution guards added
+for issue #25 (schema `promptreceipts-log/0.2`), log-pollution guards added
 for issue #26 (local conversation exclusion, 30-day stale window, orchestrator
 default exclusion, future-skew branch-unknown guard, merge/cherry-pick/revert/
-rebase-pick attach guards). Notes live under `refs/notes/promptreceipts` (2026-12-25
-decision); capture integration remains future work (including capture-time
-branch stamping and pollution-filtering obligations, documented below as
-capture-time obligations), and PR presentation pipelines are copy-and-own
-examples under [`examples/`](../examples/README.md). This document describes the
-shipped mechanics, the local input path used until capture lands, and the
-verified rewrite/squash behaviour.*
+rebase-pick attach guards) and the commit-path performance-budget slices added
+for issue #27 (real commit-path CI benchmark fixture and latency reporting,
+hard internal commit-path timeout, no-network-on-commit proof/audit, and the
+documented incremental-capture watermark obligation). Notes live under
+`refs/notes/promptreceipts` (2026-12-25 decision); capture integration remains
+future work (including capture-time branch stamping, pollution-filtering and
+incremental-watermark obligations, documented below as capture-time
+obligations; issue #27 stays open for capture incremental watermark
+implementation and Windows work-machine latency), and PR presentation pipelines
+are copy-and-own examples under [`examples/`](../examples/README.md). This
+document describes the shipped mechanics, the local input path used until
+capture lands, and the verified rewrite/squash behaviour.*
 
 ## What travels where
 
@@ -54,7 +59,13 @@ block before Git's comment/scissors block so Git's message cleanup keeps it.
 
 Both commit hooks are warn-only: the installed shims always exit 0, failures
 print a terminal banner and attach nothing, and a commit is never blocked. A
-fetch/push never blocks either (`pre-push` always exits 0).
+fetch/push never blocks either (`pre-push` always exits 0). Commit hooks also
+make **no network calls** and run under a hard internal **5s timeout** per hook
+(`DefaultHookTimeout`, issue #27): a stuck hook warns once, stops work promptly
+and exits 0 instead of stalling the commit. See the
+[commit-path performance budget](#commit-path-performance-budget-issue-27)
+section for fixture/method/latency numbers, timeout semantics and the
+no-network proof.
 
 `init` preserves pre-existing user hooks by moving them aside and chaining them
 from the managed shim. Their output streams through unchanged, and their
@@ -161,6 +172,173 @@ are accepted, and its notes push is a real nested `git push`:
   copies the source note), and the hook attaches no new note or pending entries.
   Manual conflict-resolution `git commit`s (`commit...:` reflog action) attach
   normally.
+
+## Commit-path performance budget (issue #27)
+
+Commit-path work (`commit-msg` + `post-commit` hooks, including capture-spool
+read, pollution filters, validation, defensive redaction, branch attribution
+and the #25/#26 guards) targets **~500ms typical**. A slow hook must degrade to
+"no new trailer/note attached" and exit 0, never to a visibly stalled commit.
+Capture is still a stub, so no session scanning/watermark runs on the commit
+path today; the incremental capture watermark is a documentation-only contract
+below and above under capture-time obligations. Issue #27 stays open for the
+deferred capture-watermark implementation and real Windows work-machine
+latency (needs-Joseph); no work-machine claim is made here.
+
+### Benchmark fixture, method and CI reporting
+
+- **What runs:** the real commit path, not a mocked hook call: a temporary git
+  repo wired by `promptreceipts init` (built binary, installed
+  `commit-msg`/`post-commit` shims, notes config), a pending spool written per
+  commit, and `git commit --allow-empty` driven through the hooks. The timed
+  value includes git plus both hook processes (what a developer waits for);
+  staging the pending spool file is excluded from the timed region.
+- **Small fixture (typical):** short repo history (1 commit), 1 synthetic
+  workspace session file with 2 synthetic entries, pending spool of 2
+  synthetic already-redacted prompts (~200 characters each), one local
+  `promptreceipts.excludeConversation` config entry read (unmatched),
+  attach-time reflog branch attribution active, built-in redaction only; 2
+  stored entries.
+- **Large-history/guards fixture:** 25 synthetic historical commits before
+  init (long-lived HEAD reflog), a synthetic workspace with 300 session files
+  across `opencode` and `copilot` and 6,000 synthetic session entries (in a
+  temp workspace outside the repo), pending spool of 12 raw entries exercising
+  every #26 guard category (7 ordinary human entries across 3 conversations,
+  1 duplicate triple, 1 locally excluded conversation, 1
+  `promptOrigin: "orchestrator"`, 1 stale >30 days, 1 future-skew +2h) plus
+  committed repo redaction rules and a valid pinned org-rules cache in the
+  per-clone common git dir (the synthetic pointer source is unreachable; the
+  cache is pre-seeded so the hook reads it locally and never fetches). Net 8
+  stored entries: duplicate deduped, excluded/orchestrator/stale dropped,
+  future-skew kept with explicit unknown branch and count-only warning,
+  ordinary entries attributed `main`/`reflog`. All fixture data is synthetic
+  (fake session ids/prompts/redaction placeholders; no real prompt or secret).
+- **Reporting:** `go test ./internal/cli -run '^$' -bench '^BenchmarkCommitPath$' -benchtime=3x -v`
+  runs `BenchmarkCommitPath/small` and
+  `BenchmarkCommitPath/large_history_guards`, prints fixture facts and `ns/op`
+  (mean per-commit latency) in **CI on both ubuntu-latest and windows-latest**
+  (`.github/workflows/ci.yml` step "Commit-path latency benchmark").
+  `TestCommitPathLatencyReport` (part of `go test ./...`) runs 5 measured
+  commits per fixture, verifies each commit attaches the expected note and
+  does not hit the hook timeout, and logs median/mean/min/max. CI does **not**
+  fail on a tight wall-clock threshold because runner speed varies (Windows
+  runners are slower than a real machine); regressions are visible in the
+  reported numbers/benchmark output. The report test's only guard is a
+  generous 60s pathological-stall bound. Existing golden/e2e tests are not
+  weakened.
+- **Local measurement (dev host, not a work-machine claim):** representative
+  run on this Windows 11 dev host (Go 1.27.5, git 2.53.0.windows.1, AMD Ryzen 9
+  5900HS):
+  - baseline `git commit --allow-empty` with no hooks installed: ~107 ms median
+    (5 commits);
+  - small fixture: median **~864 ms**, mean ~863 ms (min ~852 ms, max ~873 ms);
+  - large-history/guards fixture: median **~909 ms**, mean ~904 ms (min
+    ~869 ms, max ~954 ms);
+  - benchmark `ns/op` across `-benchtime=3x`/`2x` runs: small ~839–886 ms,
+    large ~858–928 ms (local run-to-run variance).
+  The large-history/guards fixture adds only ~45 ms (~5%) over the small case:
+  the 300 session files / 6,000 history entries are never scanned, and the
+  #25/#26 guards plus rule layers are bounded work. The ~0.9 s local total is
+  dominated by Windows process startup / child-git process launches (concern
+  #3 in issue #27), not by history or guards. Linux CI timings are expected to
+  be lower and are reported per run by the CI benchmark step; **Windows
+  latency on a real work machine remains unmeasured** (deferred, needs-Joseph;
+  no work-machine polish promise).
+
+### What the commit path actually does (bounded work)
+
+- **`commit-msg`:** rule-layer filesystem reads plus one
+  `git rev-parse --git-common-dir` lookup; pending-spool read/parse (tens of
+  entries); #26 filters in memory; validation + built-in/custom redaction over
+  prompt kilobytes; branch attribution (below); up to two
+  `git config --get core.commentString` / `core.commentChar` lookups when
+  pending entries normalize; one `git interpret-trailers` run reading the
+  candidate message from stdin; one message-file write only after success.
+- **`post-commit`:** rule-layer reads + one common-git-dir lookup; one
+  `git log -1 --format=%B HEAD` (single commit, no history walk); spool
+  read/parse; one `git config --local --get-all promptreceipts.excludeConversation`
+  call; #26 filters in memory; validation/redaction; attribution; one
+  `git rev-list --parents -n 1 HEAD` (HEAD's parents only); note read
+  (`git show-ref`, `git notes list`, plus `git cat-file blob` only when an
+  existing note is present); one `git notes add -f -F -` write; local spool
+  removal.
+- **Branch attribution (both hooks):** `git rev-parse --verify HEAD^{commit}`,
+  `git symbolic-ref -q HEAD`, `git for-each-ref --format=%(refname) refs/heads`
+  (local branches only), and one read + linear parse of this worktree's
+  `logs/HEAD` reflog; no fallback to another worktree/main reflog and no commit
+  history walk.
+- **Bounds:** work is bounded by the pending entry count (tens), local branch
+  count, this worktree's HEAD reflog length and prompt kilobytes. There is one
+  local exclusion-config call per hook, one single-commit `rev-list`, no commit
+  history traversal, no session-file/workspace scan (capture stub) and no
+  network. The measured small-to-large fixture delta above is what the #25/#26
+  guards and rule layers cost with all of them active.
+
+### Hard internal commit-path timeout
+
+- **Value:** `DefaultHookTimeout = 5 * time.Second` (`internal/transport`),
+  applied independently to each `commit-msg` and `post-commit` run; generous
+  above the ~500ms budget and short enough not to visibly stall a commit. It
+  is a fixed constant in this slice; issue #28's planned configuration surface
+  will make it overridable. `pre-push` is not on the commit path (its notes
+  push is network by design) and has no commit-path timeout.
+- **Behaviour:** when the deadline fires, the hook prints one value-free
+  warning naming only the hook and timeout (for example
+  `commit-msg hook exceeded the 5s internal commit-path timeout; ... the
+  commit message is unchanged and the commit succeeds; warn-only`), stops
+  work promptly and returns nil so the installed shim exits 0. No prompt text,
+  secrets, entry content, branch/config values or model text appear in the
+  warning.
+  - `commit-msg` builds the trailer output with a single
+    `git interpret-trailers` call over an in-memory candidate (stdin) and
+    writes the message file once only after success; a timeout leaves the
+    commit message byte-identical (no partial strip, no dangling trailer).
+  - `post-commit` checks the deadline before the note write. A timeout before
+    the commit point attaches no new note, leaves any existing note untouched
+    and leaves the pending spool for the next commit. Once `git notes add`
+    succeeds (the commit point), the spool is drained and the remaining
+    value-free banners are printed without further timeout checkpoints so the
+    note and spool stay consistent.
+- **Cancellation mechanics:** commit-path git commands use
+  `exec.CommandContext` with `WaitDelay = 250ms` (in `internal/gitutil`), so a
+  timed-out child git process is killed and Wait never hangs on inherited
+  pipes; no background goroutines are left behind. Tests use the injectable
+  `HookOptions.Timeout` and `HookOptions.HookStep` phase seam, which runs on
+  the hook goroutine and blocks on `ctx.Done()` — tests return promptly without
+  waiting the production timeout or leaving goroutines/processes.
+- **Documented limitations:** the commit itself has already succeeded (or
+  continues) and cannot be rolled back; a timeout after the note commit point
+  leaves the note attached; a timeout while `git notes add` is in flight may
+  leave no new note, or rarely its atomic ref update may have already landed
+  when the kill fires, and a forcibly killed git process can rarely leave a
+  stale git lockfile for manual removal, with the spool intact for the next
+  commit; a
+  `commit-msg` timeout with no trailer followed by a successful `post-commit`
+  attach triggers the existing warn-only trailer-mismatch banner; entries left
+  in the spool after a timeout are never lost and may attach to the next
+  ordinary commit.
+
+### No network on the commit path
+
+- **Call sites:** the binary's network call sites remain the `init` forge
+  visibility check (`internal/setup/visibility.go`), `init`'s pinned org-rules
+  `git fetch` (`internal/rulelayers/org.go`, `FetchOrgRules`) and the
+  `pre-push` notes push (`internal/transport/hooks.go`, `HookPrePush`).
+  `commit-msg` and `post-commit` use only local git commands and file reads;
+  org rules are served from the per-clone cache (`rulelayers.CheckOrgCache`
+  reads files, verifies the pinned sha256 and parses rules), and the refresh
+  stays off the commit path (`init` only). Pre-push notes push is a real
+  network operation by design and is not the commit path (see its side effects
+  above).
+- **Proofs:** `TestE2ECommitPathMakesNoNetworkCalls` points both `origin` and
+  the committed `orgRules` source at unreachable URLs with the org cache
+  absent: the commit succeeds, attaches its note, warns that cached org rules
+  are missing (not "download failed"/timeout), and `GIT_TRACE` shows
+  commit-path git invocations with no `fetch`/`push`/`ls-remote`/remote-helper
+  call. `TestCommitPathSourceAuditNoNetworkCalls` statically audits the
+  transport commit-path sources and `rulelayers/load.go` for no network
+  imports, no `FetchOrgRules` call, no `fetch`/`ls-remote` git invocation and
+  a git push invocation only inside `HookPrePush`.
 
 ## Log pollution filters, privacy and authorship (issue #26)
 
@@ -345,6 +523,21 @@ These are recorded design obligations, not transport implementations:
   field (vector 5 accepted limitation).
 - **Clock skew:** capture should emit prompt timestamps in UTC from the source
   prompt event where exposed; transport's future-skew guard is a safety net.
+- **Incremental capture watermark (issue #27, documentation-only contract):**
+  capture must keep a per-clone (uncommitted, local-only) watermark recording
+  which session entries were already captured — for example per
+  `(conversation.source, conversation.id)` the last captured entry id /
+  sequence / timestamp and scan cursor or file identity — and on each sync read
+  **only new session data appended after the watermark**. It must not rescan
+  total session history or every session file in the workspace on each commit;
+  a commit with no new prompts must not rescan at all (it should leave the
+  spool empty/unchanged and exit quickly). Advance the watermark only after new
+  redacted entries are durably written to the per-worktree pending spool;
+  transport's triple dedupe absorbs an at-least-once crash window if the
+  watermark is not advanced. Capture is still a stub with no session scanning,
+  so this is an obligation for the capture slice, not shipped code; no dead
+  code or fake claim is added here. The watermark cache should live under the
+  per-clone common git dir (not committed), beside other local caches.
 
 The already-redacted spool keeps its meaning: filters run before validation and
 redaction, so dropped entries are never stored; remaining entries still go
@@ -811,7 +1004,16 @@ Real-git tests build the binary and exercise temporary repositories:
   descriptors), and review-table Branch column/JSON plus legacy no-column
   checks;
 - pre-push warn-only failure, recursion guard, guarded dry-run mitigation,
-  existing user-hook chaining.
+  existing user-hook chaining;
+- commit-path budget (issue #27): `TestCommitPathLatencyReport` and
+  `BenchmarkCommitPath` run the small and large-history/guards fixtures through
+  the real built binary/hooks with fixture facts and median/mean latency logged
+  in CI (reporting benchmark step on Linux and Windows); timeout unit tests
+  (`DefaultHookTimeout` = 5s, phase-seam cancellation returns promptly/exit 0
+  with value-free warning, commit message/spool/note safety); no-network proof
+  (`GIT_TRACE` + unreachable remotes/missing org cache) and static commit-path
+  source audit; capture incremental watermark remains a documented obligation.
 
-CI's existing build/vet/test/gofmt/cross-compile matrix runs these on Linux
-and Windows.
+CI's build/vet/test/gofmt/cross-compile matrix runs these on Linux and Windows,
+plus the commit-path latency benchmark reporting step in `ci.yml` (no tight
+wall-clock failure; numbers are reported for regression visibility).

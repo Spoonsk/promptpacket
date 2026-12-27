@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -28,9 +29,25 @@ const ExcludeConversationConfigKey = "promptreceipts.excludeConversation"
 // decision). A future configuration rewrite will make it overridable.
 const DefaultStaleWindow = 30 * 24 * time.Hour
 
+// DefaultHookTimeout is the hard internal timeout for a commit-path hook run
+// (commit-msg and post-commit, issue #27). It is deliberately generous above
+// the ~500ms typical budget: a slow hook warns once, stops work and exits 0
+// (the commit succeeds without a new trailer/note) instead of visibly stalling
+// a commit. The planned configuration work (issue #28) will make it
+// overridable; it is a fixed constant in this slice.
+const DefaultHookTimeout = 5 * time.Second
+
 // HookOptions carries injectable seams for tests. Now nil means time.Now.
+// Timeout 0 means DefaultHookTimeout; a negative value is treated as the
+// default too (there is no production opt-out).
 type HookOptions struct {
-	Now func() time.Time
+	Now     func() time.Time
+	Timeout time.Duration
+	// HookStep is a test-only seam invoked at commit-path phase checkpoints
+	// with the run context. Production hooks leave it nil. A test can block
+	// on ctx.Done() to simulate a stuck phase without sleeping for the real
+	// timeout or leaving goroutines/child processes behind.
+	HookStep func(ctx context.Context, phase string) error
 }
 
 func (o HookOptions) currentTime() time.Time {
@@ -38,6 +55,32 @@ func (o HookOptions) currentTime() time.Time {
 		return o.Now()
 	}
 	return time.Now()
+}
+
+func (o HookOptions) hookTimeout() time.Duration {
+	if o.Timeout <= 0 {
+		return DefaultHookTimeout
+	}
+	return o.Timeout
+}
+
+// step is the per-phase cancellation checkpoint for a hook run. It returns
+// the context error when the timeout/deadline has expired and invokes the
+// test seam, if any. The seam is called on the hook goroutine (no background
+// goroutines) and must honour ctx.
+func (o HookOptions) step(ctx context.Context, phase string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if o.HookStep != nil {
+		if err := o.HookStep(ctx, phase); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ConversationKey identifies a conversation both for exclusion config parsing
@@ -147,8 +190,12 @@ func conversationListLabel(keys []ConversationKey) string {
 // are counted and later warned about by setting name only; read errors fail
 // open (no exclusions) with a loud warning and never block the commit.
 func loadFilterConfig(r gitutil.Repo) FilterConfig {
+	return loadFilterConfigContext(context.Background(), r)
+}
+
+func loadFilterConfigContext(ctx context.Context, r gitutil.Repo) FilterConfig {
 	cfg := FilterConfig{Excluded: map[ConversationKey]bool{}}
-	values, err := r.ConfigGetAll(ExcludeConversationConfigKey)
+	values, err := r.ConfigGetAllContext(ctx, ExcludeConversationConfigKey)
 	if err != nil {
 		cfg.ReadErr = err
 		return cfg

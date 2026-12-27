@@ -33,6 +33,9 @@ jobs:
       - name: Test
         run: go test ./...
 
+      - name: Commit-path latency benchmark
+        run: go test ./internal/cli -run "^$" -bench "^BenchmarkCommitPath$" -benchtime=3x -v
+
       - name: Redaction corpus report
         run: go run ./cmd/redaction-corpus
 
