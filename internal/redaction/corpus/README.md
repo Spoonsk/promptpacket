@@ -177,17 +177,26 @@ Secret-bearing categories (catch rates are reported per exact category):
 - `env-dump` — full `.env` file, shell exports, JSON env map, concatenated
   uppercase keys (`env-dump/concatenated`: `PGPASSWORD`, `PGUSER`,
   `DBPASSWORD`, `DBHOST`, `SECRETKEY`, `CLIENTSECRET`), long numbered key
-  idempotence (`env-dump/long-numbered`)
+  idempotence (`env-dump/long-numbered`), key-style idempotence
+  (`env-dump/key-style`: uppercase/mixed hyphenated, leading underscore,
+  camelCase/mixed-case)
 - `tool-output/env` — `printenv`, `docker inspect`, `curl -v` headers, npmrc
   auth token, `npm config set ...:_authToken`
-- `base64/opaque` — standalone base64, hex blob, base64 in JSON, data URI
+- `base64/opaque` — standalone base64, hex blob, base64 in JSON, data URI,
+  opaque tokens adjacent to existing placeholders (space/newline/quote/`=`/
+  angle), including keyword-containing or `KEY`-ending opaque tokens that must
+  still redact
 - `context-keyword` — natural phrases, query parameters, raw auth headers
+- `context-keyword/hyphenated-phrase` — hyphenated natural-language phrases
+  (`db-password is …`, `x-api-key is …`, `service-secret/username/host is …`)
+  redact; compound headers/assignments (`X-API-Key: [REDACTED:…]`) stay
+  untouched and idempotent
 - `context-keyword/phrase` — connector variants (`is:`, `is :`, `is =`,
   `: is`, `for <label> is`, `to <label> is`, `for <label>:`) and
   parenthesized/quoted/curly-quoted parenthetical values across keyword types;
   unquoted multi-word passphrase values are redacted through the end of the
-  clause/line (recall-first); when an existing placeholder appears later on the
-  line, the raw prefix is redacted and the placeholder plus trailing text stay
+  clause/line (recall-first); when existing placeholders appear on the line,
+  raw text before and after them is redacted while the placeholders stay
   intact (idempotent)
 - `context-keyword/assignment` — sensitive assignments on the same line after
   a non-sensitive key (`config: password = ...`, `note: token=...`)

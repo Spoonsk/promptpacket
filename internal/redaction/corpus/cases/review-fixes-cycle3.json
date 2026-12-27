@@ -16,10 +16,10 @@
     {
       "id": "context-keyword/phrase/multiword-before-existing-placeholder-trailing-prose",
       "category": "context-keyword/phrase",
-      "description": "Unquoted multi-word token value before an existing placeholder with trailing prose after it: raw value redacts, existing placeholder and trailing prose preserved.",
+      "description": "Unquoted multi-word token value before an existing placeholder with trailing prose after it: raw value and raw trailing prose redact, existing placeholder preserved.",
       "prompt": "The token is: corpustokalpha corpustokbeta [REDACTED:token] for the synthetic test.",
       "expectedPlaceholders": {
-        "token": 1
+        "token": 2
       },
       "syntheticSecrets": [
         "corpustokalpha",
@@ -102,7 +102,7 @@
       "id": "near-misses/placeholder-text/long-key-assignment",
       "category": "near-misses/placeholder-text",
       "description": "Already-redacted long sensitive key assignment shape: must stay untouched (idempotence); over-redaction would be reported as acceptable-loss metric.",
-      "prompt": "Example long-key idempotence check: LONGSENSITIVEKEY_2026=[REDACTED:password]",
+      "prompt": "Example long-key idempotence check: LONG_SENSITIVE_PASSWORD_2026=[REDACTED:password]",
       "acceptableLoss": true
     }
   ]

@@ -4,6 +4,7 @@ import (
 	"math"
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 // Tier 3 — entropy-only opaque strings. Any long, high-entropy token is
@@ -34,17 +35,34 @@ func collectEntropy(text string, out *[]span) {
 
 // isSensitiveAssignmentKeyBeforePlaceholder is the narrow idempotence guard
 // for already-redacted output: a token ending in '=' immediately before a
-// placeholder, whose identifier-shaped key part looks like a sensitive key
-// assignment (for example APP_DB_PASSWORD_PROD_2026_R8K4M2=[REDACTED:password]).
-// Standalone opaque tokens merely adjacent to a placeholder are NOT skipped;
-// they must still be redacted.
+// placeholder, whose identifier-shaped key part is a structured sensitive key
+// assignment across key styles (APP_DB_PASSWORD_PROD_2026_R8K4M2=,
+// DB-PASSWORD-2026-X9K4=, _API_KEY_2026=, longNumberedPassword2026=,
+// LONG_SENSITIVE_PASSWORD_2026=). Standalone opaque tokens merely adjacent to
+// a placeholder, including tokens ending in KEY=, are NOT skipped; they must
+// still be redacted.
 func isSensitiveAssignmentKeyBeforePlaceholder(text string, start, end int) bool {
 	token := text[start:end]
 	if !strings.HasSuffix(token, "=") || end >= len(text) || text[end] != '[' {
 		return false
 	}
 	key := strings.TrimRight(token, "=")
+	if key == "" || !isIdentifierKey(key) {
+		return false
+	}
+	envLike := isEnvStyleKey(strings.TrimLeft(key, "_"))
+	if _, sensitive := classifyKey(key, envLike); !sensitive {
+		return false
+	}
+	return isStructuredSensitiveKey(key)
+}
+
+func isIdentifierKey(key string) bool {
 	if key == "" {
+		return false
+	}
+	first := key[0]
+	if !((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z') || first == '_') {
 		return false
 	}
 	for i := 0; i < len(key); i++ {
@@ -55,17 +73,95 @@ func isSensitiveAssignmentKeyBeforePlaceholder(text string, start, end int) bool
 		}
 		return false
 	}
-	envStyle := isEnvStyleKey(key)
-	lowerKey := strings.ToLower(key)
-	lowerSegmented := lowerKey == key && strings.ContainsAny(key, "_.-")
-	if !envStyle && !lowerSegmented {
-		return false
+	return true
+}
+
+// structuredSensitiveTokenBases are keyword tokens that identify a sensitive
+// assignment key. Trailing digits on a token are ignored (password2026 ->
+// password). Random opaque suffixes (token1234567890abcdef) do not match.
+var structuredSensitiveTokenBases = map[string]struct{}{
+	"password": {}, "passwd": {}, "passphrase": {}, "pass": {}, "pwd": {},
+	"apikey": {}, "accesskey": {}, "privatekey": {}, "dbpassword": {}, "pgpassword": {},
+	"secret": {}, "secrets": {}, "clientsecret": {}, "secretkey": {},
+	"credential": {}, "credentials": {},
+	"token": {}, "tokens": {}, "session": {}, "cookie": {}, "auth": {}, "authorization": {}, "authorisation": {},
+	"username": {}, "user": {}, "users": {}, "login": {}, "pguser": {}, "dbuser": {},
+	"hostname": {}, "host": {}, "hosts": {}, "dbhost": {},
+}
+
+var structuredSensitiveTokenPairs = [][2]string{
+	{"api", "key"}, {"access", "key"}, {"private", "key"}, {"user", "name"},
+}
+
+func stripTrailingDigits(s string) string {
+	i := len(s)
+	for i > 0 && s[i-1] >= '0' && s[i-1] <= '9' {
+		i--
 	}
-	if _, sensitive := classifyKey(key, envStyle); sensitive {
+	return s[:i]
+}
+
+// structuredKeyTokens tokenises a key for structured-key recognition, also
+// splitting at digit-to-uppercase transitions (password2026X9K4 ->
+// password2026, x9k4) without changing classifyKey's own tokenisation.
+func structuredKeyTokens(key string) []string {
+	var tokens []string
+	var cur []rune
+	flush := func() {
+		if len(cur) > 0 {
+			tokens = append(tokens, strings.ToLower(string(cur)))
+			cur = cur[:0]
+		}
+	}
+	runes := []rune(key)
+	for i, r := range runes {
+		prevDigit := i > 0 && runes[i-1] >= '0' && runes[i-1] <= '9'
+		switch {
+		case !unicode.IsLetter(r) && !unicode.IsDigit(r):
+			flush()
+		case unicode.IsUpper(r) && i > 0 && (unicode.IsLower(runes[i-1]) || prevDigit):
+			flush()
+			cur = append(cur, r)
+		case unicode.IsUpper(r) && i > 0 && unicode.IsUpper(runes[i-1]) && i+1 < len(runes) && unicode.IsLower(runes[i+1]):
+			flush()
+			cur = append(cur, r)
+		default:
+			cur = append(cur, r)
+		}
+	}
+	flush()
+	return tokens
+}
+
+// isStructuredSensitiveKey reports whether key has an identifier/word structure
+// that reads as a sensitive assignment key (env-style, hyphen/underscore
+// separated, camelCase, leading underscore), rather than a random opaque
+// token that merely happens to contain a keyword substring.
+func isStructuredSensitiveKey(key string) bool {
+	if isEnvStyleKey(strings.TrimLeft(key, "_")) {
 		return true
 	}
-	upper := strings.ToUpper(key)
-	return strings.Contains(upper, "KEY") || strings.Contains(upper, "SENSITIVE")
+	tokens := structuredKeyTokens(key)
+	bases := make([]string, len(tokens))
+	hit := false
+	for i, tok := range tokens {
+		base := stripTrailingDigits(tok)
+		bases[i] = base
+		if _, ok := structuredSensitiveTokenBases[base]; ok {
+			hit = true
+		}
+	}
+	if hit {
+		return true
+	}
+	for i := 0; i+1 < len(bases); i++ {
+		for _, pair := range structuredSensitiveTokenPairs {
+			if bases[i] == pair[0] && bases[i+1] == pair[1] {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func isOpaqueSecret(token string) bool {

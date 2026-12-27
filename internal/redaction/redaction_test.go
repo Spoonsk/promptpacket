@@ -1026,10 +1026,10 @@ func TestRedactPhraseValueBeforeExistingPlaceholder(t *testing.T) {
 			wantCounts: map[Type]int{TypePassword: 1},
 		},
 		{
-			name:       "password-multiword-before-placeholder-preserves-trailing-prose",
+			name:       "password-multiword-before-placeholder-redacts-trailing-prose",
 			in:         "The password is: corpuspassalpha corpuspassbeta [REDACTED:password] for the synthetic test.",
-			want:       "The password is: [REDACTED:password] [REDACTED:password] for the synthetic test.",
-			wantCounts: map[Type]int{TypePassword: 1},
+			want:       "The password is: [REDACTED:password] [REDACTED:password] [REDACTED:password].",
+			wantCounts: map[Type]int{TypePassword: 2},
 		},
 		{
 			name:       "token-multiword-before-placeholder",
@@ -1050,10 +1050,10 @@ func TestRedactPhraseValueBeforeExistingPlaceholder(t *testing.T) {
 			wantCounts: map[Type]int{},
 		},
 		{
-			name:       "existing-placeholder-then-prose-stays-untouched",
+			name:       "existing-placeholder-then-raw-trailing-prose-redacted",
 			in:         "The password is: [REDACTED:password] and more synthetic context.",
-			want:       "The password is: [REDACTED:password] and more synthetic context.",
-			wantCounts: map[Type]int{},
+			want:       "The password is: [REDACTED:password] [REDACTED:password].",
+			wantCounts: map[Type]int{TypePassword: 1},
 		},
 	}
 	for _, tt := range tests {
@@ -1115,6 +1115,11 @@ func TestRedactOpaqueTokenBeforeExistingPlaceholder(t *testing.T) {
 			in:   "CORPUSopaqueToken1234567890abcdef=[REDACTED:password]",
 			want: "[REDACTED:secret][REDACTED:password]",
 		},
+		{
+			name: "opaque-token-ending-key-before-equals-placeholder",
+			in:   "Xk9Qm2Vr7pT4Lw8Zb3Nc6Hd1KEY=[REDACTED:password]",
+			want: "[REDACTED:secret][REDACTED:password]",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1142,8 +1147,15 @@ func TestRedactOpaqueTokenBeforeExistingPlaceholder(t *testing.T) {
 func TestRedactPreservesLongSensitiveKeyBeforePlaceholder(t *testing.T) {
 	for _, key := range []string{
 		"APP_DB_PASSWORD_PROD_2026_R8K4M2=",
-		"LONGSENSITIVEKEY_2026=",
+		"LONG_SENSITIVE_PASSWORD_2026=",
 		"long_numbered_password_2026_x9k4=",
+		"DB-PASSWORD-2026-X9K4=",
+		"Db-Password-2026-X9K4=",
+		"_API_KEY_2026_R8K4M2=",
+		"_long_secret_2026_x9k4=",
+		"longNumberedPassword2026=",
+		"dbPassword2026X9K4=",
+		"myApiKey2026X9K4=",
 	} {
 		if !isOpaqueSecret(key) {
 			t.Fatalf("test setup: %q does not clear entropy thresholds", key)
@@ -1157,15 +1169,133 @@ func TestRedactPreservesLongSensitiveKeyBeforePlaceholder(t *testing.T) {
 			t.Fatalf("idempotence guard failed for %q:\n got: %q counts=%v want unchanged", in, got.Text, got.Counts)
 		}
 	}
-	// Literal example shape from the review: no-op even if not an entropy
-	// candidate, the key-context guard must still leave it alone.
-	const text = "LONGSENSITIVEKEY=[REDACTED:password]"
-	got, err := Redact(text)
-	if err != nil {
-		t.Fatalf("Redact error = %v", err)
+}
+
+func TestRedactHyphenatedPhrases(t *testing.T) {
+	tests := []struct {
+		name       string
+		in         string
+		want       string
+		wantCounts map[Type]int
+	}{
+		{
+			name:       "hyphenated-password-phrase",
+			in:         "db-password is: corpusdbpassalpha",
+			want:       "db-password is: [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "hyphenated-api-key-phrase",
+			in:         "x-api-key is corpusxapikeyalpha",
+			want:       "x-api-key is [REDACTED:api-key]",
+			wantCounts: map[Type]int{TypeAPIKey: 1},
+		},
+		{
+			name:       "hyphenated-secret-phrase",
+			in:         "service-secret is corpussecservicealpha",
+			want:       "service-secret is [REDACTED:secret]",
+			wantCounts: map[Type]int{TypeSecret: 1},
+		},
+		{
+			name:       "hyphenated-username-phrase",
+			in:         "service-username is corpususerhyphen1",
+			want:       "service-username is [REDACTED:username]",
+			wantCounts: map[Type]int{TypeUsername: 1},
+		},
+		{
+			name:       "hyphenated-host-phrase",
+			in:         "service-host is db-01.staging for the synthetic test.",
+			want:       "service-host is [REDACTED:hostname] for the synthetic test.",
+			wantCounts: map[Type]int{TypeHostname: 1},
+		},
+		{
+			name:       "hyphenated-api-key-for-label-phrase",
+			in:         "x-api-key for the billing service is corpusxapikeyfor1",
+			want:       "x-api-key for the billing service is [REDACTED:api-key]",
+			wantCounts: map[Type]int{TypeAPIKey: 1},
+		},
+		{
+			name:       "compound-header-placeholder-stays-untouched",
+			in:         "X-API-Key: [REDACTED:api-key]",
+			want:       "X-API-Key: [REDACTED:api-key]",
+			wantCounts: map[Type]int{},
+		},
+		{
+			name:       "compound-assignment-placeholder-stays-untouched",
+			in:         "db-password: [REDACTED:password]",
+			want:       "db-password: [REDACTED:password]",
+			wantCounts: map[Type]int{},
+		},
 	}
-	if got.Text != text || got.Total() != 0 {
-		t.Fatalf("Redact(%q) = %q counts=%v, want unchanged", text, got.Text, got.Counts)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Redact(tt.in)
+			if err != nil {
+				t.Fatalf("Redact(%q) error = %v", tt.in, err)
+			}
+			if got.Text != tt.want {
+				t.Fatalf("Redact(%q)\n got: %q\nwant: %q", tt.in, got.Text, tt.want)
+			}
+			if !reflect.DeepEqual(got.Counts, tt.wantCounts) {
+				t.Fatalf("Counts = %v, want %v", got.Counts, tt.wantCounts)
+			}
+			again, err := Redact(got.Text)
+			if err != nil {
+				t.Fatalf("Redact(redacted) error = %v", err)
+			}
+			if again.Text != got.Text || again.Total() != 0 {
+				t.Fatalf("not idempotent:\n first: %q\nsecond: %q counts=%v", got.Text, again.Text, again.Counts)
+			}
+		})
+	}
+}
+
+func TestRedactPhraseRawValueAfterPlaceholder(t *testing.T) {
+	tests := []struct {
+		name       string
+		in         string
+		want       string
+		wantCounts map[Type]int
+	}{
+		{
+			name:       "raw-tail-only-after-placeholder",
+			in:         "The password is: [REDACTED:password] corpuspassgamma corpuspassdelta.",
+			want:       "The password is: [REDACTED:password] [REDACTED:password].",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "raw-before-and-after-placeholder",
+			in:         "The password is: corpuspassalpha corpuspassbeta [REDACTED:password] corpuspassgamma corpuspassdelta.",
+			want:       "The password is: [REDACTED:password] [REDACTED:password] [REDACTED:password].",
+			wantCounts: map[Type]int{TypePassword: 2},
+		},
+		{
+			name:       "quoted-raw-after-placeholder",
+			in:         "The password is: \"[REDACTED:password] rawalpha rawbeta\" for the synthetic test.",
+			want:       "The password is: \"[REDACTED:password] [REDACTED:password]\" for the synthetic test.",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Redact(tt.in)
+			if err != nil {
+				t.Fatalf("Redact(%q) error = %v", tt.in, err)
+			}
+			if got.Text != tt.want {
+				t.Fatalf("Redact(%q)\n got: %q\nwant: %q", tt.in, got.Text, tt.want)
+			}
+			if !reflect.DeepEqual(got.Counts, tt.wantCounts) {
+				t.Fatalf("Counts = %v, want %v", got.Counts, tt.wantCounts)
+			}
+			again, err := Redact(got.Text)
+			if err != nil {
+				t.Fatalf("Redact(redacted) error = %v", err)
+			}
+			if again.Text != got.Text || again.Total() != 0 {
+				t.Fatalf("not idempotent:\n first: %q\nsecond: %q counts=%v", got.Text, again.Text, again.Counts)
+			}
+		})
 	}
 }
 
@@ -1195,6 +1325,42 @@ func TestClassifyKeyConcatenatedAndAuthorization(t *testing.T) {
 			t.Errorf("classifyKey(%q, %v) = (%q, %v), want (%q, %v)", tt.key, tt.skipBarePWD, gotType, gotOK, tt.wantType, tt.wantOK)
 		}
 	}
+}
+
+func FuzzRedactIdempotent(f *testing.F) {
+	seeds := []string{
+		"the password is: alpha beta [REDACTED:password] gamma",
+		"The password is: [REDACTED:password] corpuspassgamma corpuspassdelta.",
+		"LONG_SENSITIVE_PASSWORD_2026=[REDACTED:password]",
+		"DB-PASSWORD-2026-X9K4=[REDACTED:password]",
+		"_API_KEY_2026_R8K4M2=[REDACTED:api-key]",
+		"longNumberedPassword2026=[REDACTED:password]",
+		"Xk9Qm2Vr7pT4Lw8Zb3Nc6Hd1=[REDACTED:password]",
+		"Xk9Qm2Vr7pT4Lw8Zb3Nc6Hd1KEY=[REDACTED:password]",
+		"db-password is: corpusdbpassalpha",
+		"X-API-Key: [REDACTED:api-key]",
+		"password: |\n  synthetic\npassword: # synthetic comment\n  value\n",
+		`PASSWORD="synthetic\"tail"`,
+		"curl -u 'sk-CORPUSfakeCORPUSfakeCORPUSfake:synthpass' https://example.com",
+		"The password is: \"[REDACTED:password] rawtail\" for the synthetic test.",
+	}
+	for _, seed := range seeds {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, in string) {
+		first, err := Redact(in)
+		if err != nil {
+			return
+		}
+		second, err := Redact(first.Text)
+		if err != nil {
+			t.Fatalf("second pass error: %v", err)
+		}
+		if second.Text != first.Text || second.Total() != 0 {
+			t.Fatalf("redaction is not idempotent (first length %d, second length %d, second placeholders %d)",
+				len(first.Text), len(second.Text), second.Total())
+		}
+	})
 }
 
 func TestEmptyInput(t *testing.T) {

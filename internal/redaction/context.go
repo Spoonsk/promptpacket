@@ -52,6 +52,8 @@ var (
 
 	reNameField  = regexp.MustCompile(`(?i)(?:^|[\s\-])name[ \t]*:[ \t]*["']?([A-Za-z0-9_.-]+)["']?`)
 	reValueField = regexp.MustCompile(`(?i)\bvalue[ \t]*:[ \t]*`)
+
+	reNaturalPhraseConnector = regexp.MustCompile(`(?i)\b(?:is|was|are)\b`)
 )
 
 // Context-rule priorities inside tier 2. Higher wins on overlap.
@@ -207,12 +209,16 @@ func phraseTypeAllowsMultiWord(typ Type) bool {
 func addPhraseMatches(text string, re *regexp.Regexp, typ Type, out *[]span) {
 	multiWord := phraseTypeAllowsMultiWord(typ)
 	for _, loc := range re.FindAllStringIndex(text, -1) {
-		// Do not treat a compound identifier/header segment such as
-		// "X-API-Key:" or "DB_Password:" as a natural-language phrase.
+		// Skip compound identifier/header segments such as "X-API-Key:" or
+		// "DB_Password:" (connector colon/equals without a natural-language
+		// connector word), but still redact natural hyphenated phrases like
+		// "db-password is ..." or "x-api-key for <label> is ...".
 		if loc[0] > 0 {
 			prev := text[loc[0]-1]
 			if prev == '-' || prev == '_' || isWordByte(prev) {
-				continue
+				if reNaturalPhraseConnector.FindStringIndex(text[loc[0]:loc[1]]) == nil {
+					continue
+				}
 			}
 		}
 		start, end, _, ok := scanPhraseValue(text, loc[1], multiWord)
@@ -223,27 +229,30 @@ func addPhraseMatches(text string, re *regexp.Regexp, typ Type, out *[]span) {
 	}
 }
 
-// emitPhraseValueSpans redacts a phrase value while preserving an existing
-// placeholder inside it. An unquoted multi-word phrase value can run to the
-// end of the line and encounter an existing [REDACTED:...] token later on the
-// same line; the raw prefix before that placeholder must still be redacted,
-// while the placeholder and anything after it survive untouched (and stay
-// idempotent: a later pass sees the value starting at the placeholder and
-// emits nothing).
+// emitPhraseValueSpans redacts a phrase value while preserving existing
+// placeholders inside it. Both raw text before the first placeholder and raw
+// text after a placeholder are redacted; the placeholder tokens themselves
+// survive untouched. After the first pass only placeholders/punctuation/space
+// remain, so a second pass emits nothing (idempotent).
 func emitPhraseValueSpans(text string, start, end int, typ Type, out *[]span) {
 	if start >= end {
 		return
 	}
-	if rel := strings.Index(text[start:end], "[REDACTED:"); rel >= 0 {
-		end = start + rel
+	segStart := start
+	for segStart < end {
+		rel := strings.Index(text[segStart:end], "[REDACTED:")
+		if rel < 0 {
+			emitPhraseSegment(text, segStart, end, typ, out)
+			return
+		}
+		placeholderStart := segStart + rel
+		emitPhraseSegment(text, segStart, placeholderStart, typ, out)
+		closeRel := strings.IndexByte(text[placeholderStart:end], ']')
+		if closeRel < 0 {
+			return
+		}
+		segStart = placeholderStart + closeRel + 1
 	}
-	if strings.TrimSpace(text[start:end]) == "" {
-		return
-	}
-	if typ == TypeHostname && !looksLikeHostnameValue(text[start:end]) {
-		return
-	}
-	emitPhraseSegment(text, start, end, typ, out)
 }
 
 func emitPhraseSegment(text string, start, end int, typ Type, out *[]span) {
@@ -471,6 +480,14 @@ func scanSameLineValue(text string, pos int) (start, end, next int, ok bool) {
 	}
 	lineEnd := lineEndIndex(text, pos)
 
+	// Skip redundant connector noise after the delimiter ("key: is value",
+	// "key: = value", "key:: value") so the actual value is redacted once
+	// rather than the connector noise.
+	pos = skipAssignmentConnectorNoise(text, pos, lineEnd)
+	if pos >= lineEnd {
+		return 0, 0, lineEnd, false
+	}
+
 	// A YAML comment after the key ("password: # comment") is not the value;
 	// look for a next-line value instead.
 	if text[pos] == '#' && pos > 0 && (text[pos-1] == ' ' || text[pos-1] == '\t') {
@@ -483,13 +500,6 @@ func scanSameLineValue(text string, pos int) (start, end, next int, ok bool) {
 			return bs, be, bnext, true
 		}
 		return 0, 0, bnext, false
-	}
-
-	// Skip redundant connector noise after the delimiter ("key: is value",
-	// "key: = value") so the actual value is redacted once rather than "is".
-	pos = skipAssignmentConnectorNoise(text, pos, lineEnd)
-	if pos >= lineEnd {
-		return 0, 0, lineEnd, false
 	}
 
 	if s, e, n, ok := scanCurlyQuoted(text, pos, lineEnd); ok {
@@ -604,37 +614,38 @@ func scanPhraseValue(text string, pos int, multiWord bool) (start, end, next int
 		return 0, 0, 0, false
 	}
 	lineEnd := lineEndIndex(text, pos)
-	// YAML block scalars and comments are not phrase values.
+	// YAML block scalars and comments are not phrase values. A YAML comment
+	// needs whitespace before '#' after an assignment delimiter; prose values
+	// such as "the password is #secret" are not treated as comments.
 	if isBlockScalarLine(text[pos:lineEnd]) {
 		return 0, 0, 0, false
 	}
-	if text[pos] == '#' && (pos+1 >= len(text) || text[pos+1] == ' ' || text[pos+1] == '\t' || text[pos+1] == '\r' || text[pos+1] == '\n') {
+	if text[pos] == '#' && isYAMLCommentAfterDelimiter(text, pos) {
 		return 0, 0, 0, false
 	}
 	if s, e, n, ok := scanCurlyQuoted(text, pos, lineEnd); ok {
 		return s, e, n, true
 	}
 	if text[pos] == '(' {
-		close := findClosingParen(text, pos)
-		if close < 0 {
-			return 0, 0, 0, false
-		}
-		inner := skipHSpace(text, pos+1)
-		if inner < close {
-			if s, e, n, ok2 := scanPhraseValueBounded(text, inner, close, multiWord); ok2 {
-				if skipHSpace(text, n) == close {
-					return s, e, close + 1, true
+		if close := findClosingParen(text, pos); close >= 0 {
+			inner := skipHSpace(text, pos+1)
+			if inner < close {
+				if s, e, n, ok2 := scanPhraseValueBounded(text, inner, close, multiWord); ok2 {
+					if skipHSpace(text, n) == close {
+						return s, e, close + 1, true
+					}
+				}
+				e := close
+				for e > inner && (text[e-1] == ' ' || text[e-1] == '\t') {
+					e--
+				}
+				if e > inner {
+					return inner, e, close + 1, true
 				}
 			}
-			e := close
-			for e > inner && (text[e-1] == ' ' || text[e-1] == '\t') {
-				e--
-			}
-			if e > inner {
-				return inner, e, close + 1, true
-			}
 		}
-		return 0, 0, 0, false
+		// Unclosed/empty parenthesis: fall through and treat the text as an
+		// ordinary (multi-word) value rather than skipping the phrase.
 	}
 	return scanPhraseValueBounded(text, pos, len(text), multiWord)
 }
@@ -843,6 +854,17 @@ func blockScalarSpan(text string, indicatorPos, parentIndent int) (start, end, n
 		return 0, 0, lastNext, false
 	}
 	return contentStart, contentEnd, lastNext, true
+}
+
+func isYAMLCommentAfterDelimiter(text string, pos int) bool {
+	if pos <= 0 || text[pos] != '#' || (text[pos-1] != ' ' && text[pos-1] != '\t') {
+		return false
+	}
+	i := pos - 1
+	for i >= 0 && (text[i] == ' ' || text[i] == '\t') {
+		i--
+	}
+	return i >= 0 && (text[i] == ':' || text[i] == '=')
 }
 
 func isBlockScalarIndicator(s string) bool {
