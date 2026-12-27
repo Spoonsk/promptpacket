@@ -43,7 +43,8 @@ func TestE2ECommitPathMakesNoNetworkCalls(t *testing.T) {
 		"sha256:"+strings.Repeat("b", 64),
 	))
 	const sentinel = "SENTINEL-NO-NETWORK-PROMPT-DO-NOT-ECHO"
-	r.writePending(e2eEntry("nn1", "opencode", "ses_no_network", 1, sentinel, "Claude Sonnet", "4.5", "claude-sonnet-4-5-20250929"))
+	const syntheticKey = "sk-CORPUSfakekey000000000000000000000000"
+	r.writePending(e2eEntry("nn1", "opencode", "ses_no_network", 1, "Use "+syntheticKey+" in the synthetic no-network check "+sentinel, "Claude Sonnet", "4.5", "claude-sonnet-4-5-20250929"))
 	r.writeFile("no-network.txt", "synthetic commit content\n")
 	r.git("add", "no-network.txt")
 
@@ -69,7 +70,10 @@ func TestE2ECommitPathMakesNoNetworkCalls(t *testing.T) {
 	if !ok {
 		t.Fatal("no promptreceipts note attached on commit with unreachable remotes")
 	}
-	if strings.Contains(noteBody, "sk-CORPUSfakekey") || strings.Contains(res.stderr, "sk-CORPUSfakekey") {
+	if !strings.Contains(noteBody, "[REDACTED:api-key]") {
+		t.Errorf("note missing expected redacted placeholder for synthetic key:\n%s", noteBody)
+	}
+	if strings.Contains(noteBody, syntheticKey) || strings.Contains(res.stderr, syntheticKey) || strings.Contains(res.stderr, "CORPUSfakekey") {
 		t.Errorf("no-network fixture leaked raw synthetic key:\nnote=%s\nstderr=%s", noteBody, res.stderr)
 	}
 	if !strings.Contains(r.commitMessage(head), "Promptreceipts-Hash:") {

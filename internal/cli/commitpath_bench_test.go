@@ -38,10 +38,12 @@ func benchCommitPath(b *testing.B, large bool) {
 	logCommitPathFixture(b, f)
 	f.stagePending()
 	f.verifyWarmup(f.commitOnce(b))
+	b.ResetTimer()
+	// ReportMetric after ResetTimer (ResetTimer clears metrics reported before
+	// it).
 	b.ReportMetric(float64(f.sessionFiles), "session_files")
 	b.ReportMetric(float64(f.sessionEntries), "history_entries")
 	b.ReportMetric(float64(f.pendingRaw), "pending_entries")
-	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		b.StopTimer()
 		f.stagePending()

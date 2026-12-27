@@ -183,7 +183,8 @@ Capture is still a stub, so no session scanning/watermark runs on the commit
 path today; the incremental capture watermark is a documentation-only contract
 below and above under capture-time obligations. Issue #27 stays open for the
 deferred capture-watermark implementation and real Windows work-machine
-latency (needs-Joseph); no work-machine claim is made here.
+latency (a maintainer follow-up measurement); no work-machine claim is made
+here.
 
 ### Benchmark fixture, method and CI reporting
 
@@ -221,29 +222,32 @@ latency (needs-Joseph); no work-machine claim is made here.
   `TestCommitPathLatencyReport` (part of `go test ./...`) runs 5 measured
   commits per fixture, verifies each commit attaches the expected note and
   does not hit the hook timeout, and logs median/mean/min/max. CI does **not**
-  fail on a tight wall-clock threshold because runner speed varies (Windows
-  runners are slower than a real machine); regressions are visible in the
+  fail on a tight wall-clock threshold because CI runner hardware, OS and load
+  vary and are not representative of a real work machine (CI timings can be
+  faster or slower than a developer machine); regressions are visible in the
   reported numbers/benchmark output. The report test's only guard is a
   generous 60s pathological-stall bound. Existing golden/e2e tests are not
   weakened.
-- **Local measurement (dev host, not a work-machine claim):** representative
-  run on this Windows 11 dev host (Go 1.27.5, git 2.53.0.windows.1, AMD Ryzen 9
-  5900HS):
+- **Representative local measurement (not a work-machine claim;
+  environment-dependent):** a representative run on a local development
+  checkout reported:
   - baseline `git commit --allow-empty` with no hooks installed: ~107 ms median
     (5 commits);
   - small fixture: median **~864 ms**, mean ~863 ms (min ~852 ms, max ~873 ms);
   - large-history/guards fixture: median **~909 ms**, mean ~904 ms (min
     ~869 ms, max ~954 ms);
   - benchmark `ns/op` across `-benchtime=3x`/`2x` runs: small ~839–886 ms,
-    large ~858–928 ms (local run-to-run variance).
+    large ~858–928 ms (run-to-run variance).
   The large-history/guards fixture adds only ~45 ms (~5%) over the small case:
   the 300 session files / 6,000 history entries are never scanned, and the
   #25/#26 guards plus rule layers are bounded work. The ~0.9 s local total is
   dominated by Windows process startup / child-git process launches (concern
-  #3 in issue #27), not by history or guards. Linux CI timings are expected to
-  be lower and are reported per run by the CI benchmark step; **Windows
-  latency on a real work machine remains unmeasured** (deferred, needs-Joseph;
-  no work-machine polish promise).
+  #3 in issue #27), not by history or guards. CI timings differ by runner and
+  are reported per run by the CI benchmark step (a Windows CI runner has
+  reported a lower number than this local measurement; do not extrapolate
+  either direction); **Windows latency on a real work machine remains
+  unmeasured** (deferred, requires a maintainer work-machine measurement; no
+  work-machine polish promise).
 
 ### What the commit path actually does (bounded work)
 
@@ -285,10 +289,10 @@ latency (needs-Joseph); no work-machine claim is made here.
 - **Behaviour:** when the deadline fires, the hook prints one value-free
   warning naming only the hook and timeout (for example
   `commit-msg hook exceeded the 5s internal commit-path timeout; ... the
-  commit message is unchanged and the commit succeeds; warn-only`), stops
-  work promptly and returns nil so the installed shim exits 0. No prompt text,
-  secrets, entry content, branch/config values or model text appear in the
-  warning.
+  commit message is unchanged and the commit succeeds; warn-only`), cancels
+  pending git child commands, stops at the next in-memory checkpoint, and
+  returns nil so the installed shim exits 0. No prompt text, secrets, entry
+  content, branch/config values or model text appear in the warning.
   - `commit-msg` builds the trailer output with a single
     `git interpret-trailers` call over an in-memory candidate (stdin) and
     writes the message file once only after success; a timeout leaves the
@@ -301,13 +305,29 @@ latency (needs-Joseph); no work-machine claim is made here.
     note and spool stay consistent.
 - **Cancellation mechanics:** commit-path git commands use
   `exec.CommandContext` with `WaitDelay = 250ms` (in `internal/gitutil`), so a
-  timed-out child git process is killed and Wait never hangs on inherited
-  pipes; no background goroutines are left behind. Tests use the injectable
-  `HookOptions.Timeout` and `HookOptions.HookStep` phase seam, which runs on
-  the hook goroutine and blocks on `ctx.Done()` — tests return promptly without
-  waiting the production timeout or leaving goroutines/processes.
+  timed-out child git process is killed and Wait does not hang on inherited
+  pipes. `TestRunContextKillsStuckGitChild` (`internal/gitutil/git_test.go`)
+  directly proves the kill path by copying the test binary as a fake `git`
+  that starts, writes a marker and sleeps 60s; cancelling the context makes
+  `RunContext` return promptly with an error and the caller goroutine
+  unblocks. `WaitDelay` itself is not directly asserted by that test (it is a
+  bounded fallback for surviving-grandchild pipe holders on the production
+  path). Non-git phases have cancellation checkpoints where cheap: before/after
+  spool read+parse, before/after each entry's validation and redaction pass,
+  before/after message read, and periodic checks in reflog parse/state
+  inference; local file reads and a single regex call are not preemptible
+  mid-call. Tests also use the injectable `HookOptions.Timeout` and
+  `HookOptions.HookStep` phase seam, which runs on the hook goroutine and
+  blocks on `ctx.Done()` — tests return promptly without waiting the production
+  timeout or leaving goroutines/processes.
 - **Documented limitations:** the commit itself has already succeeded (or
-  continues) and cannot be rolled back; a timeout after the note commit point
+  continues) and cannot be rolled back; timeout cancellation is observed at
+  the next checkpoint or git process kill, so a single bounded local file
+  read/regex call can finish before the hook returns (bounded in practice by
+  tens of spool entries, prompt kilobytes and this worktree's reflog; "stops
+  promptly" means no further phases run after the timeout is observed, not
+  preemptive interruption mid-syscall/mid-regex); a timeout after the note
+  commit point
   leaves the note attached; a timeout while `git notes add` is in flight may
   leave no new note, or rarely its atomic ref update may have already landed
   when the kill fires, and a forcibly killed git process can rarely leave a
@@ -332,13 +352,31 @@ latency (needs-Joseph); no work-machine claim is made here.
   above).
 - **Proofs:** `TestE2ECommitPathMakesNoNetworkCalls` points both `origin` and
   the committed `orgRules` source at unreachable URLs with the org cache
-  absent: the commit succeeds, attaches its note, warns that cached org rules
+  absent: the commit succeeds, attaches its note with a synthetic fake key
+  redacted (raw synthetic key never stored/echoed), warns that cached org rules
   are missing (not "download failed"/timeout), and `GIT_TRACE` shows
   commit-path git invocations with no `fetch`/`push`/`ls-remote`/remote-helper
-  call. `TestCommitPathSourceAuditNoNetworkCalls` statically audits the
-  transport commit-path sources and `rulelayers/load.go` for no network
-  imports, no `FetchOrgRules` call, no `fetch`/`ls-remote` git invocation and
-  a git push invocation only inside `HookPrePush`.
+  call. `TestCommitPathSourceAuditNoNetworkCalls` uses Go AST parsing over
+  `internal/transport` and its transitive internal import closure (currently
+  `gitutil`, `logschema`, `redaction`, `rulelayers`, `strictjson`) plus the CLI
+  `runHook` entry: no `net`/`net/*` imports except the documented `net/url`
+  syntax validator in init-only `rulelayers/org.go`; no `FetchOrgRules` call
+  anywhere in the closure (the init-only definition stays in `org.go`; the
+  loader still calls `CheckOrgCache`); the `"fetch"` git literal only inside
+  `rulelayers.FetchOrgRules`; no `"ls-remote"` literal; the `"push"` literal
+  only inside `HookPrePush`; and `runHook` dispatches only to
+  `HookCommitMsg`/`HookPostCommit`/`HookPrePush` without referencing
+  `FetchOrgRules` or the `setup` init package.
+- **Static audit limitations (not overclaimed):** the AST audit is a
+  source-level import/call/literal check on the commit-path Go closure, not a
+  full compiler call-graph proof; it does not cover reflection/dynamic
+  dispatch, external helper binaries, or `internal/cli`/`internal/setup`
+  packages beyond `runHook` (the CLI imports `setup` for other subcommands,
+  and `setup` contains the init-only visibility/org-fetch network calls). The
+  runtime `GIT_TRACE` proof observes git child invocations (fetch/push/
+  ls-remote/remote helpers) on the actual hook path, not arbitrary Go HTTP made
+  by a callee; the transitive import audit closes the static Go-import gap
+  except for the documented `net/url` parser and local `os/exec` git calls.
 
 ## Log pollution filters, privacy and authorship (issue #26)
 
@@ -1008,11 +1046,17 @@ Real-git tests build the binary and exercise temporary repositories:
 - commit-path budget (issue #27): `TestCommitPathLatencyReport` and
   `BenchmarkCommitPath` run the small and large-history/guards fixtures through
   the real built binary/hooks with fixture facts and median/mean latency logged
-  in CI (reporting benchmark step on Linux and Windows); timeout unit tests
+  in CI (reporting benchmark step on Linux and Windows); fixture reflog
+  timestamps are spaced deterministically in the past so attribution is
+  strictly-later and never same-second flaky; timeout unit tests
   (`DefaultHookTimeout` = 5s, phase-seam cancellation returns promptly/exit 0
-  with value-free warning, commit message/spool/note safety); no-network proof
-  (`GIT_TRACE` + unreachable remotes/missing org cache) and static commit-path
-  source audit; capture incremental watermark remains a documented obligation.
+  with value-free warning, non-git `ReadPendingContext`/
+  `NormalizeEntriesWithRulesContext` checkpoints, commit message/spool/note
+  safety); `TestRunContextKillsStuckGitChild` directly kills a real stuck fake
+  git child; no-network proof (`GIT_TRACE` + unreachable remotes/missing org
+  cache + synthetic key redaction) and AST import/call/literal audit over the
+  commit-path internal closure and CLI `runHook`; capture incremental watermark
+  remains a documented obligation.
 
 CI's build/vet/test/gofmt/cross-compile matrix runs these on Linux and Windows,
 plus the commit-path latency benchmark reporting step in `ci.yml` (no tight

@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -24,16 +25,37 @@ func PendingPath(r gitutil.Repo) string {
 // ReadPending reads the pending spool. It accepts one container or several
 // whitespace-separated containers (append-friendly), matching the note parser.
 func ReadPending(r gitutil.Repo) (entries []logschema.Entry, exists bool, err error) {
+	return ReadPendingContext(context.Background(), r)
+}
+
+// ReadPendingContext is ReadPending with cancellation checkpoints before and
+// after the local file read and JSON parse. The file read itself is a single
+// bounded local syscall (spool entries are tens by contract) and is not
+// preemptible mid-syscall; the hook wrapper reports the timeout at the next
+// checkpoint.
+func ReadPendingContext(ctx context.Context, r gitutil.Repo) (entries []logschema.Entry, exists bool, err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
 	data, err := os.ReadFile(PendingPath(r))
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, false, ctx.Err()
+		}
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, false, nil
 		}
 		return nil, false, fmt.Errorf("could not read pending spool: %w", err)
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, true, err
+	}
 	entries, err = logschema.ParseStream(data)
 	if err != nil {
 		return nil, true, fmt.Errorf("pending spool is not a valid promptreceipts container: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, true, err
 	}
 	return entries, true, nil
 }
@@ -62,6 +84,18 @@ func NormalizeEntries(raw []logschema.Entry) (entries []logschema.Entry, redacti
 // (repo/org/local layers) applied alongside the built-in rules. Built-ins
 // always run and win overlaps; custom rules only add redaction.
 func NormalizeEntriesWithRules(raw []logschema.Entry, sets ...*redaction.RuleSet) (entries []logschema.Entry, redactionSummary string, err error) {
+	return NormalizeEntriesWithRulesContext(context.Background(), raw, sets...)
+}
+
+// NormalizeEntriesWithRulesContext is NormalizeEntriesWithRules with
+// per-entry cancellation checkpoints for the commit-path hook timeout. Each
+// redaction call is a bounded regex pass over prompt kilobytes and is not
+// preemptible mid-call, but cancellation is observed before/after every entry
+// and after prompt/reasoning-tail redaction.
+func NormalizeEntriesWithRulesContext(ctx context.Context, raw []logschema.Entry, sets ...*redaction.RuleSet) (entries []logschema.Entry, redactionSummary string, err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
+	}
 	out := make([]logschema.Entry, 0, len(raw))
 	seen := make(map[string]bool, len(raw))
 	totals := map[redaction.Type]int{}
@@ -72,10 +106,16 @@ func NormalizeEntriesWithRules(raw []logschema.Entry, sets ...*redaction.RuleSet
 		return redaction.RedactWithRules(input, sets...)
 	}
 	for i, e := range raw {
+		if err := ctx.Err(); err != nil {
+			return nil, "", err
+		}
 		if err := logschema.ValidateEntry(e); err != nil {
 			return nil, "", fmt.Errorf("entry %d: %w", i+1, err)
 		}
 		res, rerr := redact(e.Prompt)
+		if err := ctx.Err(); err != nil {
+			return nil, "", err
+		}
 		if rerr != nil {
 			return nil, "", fmt.Errorf("entry %d: redaction failed; entry not attached", i+1)
 		}
@@ -85,6 +125,9 @@ func NormalizeEntriesWithRules(raw []logschema.Entry, sets ...*redaction.RuleSet
 		}
 		if e.ReasoningTail != "" {
 			rt, rerr := redact(e.ReasoningTail)
+			if err := ctx.Err(); err != nil {
+				return nil, "", err
+			}
 			if rerr != nil {
 				return nil, "", fmt.Errorf("entry %d: redaction failed; entry not attached", i+1)
 			}
@@ -99,6 +142,9 @@ func NormalizeEntriesWithRules(raw []logschema.Entry, sets ...*redaction.RuleSet
 		}
 		seen[key] = true
 		out = append(out, e)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
 	}
 	return out, summarizeCounts(totals), nil
 }

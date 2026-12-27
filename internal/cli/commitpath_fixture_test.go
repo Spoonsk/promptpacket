@@ -129,6 +129,21 @@ func newCommitPathFixture(tb testing.TB, env []string, large bool) *commitPathFi
 	for i := 1; i <= history; i++ {
 		repo.git("commit", "--allow-empty", "-q", "-m", fmt.Sprintf("synthetic history commit %d", i))
 	}
+	// Deterministic attribution spacing: rewrite the seeded HEAD reflog to
+	// evenly spaced seconds two hours in the past, then place ordinary fixture
+	// entries strictly after the last reflog event second (and before the
+	// commit wall clock). Same-second reflog attribution is deliberately
+	// unknown in branch.go, so relying on setup timing would be flaky.
+	reflogTimes := rewriteReflog(tb, filepath.Join(repo.gitDir(), "logs", "HEAD"), time.Now().Unix()-7200, 10, 0)
+	if len(reflogTimes) == 0 {
+		tb.Fatal("seeded repo reflog is empty")
+	}
+	lastReflogSecond := reflogTimes[len(reflogTimes)-1]
+	ordinarySecond := lastReflogSecond + 60
+	now := time.Now().UTC()
+	if ordinarySecond >= now.Unix() {
+		tb.Fatalf("fixture ordinary timestamp second %d is not before commit clock %d", ordinarySecond, now.Unix())
+	}
 	repo.initWired()
 
 	workspace := filepath.Join(tb.TempDir(), "workspace")
@@ -172,11 +187,11 @@ func newCommitPathFixture(tb testing.TB, env []string, large bool) *commitPathFi
 		}
 	}
 
-	// Timestamps are created after repo/workspace setup so ordinary entries are
-	// after the seeded HEAD reflog (attribution resolves branch main with basis
-	// reflog) and before the commit under measurement (not future-skew).
-	now := time.Now().UTC()
-	recentTS := now.Format("2006-01-02T15:04:05.000Z")
+	// Ordinary entries are strictly later than every seeded reflog event
+	// second (ordinarySecond > lastReflogSecond), so reflog attribution
+	// deterministically resolves branch main with basis reflog; future-skew
+	// and stale timestamps are relative to the current clock.
+	recentTS := time.Unix(ordinarySecond, 0).UTC().Format("2006-01-02T15:04:05.000Z")
 	futureTS := now.Add(2 * time.Hour).Format("2006-01-02T15:04:05.000Z")
 	staleTS := now.Add(-40 * 24 * time.Hour).Format("2006-01-02T15:04:05.000Z")
 

@@ -139,8 +139,11 @@ func hookCommitMsg(ctx context.Context, r gitutil.Repo, msgFile string, stderr i
 	if err := opts.step(ctx, "commit-msg:spool"); err != nil {
 		return err
 	}
-	entries, _, err := ReadPending(r)
+	entries, _, err := ReadPendingContext(ctx, r)
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return nil // post-commit reports spool problems (single banner)
 	}
 	if len(entries) == 0 {
@@ -172,8 +175,11 @@ func hookCommitMsg(ctx context.Context, r gitutil.Repo, msgFile string, stderr i
 	if err := opts.step(ctx, "commit-msg:normalize"); err != nil {
 		return err
 	}
-	normalized, _, err := NormalizeEntriesWithRules(kept, rules...)
+	normalized, _, err := NormalizeEntriesWithRulesContext(ctx, kept, rules...)
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return nil // post-commit warns rejected entries
 	}
 	if len(normalized) == 0 {
@@ -208,6 +214,9 @@ func hookCommitMsg(ctx context.Context, r gitutil.Repo, msgFile string, stderr i
 	}
 	original, err := os.ReadFile(absMsg)
 	if err != nil {
+		return err
+	}
+	if err := opts.step(ctx, "commit-msg:read-message"); err != nil {
 		return err
 	}
 	content := string(original)
@@ -294,10 +303,16 @@ func hookPostCommit(ctx context.Context, r gitutil.Repo, stderr io.Writer, opts 
 	if err := opts.step(ctx, "post-commit:spool"); err != nil {
 		return err
 	}
-	entries, exists, readErr := ReadPending(r)
+	entries, exists, readErr := ReadPendingContext(ctx, r)
 	if readErr != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		warn(stderr, "pending prompt log spool is invalid or unreadable; no prompt log attached to this commit (commit succeeded)")
 		return nil
+	}
+	if err := opts.step(ctx, "post-commit:spool-read"); err != nil {
+		return err
 	}
 	trailerPresent := HasPromptreceiptsTrailer(message)
 	sequenceKind := automatedNoteCopyKind(r)
@@ -405,8 +420,11 @@ func hookPostCommit(ctx context.Context, r gitutil.Repo, stderr io.Writer, opts 
 	if err := opts.step(ctx, "post-commit:normalize"); err != nil {
 		return err
 	}
-	normalized, redactionSummary, err := NormalizeEntriesWithRules(kept, rules...)
+	normalized, redactionSummary, err := NormalizeEntriesWithRulesContext(ctx, kept, rules...)
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		warn(stderr, "pending prompt log entries were rejected; no prompt log attached to this commit: %v (commit succeeded)", err)
 		return nil
 	}

@@ -3,6 +3,7 @@ package transport
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -89,6 +90,21 @@ func TestDefaultHookTimeoutIsGenerousAboveBudget(t *testing.T) {
 	}
 	if DefaultHookTimeout <= 500*time.Millisecond {
 		t.Fatalf("DefaultHookTimeout %s is not generous above the ~500ms budget", DefaultHookTimeout)
+	}
+}
+
+// Non-git phases now carry cancellation checkpoints where cheap: an already
+// cancelled context is observed before/after spool read+parse and before/after
+// entry validation/redaction work.
+func TestTimeoutCheckpointsInNonGitPhases(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := ReadPendingContext(ctx, gitutil.Repo{GitDir: t.TempDir()}); !errors.Is(err, context.Canceled) {
+		t.Errorf("ReadPendingContext(cancelled) error = %v, want context.Canceled", err)
+	}
+	entry := timeoutTestEntry("cancel-1", "ses_cancel", "Synthetic prompt SENTINEL-CANCEL-DO-NOT-ECHO")
+	if _, _, err := NormalizeEntriesWithRulesContext(ctx, []logschema.Entry{entry}); !errors.Is(err, context.Canceled) {
+		t.Errorf("NormalizeEntriesWithRulesContext(cancelled) error = %v, want context.Canceled", err)
 	}
 }
 
