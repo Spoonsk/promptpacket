@@ -1,0 +1,488 @@
+{
+  "cases": [
+    {
+      "id": "context-keyword/assignment/colon-key-hash-short-value",
+      "category": "context-keyword/assignment",
+      "description": "Sensitive colon key with a short '#'-leading value must redact recall-first, not treat it as a YAML comment.",
+      "prompt": "Synthetic example\npassword: #hunter7",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "hunter7"
+      ]
+    },
+    {
+      "id": "context-keyword/assignment/colon-key-hash-space-value",
+      "category": "context-keyword/assignment",
+      "description": "Sensitive colon key with a '# '-leading value must redact recall-first.",
+      "prompt": "Synthetic example\npassword: # vault9x",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "vault9x"
+      ]
+    },
+    {
+      "id": "context-keyword/assignment/hyphenated-colon-key-hash-value",
+      "category": "context-keyword/assignment",
+      "description": "Hyphenated sensitive colon key with a '#'-leading value must redact.",
+      "prompt": "Synthetic example\ndb-password: #hunter7",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "hunter7"
+      ]
+    },
+    {
+      "id": "context-keyword/assignment/quoted-spaced-key-hash-value",
+      "category": "context-keyword/assignment",
+      "description": "Quoted sensitive key with a space and a '#'-leading value must redact.",
+      "prompt": "Synthetic example\n\"db password\": #hunter7",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "hunter7"
+      ]
+    },
+    {
+      "id": "context-keyword/assignment/colon-key-hash-plus-next-line-value",
+      "category": "context-keyword/assignment",
+      "description": "Sensitive colon key with '#'-leading comment text and a next-line value redacts both recall-first.",
+      "prompt": "Synthetic example\npassword: #hunter7\n  synthvalue17",
+      "expectedPlaceholders": {
+        "password": 2
+      },
+      "syntheticSecrets": [
+        "hunter7",
+        "synthvalue17"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/for-label-equals-short-value",
+      "category": "context-keyword/phrase",
+      "description": "Phrase connector 'for <label> =' must redact a short value.",
+      "prompt": "Synthetic example: my password for prod = synthpass9",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/to-label-equals-short-value",
+      "category": "context-keyword/phrase",
+      "description": "Phrase connector 'to <label> =' must redact a short value.",
+      "prompt": "Synthetic example: password to prod = synthpass9",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/username-for-label-equals-short-value",
+      "category": "context-keyword/phrase",
+      "description": "Non-multiword phrase connector 'for <label> =' must redact a short username value.",
+      "prompt": "Synthetic example: the username for prod = synthuser9",
+      "expectedPlaceholders": {
+        "username": 1
+      },
+      "syntheticSecrets": [
+        "synthuser9"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/parenthesized-label-colon",
+      "category": "context-keyword/phrase",
+      "description": "Phrase with a parenthesised '(for <label>)' connector before a colon value must redact.",
+      "prompt": "Synthetic example: the password (for the DB): synthpass9",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/parenthesized-label-equals",
+      "category": "context-keyword/phrase",
+      "description": "Phrase with a parenthesised '(for <label>)' connector before an equals value must redact.",
+      "prompt": "Synthetic example: the password (for the DB) = synthpass9",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/api-key-parenthesized-label-colon",
+      "category": "context-keyword/phrase",
+      "description": "API-key phrase with a parenthesised label and colon value must redact.",
+      "prompt": "Synthetic example: the api key (for the DB): synthkey9",
+      "expectedPlaceholders": {
+        "api-key": 1
+      },
+      "syntheticSecrets": [
+        "synthkey9"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/long-label-equals",
+      "category": "context-keyword/phrase",
+      "description": "Phrase 'for <label> =' with a long label beyond the old 80-character cap must redact.",
+      "prompt": "Synthetic example: the password for the extremely long production billing database cluster label spanning beyond eighty characters = synthpass9",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "config/json/quoted-spaced-password-key",
+      "category": "config/json",
+      "description": "JSON quoted key containing a space must classify as a sensitive password key.",
+      "prompt": "Synthetic example JSON: {\"db password\": \"synthpass9\"}",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "config/json/quoted-spaced-api-key",
+      "category": "config/json",
+      "description": "JSON quoted key containing a space must classify as a sensitive api-key key.",
+      "prompt": "Synthetic example JSON: {\"api key\": \"synthkey9\"}",
+      "expectedPlaceholders": {
+        "api-key": 1
+      },
+      "syntheticSecrets": [
+        "synthkey9"
+      ]
+    },
+    {
+      "id": "config/json/quoted-spaced-access-token",
+      "category": "config/json",
+      "description": "JSON quoted key containing a space must classify as a sensitive token key.",
+      "prompt": "Synthetic example JSON: {\"access token\": \"synthtok9\"}",
+      "expectedPlaceholders": {
+        "token": 1
+      },
+      "syntheticSecrets": [
+        "synthtok9"
+      ]
+    },
+    {
+      "id": "config/json/quoted-spaced-client-secret",
+      "category": "config/json",
+      "description": "JSON quoted key containing a space must classify as a sensitive secret key.",
+      "prompt": "Synthetic example JSON: {\"client secret\": \"synthsec9\"}",
+      "expectedPlaceholders": {
+        "secret": 1
+      },
+      "syntheticSecrets": [
+        "synthsec9"
+      ]
+    },
+    {
+      "id": "config/json/quoted-slash-password-key",
+      "category": "config/json",
+      "description": "JSON quoted key with a slash separator must classify as a sensitive password key.",
+      "prompt": "Synthetic example JSON: {\"db/password\": \"synthpass9\"}",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "config/json/quoted-spaced-key-numeric-value",
+      "category": "config/json",
+      "description": "JSON quoted spaced sensitive key with a numeric value must redact.",
+      "prompt": "Synthetic example JSON: {\"db password\": 884201}",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "884201"
+      ]
+    },
+    {
+      "id": "config/yaml/single-quoted-spaced-key",
+      "category": "config/yaml",
+      "description": "Single-quoted sensitive key with a space must redact its quoted value.",
+      "prompt": "Synthetic example config: 'db password': 'synthpass9'",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "config/yaml-list/spaced-name-password",
+      "category": "config/yaml-list",
+      "description": "YAML name/value list item whose sensitive name contains a space must redact the value.",
+      "prompt": "Synthetic example YAML list:\n- name: db password\n  value: synthpass9\n",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "config/yaml-list/spaced-name-api-key",
+      "category": "config/yaml-list",
+      "description": "YAML name/value list item whose sensitive name contains a space (API KEY) must redact the value.",
+      "prompt": "Synthetic example YAML list:\n- name: API KEY\n  value: synthkey9\n",
+      "expectedPlaceholders": {
+        "api-key": 1
+      },
+      "syntheticSecrets": [
+        "synthkey9"
+      ]
+    },
+    {
+      "id": "config/yaml-list/quoted-spaced-name-password",
+      "category": "config/yaml-list",
+      "description": "YAML name/value list item with a quoted spaced sensitive name must redact the value.",
+      "prompt": "Synthetic example YAML list:\n- name: 'db password'\n  value: synthpass9\n",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "config/xml/multiline-password-element",
+      "category": "config/xml",
+      "description": "Sensitive XML element value spanning multiple lines must redact.",
+      "prompt": "Synthetic example XML:\n<password>\n  synthpass9\n</password>\n",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "config/xml/cdata-password-element",
+      "category": "config/xml",
+      "description": "Sensitive XML element CDATA value must redact.",
+      "prompt": "Synthetic example XML: <password><![CDATA[synthpass9]]></password>",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthpass9"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/for-label-equals-opaque-no-placeholder-corruption",
+      "category": "context-keyword/phrase",
+      "description": "Phrase 'for <label> = <opaque>' must redact the opaque value without creating malformed nested placeholders.",
+      "prompt": "Synthetic example: the password for prod = Xk9Qm2Vr7pT4Lw8Zb3Nc6Hd1",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "Xk9Qm2Vr7pT4Lw8Zb3Nc6Hd1"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/placeholder-label-is-raw-value",
+      "category": "context-keyword/phrase",
+      "description": "Phrase whose for-label is an existing placeholder must redact the following raw value.",
+      "prompt": "Synthetic example: the username for [REDACTED:username] is synthuser9",
+      "expectedPlaceholders": {
+        "username": 1
+      },
+      "syntheticSecrets": [
+        "synthuser9"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/username-opaque-then-raw-value",
+      "category": "context-keyword/phrase",
+      "description": "Non-multiword phrase with an opaque value followed by a raw token must redact both.",
+      "prompt": "Synthetic example: the username for prod = Xk9Qm2Vr7pT4Lw8Zb3Nc6Hd1 rawuser9",
+      "expectedPlaceholders": {
+        "username": 2
+      },
+      "syntheticSecrets": [
+        "Xk9Qm2Vr7pT4Lw8Zb3Nc6Hd1",
+        "rawuser9"
+      ]
+    },
+    {
+      "id": "context-keyword/placeholder/header-raw-before-placeholder",
+      "category": "context-keyword/placeholder",
+      "description": "Raw token before an existing placeholder in an Authorization header must redact while the placeholder survives.",
+      "prompt": "Synthetic example header:\nAuthorization: rawtok9 [REDACTED:token]",
+      "expectedPlaceholders": {
+        "token": 1
+      },
+      "syntheticSecrets": [
+        "rawtok9"
+      ]
+    },
+    {
+      "id": "config/xml/raw-before-placeholder",
+      "category": "config/xml",
+      "description": "Raw text before an existing placeholder inside a sensitive XML element must redact while the placeholder survives.",
+      "prompt": "Synthetic example XML: <password>rawpass9 [REDACTED:password]</password>",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "rawpass9"
+      ]
+    },
+    {
+      "id": "config/json/quoted-raw-around-placeholder",
+      "category": "config/json",
+      "description": "Raw text around an existing placeholder in a quoted JSON value must redact while the placeholder survives.",
+      "prompt": "Synthetic example JSON: {\"password\": \"rawpass9 [REDACTED:password]\"}",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "rawpass9"
+      ]
+    },
+    {
+      "id": "config/yaml/quoted-raw-around-placeholder",
+      "category": "config/yaml",
+      "description": "Raw text around an existing placeholder in a quoted assignment value must redact while the placeholder survives.",
+      "prompt": "Synthetic example config:\npassword: \"rawpass9 [REDACTED:password] rawpass10\"",
+      "expectedPlaceholders": {
+        "password": 2
+      },
+      "syntheticSecrets": [
+        "rawpass9",
+        "rawpass10"
+      ]
+    },
+    {
+      "id": "config/yaml-list/raw-after-placeholder",
+      "category": "config/yaml-list",
+      "description": "Raw text after an existing placeholder in a YAML name/value list value must redact.",
+      "prompt": "Synthetic example YAML list:\n- name: DB_PASSWORD\n  value: [REDACTED:password] rawpass9\n",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "rawpass9"
+      ]
+    },
+    {
+      "id": "context-keyword/assignment/non-phrase-key-placeholder-run-raw",
+      "category": "context-keyword/assignment",
+      "description": "Non-phrase sensitive assignment key with raw tokens before and after existing placeholders must redact both raw tokens.",
+      "prompt": "Synthetic example\napi_key: rawalpha9 [REDACTED:api-key] rawbeta9",
+      "expectedPlaceholders": {
+        "api-key": 2
+      },
+      "syntheticSecrets": [
+        "rawalpha9",
+        "rawbeta9"
+      ]
+    },
+    {
+      "id": "tokens/bearer/bare-short-lowercase-token",
+      "category": "tokens/bearer",
+      "description": "Bare bearer followed by a short all-lowercase token must redact without treating auth prose as a credential.",
+      "prompt": "Synthetic example: bearer synthlowtoken",
+      "expectedPlaceholders": {
+        "bearer-token": 1
+      },
+      "syntheticSecrets": [
+        "synthlowtoken"
+      ]
+    },
+    {
+      "id": "tokens/basic/bare-short-lowercase-token",
+      "category": "tokens/basic",
+      "description": "Bare basic followed by a short all-lowercase token must redact without treating auth prose as a credential.",
+      "prompt": "Synthetic example: basic synthbasictoken",
+      "expectedPlaceholders": {
+        "basic-auth": 1
+      },
+      "syntheticSecrets": [
+        "synthbasictoken"
+      ]
+    },
+    {
+      "id": "env-dump/key-style/structured-key-colon-style",
+      "category": "env-dump/key-style",
+      "description": "Clean numbered-prefix structured sensitive key in colon assignment style is preserved while the value redacts.",
+      "prompt": "Synthetic example colon style\nSERVICE2_PASSWORD: synthvalue11\n",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthvalue11"
+      ]
+    },
+    {
+      "id": "env-dump/key-style/structured-key-spaced-equals-style",
+      "category": "env-dump/key-style",
+      "description": "Clean numbered-prefix structured sensitive key in spaced equals assignment style is preserved while the value redacts.",
+      "prompt": "Synthetic example spaced equals style\nSERVICE2_PASSWORD = synthvalue11\n",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthvalue11"
+      ]
+    },
+    {
+      "id": "env-dump/key-style/structured-key-quoted-value-style",
+      "category": "env-dump/key-style",
+      "description": "Clean numbered-prefix structured sensitive key with a quoted value is preserved while the value redacts.",
+      "prompt": "Synthetic example quoted value style\nSERVICE2_PASSWORD=\"synthvalue11\"\n",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthvalue11"
+      ]
+    },
+    {
+      "id": "env-dump/key-style/structured-key-quoted-key-style",
+      "category": "env-dump/key-style",
+      "description": "Clean numbered-prefix structured sensitive quoted key is preserved while the value redacts.",
+      "prompt": "Synthetic example quoted key style\n\"SERVICE2_PASSWORD\": \"synthvalue11\"\n",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthvalue11"
+      ]
+    },
+    {
+      "id": "internal-hostnames/link-local-ipv4",
+      "category": "internal-hostnames",
+      "description": "Link-local 169.254/16 IPv4 address must redact like other private IPv4 ranges.",
+      "prompt": "Synthetic example link-local address 169.254.10.20",
+      "expectedPlaceholders": {
+        "ip-address": 1
+      },
+      "syntheticSecrets": [
+        "169.254.10.20"
+      ]
+    }
+  ]
+}

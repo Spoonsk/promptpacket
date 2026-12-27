@@ -952,8 +952,8 @@ func TestRedactReviewCycleTwoShapes(t *testing.T) {
 		{
 			name:       "yaml-comment-then-next-line-value",
 			in:         "password: # synthetic comment\n  CORPUSpassComment1\n",
-			want:       "password: # synthetic comment\n  [REDACTED:password]\n",
-			wantCounts: map[Type]int{TypePassword: 1},
+			want:       "password: [REDACTED:password]\n  [REDACTED:password]\n",
+			wantCounts: map[Type]int{TypePassword: 2},
 		},
 	}
 
@@ -1666,6 +1666,428 @@ func TestRedactClassifierAlignedKeyStylesIdempotent(t *testing.T) {
 	}
 }
 
+func TestRedactReviewCycleSevenShapes(t *testing.T) {
+	longLabel := strings.Repeat("production", 12)
+	tests := []struct {
+		name       string
+		in         string
+		want       string
+		wantCounts map[Type]int
+	}{
+		{
+			name:       "colon-key-hash-short-value",
+			in:         "Synthetic example\npassword: #hunter7",
+			want:       "Synthetic example\npassword: [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "colon-key-hash-space-value",
+			in:         "Synthetic example\npassword: # vault9x",
+			want:       "Synthetic example\npassword: [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "hyphenated-colon-key-hash-value",
+			in:         "Synthetic example\ndb-password: #hunter7",
+			want:       "Synthetic example\ndb-password: [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "quoted-spaced-key-hash-value",
+			in:         "Synthetic example\n\"db password\": #hunter7",
+			want:       "Synthetic example\n\"db password\": [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "colon-key-hash-plus-next-line-value",
+			in:         "Synthetic example\npassword: #hunter7\n  synthvalue17",
+			want:       "Synthetic example\npassword: [REDACTED:password]\n  [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 2},
+		},
+		{
+			name:       "non-sensitive-colon-key-hash-comment-preserved",
+			in:         "database: # synthetic comment\n  value\n",
+			want:       "database: # synthetic comment\n  value\n",
+			wantCounts: map[Type]int{},
+		},
+		{
+			name:       "phrase-for-label-equals",
+			in:         "my password for prod = synthpass9",
+			want:       "my password for prod = [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "phrase-to-label-equals",
+			in:         "password to prod = synthpass9",
+			want:       "password to prod = [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "phrase-username-for-label-equals",
+			in:         "the username for prod = synthuser9",
+			want:       "the username for prod = [REDACTED:username]",
+			wantCounts: map[Type]int{TypeUsername: 1},
+		},
+		{
+			name:       "phrase-parenthesized-label-colon",
+			in:         "the password (for the DB): synthpass9",
+			want:       "the password (for the DB): [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "phrase-parenthesized-label-equals",
+			in:         "the password (for the DB) = synthpass9",
+			want:       "the password (for the DB) = [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "phrase-api-key-parenthesized-label-colon",
+			in:         "the api key (for the DB): synthkey9",
+			want:       "the api key (for the DB): [REDACTED:api-key]",
+			wantCounts: map[Type]int{TypeAPIKey: 1},
+		},
+		{
+			name:       "phrase-username-parenthesized-label-is",
+			in:         "the username (for prod) is synthuser9",
+			want:       "the username (for prod) is [REDACTED:username]",
+			wantCounts: map[Type]int{TypeUsername: 1},
+		},
+		{
+			name:       "phrase-long-label-equals",
+			in:         "the password for " + longLabel + " = synthpass9",
+			want:       "the password for " + longLabel + " = [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "json-quoted-spaced-password-key",
+			in:         `{"db password": "synthpass9"}`,
+			want:       `{"db password": "[REDACTED:password]"}`,
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "json-quoted-spaced-api-key",
+			in:         `{"api key": "synthkey9"}`,
+			want:       `{"api key": "[REDACTED:api-key]"}`,
+			wantCounts: map[Type]int{TypeAPIKey: 1},
+		},
+		{
+			name:       "json-quoted-spaced-access-token",
+			in:         `{"access token": "synthtok9"}`,
+			want:       `{"access token": "[REDACTED:token]"}`,
+			wantCounts: map[Type]int{TypeToken: 1},
+		},
+		{
+			name:       "json-quoted-spaced-client-secret",
+			in:         `{"client secret": "synthsec9"}`,
+			want:       `{"client secret": "[REDACTED:secret]"}`,
+			wantCounts: map[Type]int{TypeSecret: 1},
+		},
+		{
+			name:       "json-quoted-slash-password-key",
+			in:         `{"db/password": "synthpass9"}`,
+			want:       `{"db/password": "[REDACTED:password]"}`,
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "json-quoted-spaced-key-numeric-value",
+			in:         `{"db password": 12345}`,
+			want:       `{"db password": [REDACTED:password]}`,
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "single-quoted-spaced-key",
+			in:         `'db password': 'synthpass9'`,
+			want:       `'db password': '[REDACTED:password]'`,
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "yaml-name-value-list-spaced-password",
+			in:         "name: db password\nvalue: synthpass9",
+			want:       "name: db password\nvalue: [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "yaml-name-value-list-spaced-api-key",
+			in:         "name: API KEY\nvalue: synthkey9",
+			want:       "name: API KEY\nvalue: [REDACTED:api-key]",
+			wantCounts: map[Type]int{TypeAPIKey: 1},
+		},
+		{
+			name:       "yaml-name-value-list-quoted-spaced-key",
+			in:         "name: 'db password'\nvalue: synthpass9",
+			want:       "name: 'db password'\nvalue: [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "xml-multiline-password-element",
+			in:         "<password>\n  synthpass9\n</password>",
+			want:       "<password>\n  [REDACTED:password]\n</password>",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "xml-cdata-password-element",
+			in:         "<password><![CDATA[synthpass9]]></password>",
+			want:       "<password><![CDATA[[REDACTED:password]]]></password>",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "xml-cdata-raw-around-placeholder",
+			in:         "<password><![CDATA[rawpass9 [REDACTED:password]]]></password>",
+			want:       "<password><![CDATA[[REDACTED:password] [REDACTED:password]]]></password>",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "xml-multiline-raw-around-placeholder",
+			in:         "<password>\n  rawpass9 [REDACTED:password]\n</password>",
+			want:       "<password>\n  [REDACTED:password] [REDACTED:password]\n</password>",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "phrase-equals-label-opaque-no-nested-placeholder",
+			in:         "the password for prod = Xk9Qm2Vr7pT4Lw8Zb3Nc6Hd1",
+			want:       "the password for prod = [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "phrase-equals-label-existing-placeholder-noop",
+			in:         "the password for prod = [REDACTED:password]",
+			want:       "the password for prod = [REDACTED:password]",
+			wantCounts: map[Type]int{},
+		},
+		{
+			name:       "phrase-equals-label-raw-after-placeholder",
+			in:         "the password for prod = [REDACTED:password] synthpass9",
+			want:       "the password for prod = [REDACTED:password] [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "phrase-username-placeholder-label-is-raw",
+			in:         "the username for [REDACTED:username] is synthuser9",
+			want:       "the username for [REDACTED:username] is [REDACTED:username]",
+			wantCounts: map[Type]int{TypeUsername: 1},
+		},
+		{
+			name:       "phrase-username-placeholder-label-equals-raw",
+			in:         "the username for [REDACTED:username] = rawuser9",
+			want:       "the username for [REDACTED:username] = [REDACTED:username]",
+			wantCounts: map[Type]int{TypeUsername: 1},
+		},
+		{
+			name:       "phrase-username-opaque-then-raw-fixpoint",
+			in:         "the username for prod = Xk9Qm2Vr7pT4Lw8Zb3Nc6Hd1 rawuser9",
+			want:       "the username for prod = [REDACTED:username] [REDACTED:username]",
+			wantCounts: map[Type]int{TypeUsername: 2},
+		},
+		{
+			name:       "phrase-username-raw-after-placeholder",
+			in:         "the username is [REDACTED:username] rawuser9",
+			want:       "the username is [REDACTED:username] [REDACTED:username]",
+			wantCounts: map[Type]int{TypeUsername: 1},
+		},
+		{
+			name:       "phrase-username-raw-before-placeholder",
+			in:         "the username is rawuser9 [REDACTED:username]",
+			want:       "the username is [REDACTED:username] [REDACTED:username]",
+			wantCounts: map[Type]int{TypeUsername: 1},
+		},
+		{
+			name:       "phrase-username-placeholder-trailing-prose-preserved",
+			in:         "the username is: [REDACTED:username] for the synthetic test.",
+			want:       "the username is: [REDACTED:username] for the synthetic test.",
+			wantCounts: map[Type]int{},
+		},
+		{
+			name:       "phrase-password-placeholder-label-colon-raw",
+			in:         "the password for [REDACTED:password]: rawpass9",
+			want:       "the password for [REDACTED:password]: [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "header-raw-before-placeholder",
+			in:         "Authorization: rawtok9 [REDACTED:token]",
+			want:       "Authorization: [REDACTED:token] [REDACTED:token]",
+			wantCounts: map[Type]int{TypeToken: 1},
+		},
+		{
+			name:       "header-raw-after-placeholder",
+			in:         "Authorization: [REDACTED:token] rawtok9",
+			want:       "Authorization: [REDACTED:token] [REDACTED:token]",
+			wantCounts: map[Type]int{TypeToken: 1},
+		},
+		{
+			name:       "header-scheme-before-placeholder-preserved",
+			in:         "Authorization: Bearer [REDACTED:bearer-token]",
+			want:       "Authorization: Bearer [REDACTED:bearer-token]",
+			wantCounts: map[Type]int{},
+		},
+		{
+			name:       "assignment-raw-after-placeholder",
+			in:         "password: [REDACTED:password] rawpass9",
+			want:       "password: [REDACTED:password] [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "assignment-raw-before-placeholder",
+			in:         "password: rawpass9 [REDACTED:password]",
+			want:       "password: [REDACTED:password] [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "assignment-raw-both-sides-placeholder-fixpoint",
+			in:         "password: raw1 [REDACTED:password] raw2",
+			want:       "password: [REDACTED:password] [REDACTED:password] [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 2},
+		},
+		{
+			name:       "assignment-non-phrase-key-placeholder-run-fixpoint",
+			in:         "api_key: rawalpha9 [REDACTED:api-key] rawbeta9",
+			want:       "api_key: [REDACTED:api-key] [REDACTED:api-key] [REDACTED:api-key]",
+			wantCounts: map[Type]int{TypeAPIKey: 2},
+		},
+		{
+			name:       "quoted-assignment-raw-around-placeholder",
+			in:         "password: \"rawpass9 [REDACTED:password] rawpass10\"",
+			want:       "password: \"[REDACTED:password] [REDACTED:password] [REDACTED:password]\"",
+			wantCounts: map[Type]int{TypePassword: 2},
+		},
+		{
+			name:       "json-quoted-raw-around-placeholder",
+			in:         `{"password": "rawpass9 [REDACTED:password]"}`,
+			want:       `{"password": "[REDACTED:password] [REDACTED:password]"}`,
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "xml-raw-before-placeholder",
+			in:         "<password>rawpass9 [REDACTED:password]</password>",
+			want:       "<password>[REDACTED:password] [REDACTED:password]</password>",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "name-value-raw-after-placeholder",
+			in:         "name: DB_PASSWORD\nvalue: [REDACTED:password] rawpass9",
+			want:       "name: DB_PASSWORD\nvalue: [REDACTED:password] [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "name-value-raw-before-placeholder",
+			in:         "name: DB_PASSWORD\nvalue: rawpass9 [REDACTED:password]",
+			want:       "name: DB_PASSWORD\nvalue: [REDACTED:password] [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "query-param-placeholder-no-extra-redaction",
+			in:         "api_key=[REDACTED:api-key]&page=2",
+			want:       "api_key=[REDACTED:api-key]&page=2",
+			wantCounts: map[Type]int{},
+		},
+		{
+			name:       "numeric-json-placeholders-no-extra-redaction",
+			in:         `Example JSON: {"password": [REDACTED:password], "username": [REDACTED:username]}`,
+			want:       `Example JSON: {"password": [REDACTED:password], "username": [REDACTED:username]}`,
+			wantCounts: map[Type]int{},
+		},
+		{
+			name:       "curl-user-flag-placeholder-url-preserved",
+			in:         "curl --user=[REDACTED:credential] https://api.example.com/deploy (synthetic example)",
+			want:       "curl --user=[REDACTED:credential] https://api.example.com/deploy (synthetic example)",
+			wantCounts: map[Type]int{},
+		},
+		{
+			name:       "bare-bearer-short-lowercase-token",
+			in:         "Synthetic example: bearer synthlowtoken",
+			want:       "Synthetic example: bearer [REDACTED:bearer-token]",
+			wantCounts: map[Type]int{TypeBearerToken: 1},
+		},
+		{
+			name:       "bare-basic-short-lowercase-token",
+			in:         "Synthetic example: basic synthbasictoken",
+			want:       "Synthetic example: basic [REDACTED:basic-auth]",
+			wantCounts: map[Type]int{TypeBasicAuth: 1},
+		},
+		{
+			name:       "bearer-basic-prose-words-preserved",
+			in:         "basic authentication and bearer authentication are synthetic",
+			want:       "basic authentication and bearer authentication are synthetic",
+			wantCounts: map[Type]int{},
+		},
+		{
+			name:       "structured-key-colon-style-preserved",
+			in:         "SERVICE2_PASSWORD: synthvalue11",
+			want:       "SERVICE2_PASSWORD: [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "structured-key-spaced-equals-style-preserved",
+			in:         "SERVICE2_PASSWORD = synthvalue11",
+			want:       "SERVICE2_PASSWORD = [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "structured-key-quoted-value-style-preserved",
+			in:         "SERVICE2_PASSWORD=\"synthvalue11\"",
+			want:       "SERVICE2_PASSWORD=\"[REDACTED:password]\"",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "structured-key-colon-placeholder-noop",
+			in:         "SERVICE2_PASSWORD: [REDACTED:password]",
+			want:       "SERVICE2_PASSWORD: [REDACTED:password]",
+			wantCounts: map[Type]int{},
+		},
+		{
+			name:       "structured-key-spaced-colon-placeholder-noop",
+			in:         "SERVICE2_PASSWORD : [REDACTED:password]",
+			want:       "SERVICE2_PASSWORD : [REDACTED:password]",
+			wantCounts: map[Type]int{},
+		},
+		{
+			name:       "structured-key-quoted-colon-style-preserved",
+			in:         "\"SERVICE2_PASSWORD\": \"synthvalue11\"",
+			want:       "\"SERVICE2_PASSWORD\": \"[REDACTED:password]\"",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "structured-key-versioned-api-key-colon-style",
+			in:         "VERSION2_API_KEY: synthvalue14",
+			want:       "VERSION2_API_KEY: [REDACTED:api-key]",
+			wantCounts: map[Type]int{TypeAPIKey: 1},
+		},
+		{
+			name:       "structured-key-postgres-password-colon-style",
+			in:         "POSTGRES15_PASSWORD_HASH: synthvalue13",
+			want:       "POSTGRES15_PASSWORD_HASH: [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "link-local-ipv4-address",
+			in:         "connect 169.254.10.20 now",
+			want:       "connect [REDACTED:ip-address] now",
+			wantCounts: map[Type]int{TypeIPAddress: 1},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Redact(tt.in)
+			if err != nil {
+				t.Fatalf("Redact(%q) error = %v", tt.in, err)
+			}
+			if got.Text != tt.want {
+				t.Fatalf("Redact(%q)\n got: %q\nwant: %q", tt.in, got.Text, tt.want)
+			}
+			if !reflect.DeepEqual(got.Counts, tt.wantCounts) {
+				t.Fatalf("Counts = %v, want %v", got.Counts, tt.wantCounts)
+			}
+			again, err := Redact(got.Text)
+			if err != nil {
+				t.Fatalf("Redact(redacted) error = %v", err)
+			}
+			if again.Text != got.Text || again.Total() != 0 {
+				t.Fatalf("not idempotent:\n first: %q\nsecond: %q counts=%v", got.Text, again.Text, again.Counts)
+			}
+		})
+	}
+}
+
 func FuzzRedactIdempotent(f *testing.F) {
 	seeds := []string{
 		"the password is: alpha beta [REDACTED:password] gamma",
@@ -1682,6 +2104,14 @@ func FuzzRedactIdempotent(f *testing.F) {
 		`PASSWORD="synthetic\"tail"`,
 		"curl -u 'sk-CORPUSfakeCORPUSfakeCORPUSfake:synthpass' https://example.com",
 		"The password is: \"[REDACTED:password] rawtail\" for the synthetic test.",
+		"password: #hunter7\n  synthvalue17",
+		"the password for prod = [REDACTED:password] synthpass9",
+		"{\"db password\": \"rawpass9 [REDACTED:password]\"}",
+		"<password>\n  rawpass9 [REDACTED:password]\n</password>",
+		"<password><![CDATA[rawpass9 [REDACTED:password]]]></password>",
+		"the username is [REDACTED:username] rawuser9",
+		"SERVICE2_PASSWORD: [REDACTED:password]",
+		"bearer synthlowtoken",
 	}
 	for _, seed := range seeds {
 		f.Add(seed)

@@ -152,8 +152,9 @@ func collectKnownFormats(text string, out *[]span) {
 
 // looksLikeOpaqueToken filters prose that follows "Bearer" ("bearer
 // authentication is required") without rejecting real tokens: a value passes
-// if it carries a digit, an uppercase letter, a token-ish symbol, or is long
-// enough (20+ chars) that ordinary prose is unlikely.
+// if it carries a digit, an uppercase letter, a token-ish symbol, is long
+// enough (20+ chars) that ordinary prose is unlikely, or is a short
+// all-lowercase token (8-19 letters) that is not a common auth-prose word.
 func looksLikeOpaqueToken(value string) bool {
 	if len(value) < 8 {
 		return false
@@ -171,11 +172,15 @@ func looksLikeOpaqueToken(value string) bool {
 	if hasDigit || hasUpper || strings.ContainsAny(value, "./_~+=") {
 		return true
 	}
+	if isShortLowercaseCredential(value) {
+		return true
+	}
 	return len(value) >= 20
 }
 
 // looksLikeBasicCredential filters ordinary prose ("basic authentication")
-// and accepts base64-looking values.
+// and accepts base64-looking values, plus short all-lowercase tokens that are
+// not common auth-prose words.
 func looksLikeBasicCredential(value string) bool {
 	if len(value) < 8 {
 		return false
@@ -186,7 +191,39 @@ func looksLikeBasicCredential(value string) bool {
 			return true
 		}
 	}
-	return false
+	return isShortLowercaseCredential(value)
+}
+
+// isShortLowercaseCredential accepts an 8-19 character all-lowercase token
+// unless it is a common word used in prose after an auth scheme ("bearer
+// authentication", "basic authentication").
+func isShortLowercaseCredential(value string) bool {
+	if len(value) < 8 || len(value) > 19 {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		if value[i] < 'a' || value[i] > 'z' {
+			return false
+		}
+	}
+	if _, prose := authSchemeProseWords[value]; prose {
+		return false
+	}
+	return true
+}
+
+var authSchemeProseWords = map[string]struct{}{
+	"authentication": {}, "authorization": {}, "auth": {}, "credential": {}, "credentials": {},
+	"token": {}, "tokens": {}, "scheme": {}, "schemes": {}, "header": {}, "headers": {},
+	"access": {}, "grant": {}, "flow": {}, "mode": {}, "realm": {}, "challenge": {},
+	"support": {}, "supported": {}, "required": {}, "optional": {}, "prefix": {},
+	"encoding": {}, "format": {}, "standard": {}, "specification": {}, "method": {},
+	"mechanism": {}, "information": {}, "overview": {}, "security": {}, "example": {},
+	"examples": {}, "usage": {}, "guide": {}, "docs": {}, "documentation": {},
+	"protocol": {}, "session": {}, "sessions": {}, "policy": {}, "policies": {},
+	"config": {}, "configuration": {}, "settings": {}, "parameter": {}, "parameters": {},
+	"option": {}, "options": {}, "feature": {}, "features": {}, "behavior": {},
+	"behaviour": {}, "semantics": {}, "implementation": {}, "details": {},
 }
 
 // isConnectionKeyValue validates an ADO.NET/JDBC-style "Key=Value;..."
@@ -210,8 +247,8 @@ func isConnectionKeyValue(match string) bool {
 }
 
 // isPrivateIPv4 reports whether an IPv4-looking string is syntactically valid
-// and inside a private/link-local range (10/8, 172.16/12, 192.168/16).
-// Public addresses and version-like tuples are left alone.
+// and inside a private/link-local range (10/8, 172.16/12, 192.168/16,
+// 169.254/16). Public addresses and version-like tuples are left alone.
 func isPrivateIPv4(value string) bool {
 	parts := strings.Split(value, ".")
 	if len(parts) != 4 {
@@ -231,6 +268,8 @@ func isPrivateIPv4(value string) bool {
 	case octets[0] == 172 && octets[1] >= 16 && octets[1] <= 31:
 		return true
 	case octets[0] == 192 && octets[1] == 168:
+		return true
+	case octets[0] == 169 && octets[1] == 254:
 		return true
 	default:
 		return false

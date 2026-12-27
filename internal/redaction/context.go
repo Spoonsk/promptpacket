@@ -13,11 +13,24 @@ import (
 // phraseConnector matches the text between a keyword and its value:
 //
 //	keyword is X / keyword is: X / keyword is : X / keyword: X
-//	keyword is = X / keyword: is X / keyword for <label> is X / keyword to <label> is X
+//	keyword is = X / keyword: is X
+//	keyword for <label> is X / keyword to <label> is X / keyword for <label>: X
+//	keyword for <label> = X / keyword to <label> = X
+//	keyword (for <label>): X / keyword (for <label>) is X / keyword (to <label>) = X
+//
+// Existing placeholders are atomic label atoms so a connector never matches a
+// ':' inside "[REDACTED:<type>]". Labels and values are line-scoped: wrapped
+// continuation lines are handled independently, not joined to the value.
 const (
-	phraseIsPart    = `(?:is|was|are)\b[ \t]*(?:[:=][ \t]*){0,2}`
-	phraseColonPart = `:[ \t]*(?:(?:is|was|are)\b[ \t]*)?(?:[:=][ \t]*){0,2}`
-	phraseConnector = `(?:[ \t]*(?:` + phraseIsPart + `|` + phraseColonPart + `)|[ \t]+(?:for|to)[ \t]+[^\r\n]{1,80}?(?:[ \t]+` + phraseIsPart + `|[ \t]*` + phraseColonPart + `))`
+	phraseIsPart      = `(?:is|was|are)\b[ \t]*(?:[:=][ \t]*){0,2}`
+	phraseColonPart   = `:[ \t]*(?:(?:is|was|are)\b[ \t]*)?(?:[:=][ \t]*){0,2}`
+	phraseEqualsPart  = `=[ \t]*`
+	phrasePlaceholder = `\[REDACTED:[^\]\r\n]+\]`
+	phraseLabelAtom   = `(?:` + phrasePlaceholder + `|[^\[\]\r\n])`
+	phraseLabelPart   = `(?:` + phraseLabelAtom + `)+?`
+	phraseLabelConn   = `(?:[ \t]+` + phraseIsPart + `|[ \t]*` + phraseColonPart + `|[ \t]*` + phraseEqualsPart + `)`
+	phraseParenLabel  = `[ \t]*\([ \t]*(?:for|to)[ \t]+` + phraseLabelPart + `\)` + phraseLabelConn
+	phraseConnector   = `(?:[ \t]*(?:` + phraseIsPart + `|` + phraseColonPart + `)|[ \t]+(?:for|to)[ \t]+` + phraseLabelPart + phraseLabelConn + `|` + phraseParenLabel + `)`
 )
 
 func phraseRegex(keywords string) *regexp.Regexp {
@@ -40,17 +53,16 @@ var (
 
 	reAuthHeader     = regexp.MustCompile(`(?i)\b((?:proxy-)?authorization|x-api-key|x-auth-token|x-access-token|x-api-token|x-secret|cookie|set-cookie)[ \t]*:[ \t]*([^\r\n"']+)`)
 	reQueryParam     = regexp.MustCompile(`(?i)([?&]([A-Za-z0-9_.-]+)[ \t]*=)([^&\s'"#\r\n]+)`)
-	reJSONPair       = regexp.MustCompile(`"([A-Za-z0-9_.-]+)"[ \t]*:[ \t]*"((?:[^"\\\r\n]|\\.)*)"`)
-	reJSONNumber     = regexp.MustCompile(`"([A-Za-z0-9_.-]+)"[ \t]*:[ \t]*(-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)`)
-	reXMLElement     = regexp.MustCompile(`<([A-Za-z_][A-Za-z0-9_.-]*)(?:[ \t][^>]*)?>([^<\r\n]+)</([A-Za-z_][A-Za-z0-9_.-]*)[ \t]*>`)
-	reAssignmentHead = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_.-]*)[ \t]*(===|!==|==|!=|:[ \t]*=|->|=>|:|=)[ \t]*`)
+	reJSONPair       = regexp.MustCompile(`"([^"\r\n]+)"[ \t]*:[ \t]*"((?:[^"\\\r\n]|\\.)*)"`)
+	reJSONNumber     = regexp.MustCompile(`"([^"\r\n]+)"[ \t]*:[ \t]*(-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)`)
+	reAssignmentHead = regexp.MustCompile(`(?:\b([A-Za-z_][A-Za-z0-9_.-]*)|"([^"\r\n]+)"|'([^'\r\n]+)')[ \t]*(===|!==|==|!=|:[ \t]*=|->|=>|:|=)[ \t]*`)
 
 	reSshpassFlag     = regexp.MustCompile(`(?i)\bsshpass\b[^\r\n]*?[ \t]-p[ \t]*=?[ \t]*`)
 	reMySQLFlag       = regexp.MustCompile(`(?i)\b(?:mysql(?:dump|admin)?|mariadb)\b[^\r\n]*?[ \t]-p[ \t]*=?[ \t]*`)
 	reDockerLoginFlag = regexp.MustCompile(`(?i)\bdocker[ \t]+login\b[^\r\n]*?[ \t](?:-p[ \t]*=?[ \t]*|--password(?:[ \t]*=[ \t]*|[ \t]+))`)
 	reNpmAuthTokenSet = regexp.MustCompile(`(?i)\bnpm[ \t]+(?:config[ \t]+)?set\b[^\r\n]*?:_authToken[ \t]*(?:=[ \t]*)?`)
 
-	reNameField  = regexp.MustCompile(`(?i)(?:^|[\s\-])name[ \t]*:[ \t]*["']?([A-Za-z0-9_.-]+)["']?`)
+	reNameField  = regexp.MustCompile(`(?i)(?:^|[\s\-])name[ \t]*:[ \t]*("[^"\r\n]*"|'[^'\r\n]*'|[^\r\n#]+)`)
 	reValueField = regexp.MustCompile(`(?i)\bvalue[ \t]*:[ \t]*`)
 
 	reNaturalPhraseConnector = regexp.MustCompile(`(?i)\b(?:is|was|are|for|to)\b`)
@@ -74,21 +86,18 @@ func collectContextKeywords(text string, out *[]span) {
 	// Authorization / API-key / cookie headers: redact the value after the
 	// colon (the scheme word and header name survive). When a known-format
 	// match sits inside the value (Bearer/Basic/JWT/provider key), the tier-1
-	// span wins and this span is dropped as overlapping.
+	// span wins and this span is dropped as overlapping. Existing placeholders
+	// are preserved while raw text before/after them is redacted.
 	for _, loc := range reAuthHeader.FindAllStringSubmatchIndex(text, -1) {
 		header := strings.ToLower(text[loc[2]:loc[3]])
 		typ := headerType(header)
-		value, start, end, ok := pickValue(text, loc, []int{2})
-		if !ok || containsPlaceholder(value) {
+		_, start, end, ok := pickValue(text, loc, []int{2})
+		if !ok {
 			continue
 		}
-		for end > start && (text[end-1] == ' ' || text[end-1] == '\t') {
-			end--
-		}
-		if end <= start || strings.TrimSpace(text[start:end]) == "" {
-			continue
-		}
-		*out = append(*out, span{start, end, typ, tierContext, prioHeader})
+		emitPlaceholderAwareSegments(text, start, end, typ, prioHeader, out, func(seg string) bool {
+			return !isAuthSchemeWord(seg)
+		})
 	}
 
 	// Query-string parameters: ?api_key=... keeps the parameter name and
@@ -124,23 +133,9 @@ func collectContextKeywords(text string, out *[]span) {
 	}
 
 	// Simple XML elements: <password>...</password>. Opening and closing tag
-	// names must match; the element content is redacted with the tag's type.
-	for _, loc := range reXMLElement.FindAllStringSubmatchIndex(text, -1) {
-		openTag := text[loc[2]:loc[3]]
-		closeTag := text[loc[6]:loc[7]]
-		if !strings.EqualFold(openTag, closeTag) {
-			continue
-		}
-		typ, ok := classifyKey(openTag, isEnvStyleKey(openTag))
-		if !ok {
-			continue
-		}
-		start, end := loc[4], loc[5]
-		if end <= start || strings.TrimSpace(text[start:end]) == "" || containsPlaceholder(text[start:end]) {
-			continue
-		}
-		*out = append(*out, span{start, end, typ, tierContext, prioXML})
-	}
+	// names must match; the element content (including multi-line content and
+	// CDATA sections) is redacted with the tag's type.
+	collectXMLElements(text, out)
 
 	// Natural-language / connector phrases.
 	addPhraseMatches(text, rePhrasePassword, TypePassword, out)
@@ -160,17 +155,17 @@ func collectContextKeywords(text string, out *[]span) {
 			continue
 		}
 		start, end, _, ok := scanQuotedValue(text, pos, len(text))
-		if !ok || end <= start || containsPlaceholder(text[start:end]) {
+		if !ok || end <= start {
 			continue
 		}
-		*out = append(*out, span{start, end, TypePassword, tierContext, prioSQL})
+		emitPlaceholderAwareSegments(text, start, end, TypePassword, prioSQL, out, nil)
 	}
 	for _, loc := range reSQLIdentifiedByPrefix.FindAllStringIndex(text, -1) {
 		start, end, _, ok := scanPhraseValue(text, loc[1], false, true)
-		if !ok || end <= start || containsPlaceholder(text[start:end]) {
+		if !ok || end <= start {
 			continue
 		}
-		*out = append(*out, span{start, end, TypePassword, tierContext, prioSQL})
+		emitPlaceholderAwareSegments(text, start, end, TypePassword, prioSQL, out, nil)
 	}
 
 	// Command-line password/token flags.
@@ -188,11 +183,11 @@ func collectContextKeywords(text string, out *[]span) {
 }
 
 func emitValue(text string, loc []int, groups []int, typ Type, priority int, out *[]span) {
-	value, start, end, ok := pickValue(text, loc, groups)
-	if !ok || strings.TrimSpace(value) == "" || containsPlaceholder(value) {
+	_, start, end, ok := pickValue(text, loc, groups)
+	if !ok {
 		return
 	}
-	*out = append(*out, span{start, end, typ, tierContext, priority})
+	emitPlaceholderAwareSegments(text, start, end, typ, priority, out, nil)
 }
 
 // phraseTypeAllowsMultiWord reports whether an unquoted phrase value may be a
@@ -237,43 +232,92 @@ func addPhraseMatches(text string, re *regexp.Regexp, typ Type, out *[]span) {
 // survive untouched. After the first pass only placeholders/punctuation/space
 // remain, so a second pass emits nothing (idempotent).
 func emitPhraseValueSpans(text string, start, end int, typ Type, out *[]span) {
+	validate := func(seg string) bool {
+		if typ == TypeHostname {
+			return looksLikeHostnameValue(seg)
+		}
+		return true
+	}
+	emitPlaceholderAwareSegments(text, start, end, typ, prioPhrase, out, validate)
+}
+
+// emitPlaceholderAwareSegments redacts raw text in text[start:end] while
+// leaving existing [REDACTED:<type>] placeholders untouched. If the span has
+// no placeholder, the whole trimmed span is emitted. If it has placeholders,
+// each raw segment before/between/after them is trimmed and emitted separately
+// so a raw value next to an already-redacted placeholder never survives and a
+// second pass emits nothing.
+func emitPlaceholderAwareSegments(text string, start, end int, typ Type, priority int, out *[]span, validate func(string) bool) {
+	if start < 0 {
+		start = 0
+	}
+	if end > len(text) {
+		end = len(text)
+	}
 	if start >= end {
 		return
 	}
-	segStart := start
-	for segStart < end {
-		rel := strings.Index(text[segStart:end], "[REDACTED:")
+	pos := start
+	for pos < end {
+		if pEnd, ok := placeholderEndWithin(text, pos, end); ok {
+			pos = pEnd
+			continue
+		}
+		rel := strings.Index(text[pos:end], "[REDACTED:")
 		if rel < 0 {
-			emitPhraseSegment(text, segStart, end, typ, out)
+			emitTrimmedSegment(text, pos, end, typ, priority, out, validate)
 			return
 		}
-		placeholderStart := segStart + rel
-		emitPhraseSegment(text, segStart, placeholderStart, typ, out)
-		closeRel := strings.IndexByte(text[placeholderStart:end], ']')
-		if closeRel < 0 {
+		phStart := pos + rel
+		emitTrimmedSegment(text, pos, phStart, typ, priority, out, validate)
+		pEnd, ok := placeholderEndWithin(text, phStart, end)
+		if !ok {
+			// Malformed/unclosed placeholder: leave the rest untouched rather
+			// than risk corrupting a placeholder token.
 			return
 		}
-		segStart = placeholderStart + closeRel + 1
+		pos = pEnd
 	}
 }
 
-func emitPhraseSegment(text string, start, end int, typ Type, out *[]span) {
-	for start < end && (text[start] == ' ' || text[start] == '\t') {
+func emitTrimmedSegment(text string, start, end int, typ Type, priority int, out *[]span, validate func(string) bool) {
+	for start < end && isPlaceholderTrimSpace(text[start]) {
 		start++
 	}
-	for end > start && strings.ContainsRune(" \t.,;:!?", rune(text[end-1])) {
+	for end > start && strings.ContainsRune(" \t\r\n.,;:!?", rune(text[end-1])) {
 		end--
 	}
 	if end <= start {
 		return
 	}
-	if containsPlaceholder(text[start:end]) {
+	seg := text[start:end]
+	if strings.Contains(seg, "[REDACTED:") {
 		return
 	}
-	if typ == TypeHostname && !looksLikeHostnameValue(text[start:end]) {
+	if validate != nil && !validate(seg) {
 		return
 	}
-	*out = append(*out, span{start, end, typ, tierContext, prioPhrase})
+	*out = append(*out, span{start, end, typ, tierContext, priority})
+}
+
+func isPlaceholderTrimSpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\r' || c == '\n'
+}
+
+// placeholderEndWithin reports whether text[pos:bound] starts with one of our
+// placeholders and returns the index just past its closing ']'.
+func placeholderEndWithin(text string, pos, bound int) (int, bool) {
+	if pos < 0 || pos >= bound || bound > len(text) {
+		return 0, false
+	}
+	if !strings.HasPrefix(text[pos:bound], "[REDACTED:") {
+		return 0, false
+	}
+	rel := strings.IndexByte(text[pos:bound], ']')
+	if rel < 0 {
+		return 0, false
+	}
+	return pos + rel + 1, true
 }
 
 func addFlagMatches(text string, re *regexp.Regexp, typ Type, allowLeadingHyphen bool, out *[]span) {
@@ -283,7 +327,7 @@ func addFlagMatches(text string, re *regexp.Regexp, typ Type, allowLeadingHyphen
 			continue
 		}
 		value := text[start:end]
-		if strings.TrimSpace(value) == "" || containsPlaceholder(value) {
+		if strings.TrimSpace(value) == "" {
 			continue
 		}
 		if !allowLeadingHyphen && !quoted && strings.HasPrefix(value, "-") {
@@ -293,7 +337,7 @@ func addFlagMatches(text string, re *regexp.Regexp, typ Type, allowLeadingHyphen
 		if end <= start {
 			continue
 		}
-		*out = append(*out, span{start, end, typ, tierContext, prioCommandFlag})
+		emitPlaceholderAwareSegments(text, start, end, typ, prioCommandFlag, out, nil)
 	}
 }
 
@@ -338,7 +382,8 @@ func scanFlagValue(text string, pos int) (start, end, next int, quoted, ok bool)
 func collectNameValuePairs(text string, out *[]span) {
 	nameMatches := reNameField.FindAllStringSubmatchIndex(text, -1)
 	for i, loc := range nameMatches {
-		name := text[loc[2]:loc[3]]
+		rawName := strings.TrimSpace(text[loc[2]:loc[3]])
+		name := strings.Trim(strings.TrimSpace(strings.Trim(rawName, "\"'")), " \t")
 		typ, ok := classifyKey(name, isEnvStyleKey(name))
 		if !ok {
 			continue
@@ -363,10 +408,7 @@ func collectNameValuePairs(text string, out *[]span) {
 		if !found || end <= start {
 			continue
 		}
-		if strings.TrimSpace(text[start:end]) == "" || containsPlaceholder(text[start:end]) {
-			continue
-		}
-		*out = append(*out, span{start, end, typ, tierContext, prioNameValue})
+		emitPlaceholderAwareSegments(text, start, end, typ, prioNameValue, out, nil)
 	}
 }
 
@@ -383,15 +425,28 @@ func collectAssignments(text string, out *[]span) {
 			break
 		}
 		matchStart := base + loc[0]
-		keyStart := base + loc[2]
-		keyEnd := base + loc[3]
-		delimStart := base + loc[4]
-		delimEnd := base + loc[5]
+		headEnd := base + loc[1]
+		var keyStart, keyEnd int
+		quotedKey := false
+		switch {
+		case loc[2] >= 0:
+			keyStart, keyEnd = base+loc[2], base+loc[3]
+		case loc[4] >= 0:
+			keyStart, keyEnd = base+loc[4], base+loc[5]
+			quotedKey = true
+		case loc[6] >= 0:
+			keyStart, keyEnd = base+loc[6], base+loc[7]
+			quotedKey = true
+		default:
+			pos = matchStart + 1
+			continue
+		}
+		delimStart := base + loc[8]
+		delimEnd := base + loc[9]
 		key := text[keyStart:keyEnd]
 		delim := text[delimStart:delimEnd]
-		headEnd := base + loc[1]
 		envStyle := isEnvStyleKey(key)
-		contiguousEquals := keyEnd == delimStart && delim != "" && strings.Trim(delim, "=") == ""
+		contiguousEquals := !quotedKey && keyEnd == delimStart && delim != "" && strings.Trim(delim, "=") == ""
 
 		typ, sensitive := classifyKey(key, envStyle)
 		keyPrefixSpan := span{keyStart, delimEnd, genericType, tierContext, prioAssignment}
@@ -422,7 +477,7 @@ func collectAssignments(text string, out *[]span) {
 		// Unquoted colon headers are owned by the header rule (which keeps
 		// scheme words like Bearer/Basic/token intact); assignment parsing is
 		// only needed for quoted header values.
-		if delim == ":" && isHeaderLikeKey(key) {
+		if delim == ":" && !quotedKey && isHeaderLikeKey(key) {
 			ns := skipHSpace(text, headEnd)
 			if ns >= len(text) || (text[ns] != '"' && text[ns] != '\'' && text[ns] != '`') {
 				pos = headEnd
@@ -434,13 +489,22 @@ func collectAssignments(text string, out *[]span) {
 		}
 
 		start, end, next, found := scanAssignmentValue(text, headEnd)
+		prio := prioAssignment
+		if envStyle {
+			prio = prioEnvAssignment
+		}
 		if found && end > start {
-			if strings.TrimSpace(text[start:end]) != "" && !containsPlaceholder(text[start:end]) {
-				prio := prioAssignment
-				if envStyle {
-					prio = prioEnvAssignment
+			emitPlaceholderAwareSegments(text, start, end, typ, prio, out, assignmentValueValidator(text, start, end, typ))
+		}
+		// Colon-delimited '#' content is redacted recall-first as the value,
+		// and a following YAML next-line value is still redacted too.
+		if isColonHashValue(text, headEnd, delim) {
+			lineEnd := lineEndIndex(text, skipHSpace(text, headEnd))
+			if s2, e2, n2, ok2 := scanNextLineValue(text, lineEnd); ok2 && e2 > s2 {
+				emitPlaceholderAwareSegments(text, s2, e2, typ, prio, out, assignmentValueValidator(text, s2, e2, typ))
+				if n2 > next {
+					next = n2
 				}
-				*out = append(*out, span{start, end, typ, tierContext, prio})
 			}
 		}
 		if next > headEnd {
@@ -452,6 +516,37 @@ func collectAssignments(text string, out *[]span) {
 			pos = matchStart + 1
 		}
 	}
+}
+
+func isColonHashValue(text string, headEnd int, delim string) bool {
+	if !strings.HasPrefix(delim, ":") || strings.Contains(delim, "=") {
+		return false
+	}
+	ns := skipHSpace(text, headEnd)
+	return ns < len(text) && text[ns] == '#'
+}
+
+// assignmentValueValidator keeps placeholder-adjacent raw URL/prose tails from
+// being re-typed as a username/hostname after an assignment's existing
+// placeholder (for example "curl --user=[REDACTED:credential] https://...").
+func assignmentValueValidator(text string, start, end int, typ Type) func(string) bool {
+	if (typ != TypeUsername && typ != TypeHostname) || !strings.Contains(text[start:end], "[REDACTED:") {
+		return nil
+	}
+	return func(seg string) bool {
+		return !strings.Contains(seg, "://")
+	}
+}
+
+// assignmentKeyFromLoc extracts the key text (interior of quotes for quoted
+// keys) from a reAssignmentHead submatch.
+func assignmentKeyFromLoc(text string, loc []int) string {
+	for _, g := range []int{2, 4, 6} {
+		if 2*g+1 < len(loc) && loc[2*g] >= 0 {
+			return text[loc[2*g]:loc[2*g+1]]
+		}
+	}
+	return ""
 }
 
 func findAssignmentHead(text string, from int) (loc []int, base int, ok bool) {
@@ -513,25 +608,18 @@ func scanSameLineValue(text string, pos int) (start, end, next int, ok bool) {
 		return 0, 0, lineEnd, false
 	}
 
-	// A YAML comment after the key ("password: # comment") is not the value;
-	// look for a next-line value instead. Equals assignments treat a
-	// '#'-leading value as a value (recall-first).
+	// '#'-leading content after a sensitive key is redacted recall-first as the
+	// value (over-redaction is acceptable); comment semantics are not assumed
+	// for sensitive keys.
 	if text[pos] == '#' {
-		if isYAMLCommentAfterDelimiter(text, pos) {
-			return scanNextLineValue(text, lineEnd)
+		end := lineEnd
+		for end > pos && strings.ContainsRune(" \t.,;:!?", rune(text[end-1])) {
+			end--
 		}
-		if isAfterEqualsDelimiter(text, pos) {
-			if pos+1 < len(text) && (text[pos+1] == ' ' || text[pos+1] == '\t') {
-				end := lineEnd
-				for end > pos && strings.ContainsRune(" \t\r.,;:!?", rune(text[end-1])) {
-					end--
-				}
-				if end > pos {
-					return pos, end, lineEnd, true
-				}
-				return 0, 0, lineEnd, false
-			}
+		if end > pos {
+			return pos, end, lineEnd, true
 		}
+		return 0, 0, lineEnd, false
 	}
 
 	if isBlockScalarLine(text[pos:lineEnd]) {
@@ -562,13 +650,98 @@ func scanSameLineValue(text string, pos int) (start, end, next int, ok bool) {
 		i++
 	}
 	start, end = pos, i
-	for end > start && strings.ContainsRune(".,;:!?", rune(text[end-1])) {
+	if pEnd, ok := placeholderEndWithin(text, start, i); ok {
+		// An unquoted value that starts with an existing placeholder covers
+		// the placeholder run plus, when separated by horizontal whitespace and
+		// not ordinary prose, one following raw token so placeholder-aware
+		// segment emission can redact raw text next to the placeholder without
+		// swallowing clause punctuation or a following parameter/field.
+		end = extendPlaceholderRunWithNextToken(text, pEnd, lineEnd)
+	}
+	for end > start && strings.ContainsRune(" \t\r.,;:!?", rune(text[end-1])) {
 		end--
 	}
 	if end <= start {
 		return 0, 0, i, false
 	}
 	return start, end, i, true
+}
+
+func isValueTokenBoundary(c byte) bool {
+	switch c {
+	case ' ', '\t', '\r', '\n', '"', '\'', '`', '&', ',', ';', '(', ')', '[', ']', '{', '}', '<', '>', '|':
+		return true
+	}
+	return false
+}
+
+// scanPhrasePlaceholderContinuation returns the end of a non-multi-word phrase
+// value that starts at pos with an existing placeholder: consecutive
+// placeholders are skipped and, if the next token is not a common prose word,
+// that single raw token is included for redaction.
+func scanPhrasePlaceholderContinuation(text string, pos, lineEnd int) int {
+	pEnd, ok := placeholderEndWithin(text, pos, lineEnd)
+	if !ok {
+		return pos
+	}
+	return extendPlaceholderRunWithNextToken(text, pEnd, lineEnd)
+}
+
+// extendPlaceholderRunWithNextToken walks a run of placeholders separated by
+// horizontal whitespace and includes one following raw token unless it is
+// ordinary prose or starts a punctuation/clause boundary.
+func extendPlaceholderRunWithNextToken(text string, pEnd, lineEnd int) int {
+	end := pEnd
+	cur := pEnd
+	for {
+		nxt := skipHSpace(text, cur)
+		if nxt < lineEnd {
+			if p2, ok := placeholderEndWithin(text, nxt, lineEnd); ok {
+				cur = p2
+				end = cur
+				continue
+			}
+		}
+		break
+	}
+	nxt := skipHSpace(text, end)
+	if nxt < lineEnd && !isValueTokenBoundary(text[nxt]) {
+		tokEnd := nxt
+		for tokEnd < lineEnd && !isValueTokenBoundary(text[tokEnd]) {
+			tokEnd++
+		}
+		word := strings.TrimRight(text[nxt:tokEnd], ".,;:!?")
+		if word != "" && !isPhraseProseTailStopword(word) {
+			end = tokEnd
+		}
+	}
+	return end
+}
+
+var phraseProseTailStopwords = map[string]struct{}{
+	"for": {}, "to": {}, "in": {}, "on": {}, "at": {}, "with": {}, "from": {},
+	"by": {}, "of": {}, "the": {}, "a": {}, "an": {}, "and": {}, "or": {},
+	"but": {}, "nor": {}, "so": {}, "yet": {}, "is": {}, "was": {}, "are": {},
+	"were": {}, "be": {}, "been": {}, "being": {}, "as": {}, "if": {},
+	"then": {}, "else": {}, "than": {}, "that": {}, "this": {}, "these": {},
+	"those": {}, "it": {}, "its": {}, "we": {}, "our": {}, "you": {}, "your": {},
+	"they": {}, "their": {}, "he": {}, "she": {}, "his": {}, "her": {},
+	"them": {}, "us": {}, "me": {}, "my": {}, "not": {}, "no": {}, "yes": {},
+	"do": {}, "does": {}, "did": {}, "have": {}, "has": {}, "had": {},
+	"can": {}, "could": {}, "should": {}, "would": {}, "will": {}, "must": {},
+	"may": {}, "might": {}, "about": {}, "above": {}, "after": {}, "again": {},
+	"against": {}, "all": {}, "am": {}, "because": {}, "before": {}, "below": {},
+	"between": {}, "both": {}, "down": {}, "during": {}, "each": {}, "few": {},
+	"more": {}, "most": {}, "other": {}, "over": {}, "own": {}, "same": {},
+	"some": {}, "such": {}, "through": {}, "under": {}, "until": {}, "up": {},
+	"very": {}, "when": {}, "where": {}, "which": {}, "while": {}, "who": {},
+	"whom": {}, "why": {}, "how": {}, "also": {}, "only": {}, "just": {},
+	"via": {}, "per": {}, "synthetic": {}, "example": {}, "placeholder": {},
+}
+
+func isPhraseProseTailStopword(word string) bool {
+	_, ok := phraseProseTailStopwords[strings.ToLower(word)]
+	return ok
 }
 
 func skipAssignmentConnectorNoise(text string, pos, lineEnd int) int {
@@ -624,9 +797,11 @@ func scanNextLineValue(text string, pos int) (start, end, next int, ok bool) {
 	}
 	// Do not consume a following sensitive assignment as this key's value.
 	if loc := reAssignmentHead.FindStringSubmatchIndex(text[lineStart:]); loc != nil && loc[0] == 0 {
-		candidate := text[lineStart+loc[2] : lineStart+loc[3]]
-		if _, sensitive := classifyKey(candidate, isEnvStyleKey(candidate)); sensitive {
-			return 0, 0, lineStart, false
+		candidate := assignmentKeyFromLoc(text[lineStart:], loc)
+		if candidate != "" {
+			if _, sensitive := classifyKey(candidate, isEnvStyleKey(candidate)); sensitive {
+				return 0, 0, lineStart, false
+			}
 		}
 	}
 	if s, e, n, ok := scanCurlyQuoted(text, lineStart, lineEnd); ok {
@@ -681,6 +856,19 @@ func scanPhraseValue(text string, pos int, multiWord, naturalPhrase bool) (start
 	}
 	if s, e, n, ok := scanCurlyQuoted(text, pos, lineEnd); ok {
 		return s, e, n, true
+	}
+	if !multiWord {
+		if _, ok := placeholderEndWithin(text, pos, lineEnd); ok {
+			// A non-multi-word phrase value that starts with an existing
+			// placeholder continues to adjacent placeholders and, when the next
+			// token is not ordinary prose, one following raw token so
+			// placeholder-aware segment emission redacts it while leaving
+			// trailing prose untouched.
+			end := scanPhrasePlaceholderContinuation(text, pos, lineEnd)
+			if end > pos {
+				return pos, end, end, true
+			}
+		}
 	}
 	if text[pos] == '(' {
 		if close := findClosingParen(text, pos); close >= 0 {
@@ -1005,6 +1193,189 @@ func pickValue(text string, loc []int, groups []int) (value string, start, end i
 		return text[loc[idx]:loc[idx+1]], loc[idx], loc[idx+1], true
 	}
 	return "", 0, 0, false
+}
+
+func isAuthSchemeWord(segment string) bool {
+	switch strings.ToLower(strings.TrimSpace(segment)) {
+	case "bearer", "basic", "token", "digest", "negotiate", "ntlm", "bot":
+		return true
+	}
+	return false
+}
+
+func isXMLSpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\r' || c == '\n'
+}
+
+func isXMLNameStart(c byte) bool {
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_'
+}
+
+func isXMLNameChar(c byte) bool {
+	return isXMLNameStart(c) || (c >= '0' && c <= '9') || c == '.' || c == '-'
+}
+
+// collectXMLElements scans simple XML elements whose opening and closing tag
+// names match. Unlike a single-line regex it handles multi-line content and
+// CDATA sections, and it redacts raw text around existing placeholders.
+func collectXMLElements(text string, out *[]span) {
+	i := 0
+	for i < len(text) {
+		rel := strings.IndexByte(text[i:], '<')
+		if rel < 0 {
+			return
+		}
+		lt := i + rel
+		rest := text[lt:]
+		switch {
+		case strings.HasPrefix(rest, "<!--"):
+			e := strings.Index(rest[4:], "-->")
+			if e < 0 {
+				return
+			}
+			i = lt + 4 + e + 3
+			continue
+		case strings.HasPrefix(rest, "<![CDATA["):
+			e := strings.Index(rest[9:], "]]>")
+			if e < 0 {
+				return
+			}
+			i = lt + 9 + e + 3
+			continue
+		case strings.HasPrefix(rest, "<?"):
+			e := strings.Index(rest[2:], "?>")
+			if e < 0 {
+				return
+			}
+			i = lt + 2 + e + 2
+			continue
+		case strings.HasPrefix(rest, "<!"):
+			e := strings.IndexByte(rest[2:], '>')
+			if e < 0 {
+				return
+			}
+			i = lt + 2 + e + 1
+			continue
+		}
+		if lt+1 >= len(text) || !isXMLNameStart(text[lt+1]) {
+			i = lt + 1
+			continue
+		}
+		k := lt + 2
+		for k < len(text) && isXMLNameChar(text[k]) {
+			k++
+		}
+		name := text[lt+1 : k]
+		gtRel := strings.IndexByte(text[k:], '>')
+		if gtRel < 0 {
+			return
+		}
+		gt := k + gtRel
+		if gt > 0 && text[gt-1] == '/' {
+			i = gt + 1
+			continue
+		}
+		openEnd := gt + 1
+		typ, ok := classifyKey(name, isEnvStyleKey(name))
+		if !ok {
+			i = openEnd
+			continue
+		}
+		closeStart, _, found := findXMLClosingTag(text, openEnd, name)
+		if !found {
+			i = openEnd
+			continue
+		}
+		emitXMLContentSpans(text, openEnd, closeStart, typ, out)
+		i = openEnd
+	}
+}
+
+func emitXMLContentSpans(text string, openEnd, closeStart int, typ Type, out *[]span) {
+	cs := openEnd
+	for cs < closeStart && isXMLSpace(text[cs]) {
+		cs++
+	}
+	ce := closeStart
+	for ce > cs && isXMLSpace(text[ce-1]) {
+		ce--
+	}
+	if ce <= cs {
+		return
+	}
+	content := text[cs:ce]
+	if strings.HasPrefix(content, "<![CDATA[") && strings.HasSuffix(content, "]]>") && len(content) >= 12 {
+		emitPlaceholderAwareSegments(text, cs+9, ce-3, typ, prioXML, out, nil)
+		return
+	}
+	if strings.Contains(content, "[REDACTED:") {
+		emitPlaceholderAwareSegments(text, cs, ce, typ, prioXML, out, nil)
+		return
+	}
+	*out = append(*out, span{cs, ce, typ, tierContext, prioXML})
+}
+
+func findXMLClosingTag(text string, from int, name string) (closeStart, closeEnd int, ok bool) {
+	i := from
+	for i < len(text) {
+		rel := strings.IndexByte(text[i:], '<')
+		if rel < 0 {
+			return 0, 0, false
+		}
+		lt := i + rel
+		rest := text[lt:]
+		switch {
+		case strings.HasPrefix(rest, "<![CDATA["):
+			e := strings.Index(rest[9:], "]]>")
+			if e < 0 {
+				return 0, 0, false
+			}
+			i = lt + 9 + e + 3
+			continue
+		case strings.HasPrefix(rest, "<!--"):
+			e := strings.Index(rest[4:], "-->")
+			if e < 0 {
+				return 0, 0, false
+			}
+			i = lt + 4 + e + 3
+			continue
+		}
+		if lt+1 < len(text) && text[lt+1] == '/' {
+			j := lt + 2
+			for j < len(text) && isXMLSpace(text[j]) {
+				j++
+			}
+			k := j
+			for k < len(text) && isXMLNameChar(text[k]) {
+				k++
+			}
+			if k > j && strings.EqualFold(text[j:k], name) {
+				m := k
+				for m < len(text) && isXMLSpace(text[m]) {
+					m++
+				}
+				if m < len(text) && text[m] == '>' {
+					return lt, m + 1, true
+				}
+			}
+			gt := strings.IndexByte(text[lt:], '>')
+			if gt < 0 {
+				return 0, 0, false
+			}
+			i = lt + gt + 1
+			continue
+		}
+		if lt+1 >= len(text) || !(isXMLNameStart(text[lt+1]) || text[lt+1] == '!' || text[lt+1] == '?') {
+			i = lt + 1
+			continue
+		}
+		gt := strings.IndexByte(text[lt:], '>')
+		if gt < 0 {
+			return 0, 0, false
+		}
+		i = lt + gt + 1
+	}
+	return 0, 0, false
 }
 
 func headerType(header string) Type {

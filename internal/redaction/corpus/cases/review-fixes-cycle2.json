@@ -204,7 +204,7 @@
     {
       "id": "config/yaml/comment-then-next-line-value",
       "category": "config/yaml",
-      "description": "YAML sensitive key with a trailing comment and its value on the next line.",
+      "description": "YAML sensitive key with a trailing comment and value on the next line; colon '#' content and next-line value both redact recall-first.",
       "prompt": "password: # synthetic comment\n  CORPUSpassComment1\n",
       "expectedPlaceholders": {
         "password": 1

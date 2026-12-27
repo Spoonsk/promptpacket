@@ -23,7 +23,8 @@ const (
 
 func collectEntropy(text string, out *[]span) {
 	for _, m := range reOpaqueToken.FindAllStringIndex(text, -1) {
-		if isSensitiveAssignmentKeyBeforePlaceholder(text, m[0], m[1]) {
+		if isSensitiveAssignmentKeyBeforePlaceholder(text, m[0], m[1]) ||
+			isPreservableStructuredSensitiveKey(text, m[0], m[1]) {
 			continue
 		}
 		token := text[m[0]:m[1]]
@@ -31,6 +32,54 @@ func collectEntropy(text string, out *[]span) {
 			*out = append(*out, span{m[0], m[1], genericType, tierEntropy, 10})
 		}
 	}
+}
+
+// isPreservableStructuredSensitiveKey extends the clean-structured-key
+// exemption to colon/quoted/spaced assignment styles: a clean sensitive key
+// token (SERVICE2_PASSWORD, VERSION2_API_KEY, ...) followed by an assignment
+// delimiter in any style (SERVICE2_PASSWORD: value, SERVICE2_PASSWORD = value,
+// SERVICE2_PASSWORD="value", "SERVICE2_PASSWORD": value) is a structured key,
+// not an opaque secret. Opaque random tokens that merely contain or end in a
+// keyword fail isStructuredSensitiveKey and still redact recall-first.
+func isPreservableStructuredSensitiveKey(text string, start, end int) bool {
+	token := text[start:end]
+	hasEqualsDelimiter := strings.HasSuffix(token, "=")
+	key := strings.TrimRight(token, "=")
+	key = trimOpaqueLeadingPunctuation(key)
+	if key == "" || !isIdentifierKey(key) {
+		return false
+	}
+	envLike := isEnvStyleKey(strings.TrimLeft(key, "_"))
+	if _, sensitive := classifyKey(key, envLike); !sensitive {
+		return false
+	}
+	if !isStructuredSensitiveKey(key) {
+		return false
+	}
+	if hasEqualsDelimiter {
+		// The token regex already consumed the '=' delimiter; whatever follows
+		// (quote, placeholder, raw value, space, newline) is the value side.
+		return true
+	}
+	// Otherwise the key token ends before its delimiter/quote. Accept optional
+	// spaces, a colon/equals delimiter, or a closing quote followed by one.
+	i := end
+	for i < len(text) && (text[i] == ' ' || text[i] == '\t') {
+		i++
+	}
+	if i < len(text) && (text[i] == ':' || text[i] == '=') {
+		return true
+	}
+	if end < len(text) && (text[end] == '"' || text[end] == '\'') {
+		j := end + 1
+		for j < len(text) && (text[j] == ' ' || text[j] == '\t') {
+			j++
+		}
+		if j < len(text) && (text[j] == ':' || text[j] == '=') {
+			return true
+		}
+	}
+	return false
 }
 
 // isSensitiveAssignmentKeyBeforePlaceholder is the narrow idempotence guard

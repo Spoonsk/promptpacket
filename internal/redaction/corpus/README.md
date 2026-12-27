@@ -130,7 +130,17 @@ placeholder boundary:
   numbered-prefix env keys such as `SERVICE2_PASSWORD=`,
   `VERSION3_SECRET=`, `POSTGRES15_PASSWORD_HASH=`, `VERSION2_API_KEY=`,
   and clean keys with leading opaque punctuation like `/APP_DB_PASSWORD_PROD=`)
-  are preserved as structured keys and stay unchanged on later passes.
+  are preserved as structured keys and stay unchanged on later passes, in
+  colon, spaced-equals, quoted-value and quoted-key assignment styles
+  (`SERVICE2_PASSWORD: value`, `SERVICE2_PASSWORD = value`,
+  `SERVICE2_PASSWORD="value"`, `"SERVICE2_PASSWORD": "value"`) as well as
+  equals style;
+- context rules (headers, XML elements, JSON/quoted values, name/value lists,
+  assignments and non-multiword phrases) redact raw text before and after an
+  existing placeholder while leaving the placeholder token itself intact;
+- a sensitive colon assignment with a `#`-leading value redacts that content
+  recall-first (and still redacts a following next-line value); YAML comment
+  semantics are preserved for non-sensitive keys and block-scalar indicators.
 
 No idempotence exception is needed: where a raw key prefix and a standalone
 opaque token are indistinguishable, redaction happens inside the first `Redact`
@@ -177,7 +187,7 @@ opaque strings that no specific format or context keyword identifies is
 | `private-key` | PEM/PGP private key blocks (`-----BEGIN ... PRIVATE KEY-----` ... `-----END ...`) and private-key keywords/phrases |
 | `username` | username/user/login keys and phrases (`USER=`, `DB_USER=`, `PGUSER=`, `"userName"`, `the username is ...`, `the user is ...`, `log in as ...`) |
 | `hostname` | internal hostnames (`*.internal`, `*.local`, `*.corp`, `*.lan`, `*.intranet`, `*.private`, `*.localdomain`, `*.svc`, `*.consul`, `*.home.arpa`), host/hostname keys (including `DBHOST`) and phrases |
-| `ip-address` | private IPv4 addresses (10/8, 172.16/12, 192.168/16) |
+| `ip-address` | private/link-local IPv4 addresses (`10/8`, `172.16/12`, `192.168/16`, `169.254/16`) |
 
 Typed placeholders preserve review signal (the reviewer still sees that a key,
 connection string or username was present); generic typing is acceptable where
@@ -199,7 +209,9 @@ Secret-bearing categories (catch rates are reported per exact category):
   `slack`, `stripe`, `google`, `sendgrid`, `npm`, `huggingface`, `pypi`,
   `openrouter`
 - `tokens/bearer`, `tokens/jwt`, `tokens/basic`, `tokens/curl`,
-  `tokens/cookie`
+  `tokens/cookie` — bearer/basic also redact short all-lowercase tokens
+  (8-19 letters) unless the word is common auth prose such as
+  `bearer authentication` / `basic authentication`
 - `connection-strings/postgres`, `mysql`, `mongodb`, `redis`, `amqp`, `jdbc`,
   `sqlserver`
 - `urls/credentialed` — user:pass, empty-username `:pass@`, token-only
@@ -226,18 +238,29 @@ Secret-bearing categories (catch rates are reported per exact category):
   redact; compound headers/assignments (`X-API-Key: [REDACTED:…]`) stay
   untouched and idempotent
 - `context-keyword/phrase` — connector variants (`is:`, `is :`, `is =`,
-  `: is`, `for <label> is`, `to <label> is`, `for <label>:`) and
-  parenthesized/quoted/curly-quoted parenthetical values across keyword types;
-  unquoted multi-word passphrase values are redacted through the end of the
-  clause/line (recall-first); phrase values starting with `#` or `# ` after
-  any connector form (`is`, `is:`, `:`, `for <label> is/colon`,
-  `to <label> is/colon`) are redacted (assignment-style `KEY: # comment` still
-  keeps comment + next-line behavior, and `=` assignments with `#` values
-  redact recall-first); when existing placeholders appear on the line, raw text
-  before and after them is redacted while the placeholders stay intact
-  (idempotent)
+  `: is`, `for <label> is`, `to <label> is`, `for <label>:`,
+  `for/to <label> =`, parenthesised `(for <label>)` / `(to <label>)` labels)
+  and parenthesized/quoted/curly-quoted parenthetical values across keyword
+  types; labels are line-bounded with no small fixed length cap, and a label
+  may be an existing placeholder without ever matching the `:` inside
+  `[REDACTED:<type>]`; unquoted multi-word passphrase values are redacted
+  through the end of the line/clause (recall-first; wrapped continuation lines
+  are not joined — each line is handled independently); phrase values starting
+  with `#` or `# ` after any connector form (`is`, `is:`, `:`, `for <label> is/colon/=`,
+  `to <label> is/colon/=`) are redacted; when existing placeholders appear in
+  the value, raw text before and after them is redacted while the placeholders
+  stay intact (idempotent); for non-multiword types a raw token adjacent to an
+  existing placeholder is redacted while ordinary prose after the value is
+  preserved
+- `context-keyword/placeholder` — raw text before/after an existing
+  placeholder is redacted across headers, XML, quoted/JSON values,
+  name/value lists, assignments and phrases without corrupting placeholders
 - `context-keyword/assignment` — sensitive assignments on the same line after
-  a non-sensitive key (`config: password = ...`, `note: token=...`)
+  a non-sensitive key (`config: password = ...`, `note: token=...`); sensitive
+  colon keys with `#`-leading values (short, low-entropy or spaced comment
+  text) redact recall-first, including quoted and hyphenated keys and both the
+  same-line `#` content and a following next-line value; YAML comments stay
+  untouched for non-sensitive keys; raw around existing placeholders redacts
 - `context-keyword/delimiters` — Go `:=`, arrow `->`/`=>`
 - `context-keyword/comparison` — `==`, `===`, `!=`, `!==` with sensitive keys
 - `context-keyword/sql` — SQL `PASSWORD '<value>'` and `IDENTIFIED BY`
@@ -245,16 +268,22 @@ Secret-bearing categories (catch rates are reported per exact category):
   `docker login -p`
 - `tokens/curl` — separate/attached/quoted `-u`/`--user`, including
   provider-shaped usernames where the whole credential placeholder wins
-- `config/json` — numeric values for sensitive keys, quoted `authorization` key
-- `config/yaml` — value on next line, block scalar `|`, escaped quote,
-  comment-then-next-line value
-- `config/yaml-list` — split `name: <key>` / `value: <value>` items
-- `config/xml` — `<password>`, `<host>` elements (including mixed-case
-  open/close tags)
+- `config/json` — quoted sensitive keys with spaces/non-key characters and
+  slashes, single-quoted keys, numeric values, quoted `authorization` key,
+  raw text around existing placeholders
+- `config/yaml` — value on next line, block scalar `|` (indicator comment
+  preserved), escaped quote, comment-then-next-line value (colon `#` content
+  and next-line value both redacted recall-first), single-quoted spaced keys
+- `config/yaml-list` — split `name: <key>` / `value: <value>` items including
+  quoted or spaced sensitive names (`db password`, `API KEY`) and raw around
+  existing placeholders
+- `config/xml` — `<password>`, `<host>` elements including mixed-case tags,
+  multi-line element content and CDATA sections (CDATA wrapper preserved),
+  raw text around existing placeholders
 - `usernames` — natural phrase, `the user is`, `log in as`, env assignment,
   JSON config
 - `internal-hostnames` — internal FQDN, host phrase, env host, URL host,
-  private IPv4
+  private IPv4, link-local `169.254/16` IPv4
 - `near-misses/sha`, `near-misses/uuid`, `near-misses/example-key`,
   `near-misses/public-url`, `near-misses/public-cert`,
   `near-misses/placeholder-text` (acceptable-loss categories)
