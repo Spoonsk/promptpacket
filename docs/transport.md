@@ -1,10 +1,11 @@
 # Git-notes transport — hooks, spool, trailers and extractor
 
 *Status: implemented for issue #5. Notes live under `refs/notes/promptreceipts`
-(2026-12-25 decision); capture integration and the PR presentation pipelines
-remain future work. This document describes the shipped mechanics, the local
-input path used until capture lands, and the verified rewrite/squash
-behaviour.*
+(2026-12-25 decision); capture integration remains future work, and PR
+presentation pipelines are copy-and-own examples under
+[`examples/`](../examples/README.md). This document describes the shipped
+mechanics, the local input path used until capture lands, and the verified
+rewrite/squash behaviour.*
 
 ## What travels where
 

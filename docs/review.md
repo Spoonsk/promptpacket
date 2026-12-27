@@ -19,7 +19,8 @@ promptreceipts review-table <range> [--criteria <text> | --criteria-file <path>]
 `<range>` is a Git range containing `..` (resolved with `git rev-list --reverse`)
 or a single commit-ish such as `HEAD`. Pipelines must fetch
 `refs/notes/promptreceipts` explicitly first; shallow CI clones otherwise show
-no log.
+no log (the [copy-and-own example pipelines](../examples/README.md) do this and
+render the table into one PR comment).
 
 `extract` reports `state` as `present`, `empty` or `missing` (see
 [transport.md](transport.md)). `review-table` consumes the same extractor

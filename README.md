@@ -43,7 +43,9 @@ git-notes transport, PR presentation, and the review step. Transport mechanics
 are documented in [docs/transport.md](docs/transport.md), the review skill and
 deterministic review table in [docs/review.md](docs/review.md). For the planned
 setup flow see [docs/init-design.md](docs/init-design.md); for versioning and
-releases see [docs/release-process.md](docs/release-process.md).
+releases see [docs/release-process.md](docs/release-process.md). Copy-and-own
+example PR pipelines for GitHub Actions and Azure DevOps live in
+[`examples/`](examples/README.md).
 
 ## Building from source
 
@@ -142,7 +144,8 @@ per-clone fetch refspec, rewrite configuration and warn-only hooks (details in
   distinguishes `"missing"` (no note in the range), `"empty"` (note present
   but zero entries) and `"present"`; exit code 0 covers all three valid
   states, 1 is a Git/malformed-note error, 2 is a usage error. Pipelines must
-  fetch the notes ref explicitly (the example pipelines will document this).
+  fetch the notes ref explicitly (the
+  [example pipelines](examples/README.md) document and perform this fetch).
 
 ## Review skill and review table
 
@@ -187,6 +190,50 @@ and otherwise explicitly `missing` with no verdict; `--verdict` is rejected
 without external criteria and a present log. Injection-shaped entries are
 escaped as data and surfaced as findings, never followed. Details and exit
 codes are in [docs/review.md](docs/review.md).
+
+## Example PR pipelines (copy and own)
+
+Copy-and-own example pipelines under [`examples/`](examples/README.md) render
+the prompt/model table into one PR comment for **GitHub Actions** and **Azure
+DevOps**. They are examples, never installed or managed by `init`:
+
+- [`examples/github-actions/promptreceipts-pr-comment.yml`](examples/github-actions/promptreceipts-pr-comment.yml)
+  with `upsert-pr-comment.py`
+- [`examples/azure-devops/promptreceipts-pr-comment.yml`](examples/azure-devops/promptreceipts-pr-comment.yml)
+  with `upsert-pr-comment.py`
+
+On PR creation/update each example fetches `refs/notes/promptreceipts`
+explicitly (shallow CI clones would otherwise silently show "no log"), computes
+the PR commit range deterministically (`git merge-base` .. head), runs
+`promptreceipts extract` and `promptreceipts review-table` (no criteria are
+invented and no verdict is supplied; prompt review stays advisory; findings
+identify type/location only and never quote secrets), and creates or updates
+ONE PR comment using the hidden marker
+`<!-- promptreceipts-pr-comment -->`. When the log is missing or empty the
+comment shows an explicit **No prompt log attached** / empty-log notice instead
+of being silent. The pipelines run inside each platform's own CI with that
+platform's credentials only (GitHub `GITHUB_TOKEN`, Azure DevOps
+`System.AccessToken`) — no server or webhook authentication. Provision a pinned
+`promptreceipts` binary on the runner/agent; the examples do not download it.
+
+**Copy-and-own contract:** `promptreceipts init` does not install, write or
+manage pipeline files — copy the example files into your repository (copy
+destinations, prerequisites, Azure DevOps branch-policy setup, the missing-log
+behaviour and GitHub fork-PR caveats are in
+[`examples/README.md`](examples/README.md)) and adapt them to your environment.
+The copies are owned by your team.
+
+**Checking for example updates:** record the upstream commit/tag you copied
+from in your copy's header comment, watch this repository's releases/commits
+for changes under `examples/`, and review the diff with
+`git diff <recorded-upstream-commit>..origin/main -- examples/` before merging
+updates through a reviewed PR. Because the marker is stable, an updated copy
+keeps editing the same PR comment in place.
+
+The live-platform legs (rendering a table on a real GitHub/ADO test PR and
+updating it on new commits) are documented manual checks in
+[`examples/README.md`](examples/README.md); the examples stay under `examples/`
+and are not wired into this repository's own CI workflows.
 
 ## Planned installation
 
