@@ -748,12 +748,15 @@ def write_file(path, data):
 
 
 def synthetic_entry(prompt):
+    # Timestamp relative to run time (one hour ago) so the ~30-day stale attach
+    # window never turns the canary fixture into a time bomb.
+    recent = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() - 3600))
     return {
         "schemaVersion": "promptreceipts-log/0.2",
         "entryId": "canary-entry-1",
         "conversation": {"source": CONVERSATION_SOURCE, "id": CONVERSATION_ID},
         "sequence": 1,
-        "timestamp": "2026-01-01T00:00:00Z",
+        "timestamp": recent,
         "prompt": prompt,
         "model": {"name": MODEL_NAME, "version": MODEL_VERSION, "rawId": MODEL_RAW_ID},
         "promptOrigin": "human",

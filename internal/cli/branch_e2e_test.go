@@ -75,6 +75,15 @@ func reflogPathOf(r *testRepo) string {
 	return filepath.Join(r.gitDir(), "logs", "HEAD")
 }
 
+func recentReflogBase() int64 {
+	return recentReflogBaseSec
+}
+
+// recentReflogBaseSec is a stable epoch near the test run (two hours ago) so
+// rewritten reflogs and entry timestamps stay inside the ~30-day stale attach
+// window and tests do not become time bombs.
+var recentReflogBaseSec = time.Now().Unix() - 7200
+
 func entryTimestampAt(sec int64, ms int) string {
 	return time.Unix(sec, int64(ms)*int64(time.Millisecond)).UTC().Format("2006-01-02T15:04:05.000Z")
 }
@@ -125,7 +134,7 @@ func TestE2EBranchSwitchAttributesEachEntryAndMatchesTrailerHash(t *testing.T) {
 
 	r.commit("Base commit on main", map[string]string{"base.txt": "base\n"})
 	r.git("checkout", "-q", "-b", "feature/login")
-	times := rewriteReflog(t, reflogPathOf(r), 1700000000, 100, 0)
+	times := rewriteReflog(t, reflogPathOf(r), recentReflogBase(), 100, 0)
 	if len(times) != 2 {
 		t.Fatalf("expected base commit and branch checkout reflog events, got %d (%v)", len(times), times)
 	}
@@ -218,7 +227,7 @@ func TestE2EDetachedHeadAttributionResolvesUnknown(t *testing.T) {
 
 	r.commit("Base commit on main", map[string]string{"base.txt": "base\n"})
 	r.git("checkout", "-q", "--detach", "main")
-	times := rewriteReflog(t, reflogPathOf(r), 1700000000, 100, 0)
+	times := rewriteReflog(t, reflogPathOf(r), recentReflogBase(), 100, 0)
 	if len(times) < 2 {
 		t.Fatalf("expected commit and detached checkout reflog events, got %v", times)
 	}
@@ -276,7 +285,7 @@ func TestE2EMissingAndExpiredReflogAttributionResolvesUnknown(t *testing.T) {
 		t.Fatalf("remove HEAD reflog: %v", err)
 	}
 	rMissing.writePending(branchEntry("missing-reflog", "opencode", "ses_missing_reflog", 1,
-		"Synthetic prompt with missing reflog", entryTimestampAt(1700000050, 0)))
+		"Synthetic prompt with missing reflog", entryTimestampAt(recentReflogBase()+50, 0)))
 	shaMissing, resMissing := rMissing.commitRes("Commit with missing reflog", map[string]string{"missing.txt": "m\n"})
 	if resMissing.code != 0 {
 		t.Fatalf("commit with missing reflog failed: %s", resMissing.stderr)
@@ -307,7 +316,7 @@ func TestE2EMissingAndExpiredReflogAttributionResolvesUnknown(t *testing.T) {
 	rExpired.initWired()
 	rExpired.commit("Base commit", map[string]string{"base.txt": "base\n"})
 	rExpired.git("checkout", "-q", "-b", "feature/trimmed")
-	times := rewriteReflog(t, reflogPathOf(rExpired), 1700000000, 100, 1)
+	times := rewriteReflog(t, reflogPathOf(rExpired), recentReflogBase(), 100, 1)
 	if len(times) != 1 {
 		t.Fatalf("trimmed reflog retained %d events, want 1", len(times))
 	}
@@ -352,8 +361,8 @@ func TestE2ELinkedWorktreeUsesOwnReflogNotMainReflog(t *testing.T) {
 
 	// The main reflog is rich and old; the linked worktree has its own reflog
 	// in .git/worktrees/<name>/logs/HEAD with different history/timestamps.
-	mainTimes := rewriteReflog(t, filepath.Join(main.gitDir(), "logs", "HEAD"), 1700000000, 100, 0)
-	wtTimes := rewriteReflog(t, filepath.Join(wt.gitDir(), "logs", "HEAD"), 1700001000, 100, 0)
+	mainTimes := rewriteReflog(t, filepath.Join(main.gitDir(), "logs", "HEAD"), recentReflogBase(), 100, 0)
+	wtTimes := rewriteReflog(t, filepath.Join(wt.gitDir(), "logs", "HEAD"), recentReflogBase()+1000, 100, 0)
 	if len(mainTimes) == 0 || len(wtTimes) == 0 {
 		t.Fatalf("expected non-empty reflogs: main=%v worktree=%v", mainTimes, wtTimes)
 	}
@@ -367,7 +376,7 @@ func TestE2ELinkedWorktreeUsesOwnReflogNotMainReflog(t *testing.T) {
 	// branch) but before the worktree's oldest record: must be unknown. On
 	// worktree-after is after the worktree's own checkout: must be wttopic.
 	beforeWOldest := branchEntry("before-wt-oldest", "opencode", "ses_worktree", 1,
-		"Synthetic worktree prompt before its reflog coverage", entryTimestampAt(1700000500, 0))
+		"Synthetic worktree prompt before its reflog coverage", entryTimestampAt(recentReflogBase()+500, 0))
 	afterWorktree := branchEntry("after-wt-checkout", "opencode", "ses_worktree", 2,
 		"Synthetic worktree prompt after its own checkout", entryTimestampAt(wtTimes[len(wtTimes)-1]+50, 0))
 	wt.writePending(beforeWOldest, afterWorktree)
@@ -409,7 +418,7 @@ func TestE2ELegacyV01PendingEntryUpgradesToCurrentSchema(t *testing.T) {
 	r.addBareRemote("origin")
 	r.initWired()
 	r.commit("Base commit", map[string]string{"base.txt": "base\n"})
-	times := rewriteReflog(t, reflogPathOf(r), 1700000000, 100, 0)
+	times := rewriteReflog(t, reflogPathOf(r), recentReflogBase(), 100, 0)
 
 	legacy := branchEntry("legacy-pending", "opencode", "ses_legacy_pending", 1,
 		"Synthetic legacy pending prompt", entryTimestampAt(times[0]+50, 0))
@@ -537,7 +546,7 @@ func TestE2EBranchRenameAttribution(t *testing.T) {
 
 	r.commit("Base commit on main", map[string]string{"base.txt": "base\n"})
 	r.git("branch", "-m", "topic")
-	times := rewriteReflog(t, reflogPathOf(r), 1700000000, 100, 0)
+	times := rewriteReflog(t, reflogPathOf(r), recentReflogBase(), 100, 0)
 	if len(times) != 3 {
 		t.Fatalf("expected initial commit + two rename reflog lines, got %d (%v)", len(times), times)
 	}
@@ -594,7 +603,7 @@ func TestE2EOrphanBranchAttributionDirectFromMain(t *testing.T) {
 	r.initWired()
 
 	r.commit("Base commit on main", map[string]string{"base.txt": "base\n"})
-	times := rewriteReflog(t, reflogPathOf(r), 1700000000, 100, 0)
+	times := rewriteReflog(t, reflogPathOf(r), recentReflogBase(), 100, 0)
 	r.git("checkout", "-q", "--orphan", "docs")
 
 	// No HEAD reflog line is written for checkout --orphan, so both prompts
@@ -640,7 +649,7 @@ func TestE2EOrphanBranchAttributionDirectFromMain(t *testing.T) {
 	// Continuing on the orphan branch after its initial commit: reflog now has
 	// prior history plus the orphan initial commit event, so later prompts are
 	// confirmed as docs while the pre-orphan interval stays unknown.
-	times2 := rewriteReflog(t, reflogPathOf(r), 1700000000, 100, 0)
+	times2 := rewriteReflog(t, reflogPathOf(r), recentReflogBase(), 100, 0)
 	if len(times2) != 2 {
 		t.Fatalf("expected prior initial + orphan initial reflog lines, got %d (%v)", len(times2), times2)
 	}
@@ -678,7 +687,7 @@ func TestE2EOrphanBranchAttributionAfterAnotherBranch(t *testing.T) {
 
 	r.commit("Base commit on main", map[string]string{"base.txt": "base\n"})
 	r.git("checkout", "-q", "-b", "feature/login")
-	times := rewriteReflog(t, reflogPathOf(r), 1700000000, 100, 0)
+	times := rewriteReflog(t, reflogPathOf(r), recentReflogBase(), 100, 0)
 	if len(times) != 2 {
 		t.Fatalf("expected initial commit + feature checkout reflog lines, got %d (%v)", len(times), times)
 	}
@@ -727,7 +736,7 @@ func TestE2EOrphanLeaveWithoutCommitUnknown(t *testing.T) {
 	r.initWired()
 
 	r.commit("Base commit on main", map[string]string{"base.txt": "base\n"})
-	times := rewriteReflog(t, reflogPathOf(r), 1700000000, 100, 0)
+	times := rewriteReflog(t, reflogPathOf(r), recentReflogBase(), 100, 0)
 	r.git("checkout", "-q", "--orphan", "docs")
 	// Leaving an unborn orphan branch logs `checkout: moving from docs to main`
 	// even though docs was never established in the reflog/refs.
@@ -772,7 +781,7 @@ func TestE2EHexNamedBranchAttribution(t *testing.T) {
 	r.commit("Base commit on main", map[string]string{"base.txt": "base\n"})
 	r.git("branch", "cafe")
 	r.git("checkout", "-q", "cafe")
-	times := rewriteReflog(t, reflogPathOf(r), 1700000000, 100, 0)
+	times := rewriteReflog(t, reflogPathOf(r), recentReflogBase(), 100, 0)
 	if len(times) != 2 {
 		t.Fatalf("expected initial commit + cafe checkout reflog lines, got %d (%v)", len(times), times)
 	}

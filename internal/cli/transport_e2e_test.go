@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Spoonsk/promptreceipts/internal/logschema"
 	"github.com/Spoonsk/promptreceipts/internal/transport"
@@ -332,14 +333,16 @@ func (r *testRepo) initWired() cmdResult {
 	return res
 }
 
-// e2eEntry builds a synthetic already-redacted entry.
+// e2eEntry builds a synthetic already-redacted entry. The timestamp is
+// relative to the test run so the ~30-day stale attach window never turns
+// static test fixtures into time bombs.
 func e2eEntry(entryID, source, session string, seq int, prompt, modelName, modelVersion, rawID string) logschema.Entry {
 	return logschema.Entry{
 		SchemaVersion: logschema.SchemaVersion,
 		EntryID:       entryID,
 		Conversation:  logschema.Conversation{Source: source, ID: session},
 		Sequence:      seq,
-		Timestamp:     "2026-12-26T12:34:56.789Z",
+		Timestamp:     recentEntryTimestamp(),
 		Prompt:        prompt,
 		Model: logschema.Model{
 			Name:    modelName,
@@ -347,6 +350,10 @@ func e2eEntry(entryID, source, session string, seq int, prompt, modelName, model
 			RawID:   rawID,
 		},
 	}
+}
+
+func recentEntryTimestamp() string {
+	return time.Now().UTC().Add(-time.Hour).Format("2006-01-02T15:04:05.000Z")
 }
 
 func (r *testRepo) invokePrePush(remote string) cmdResult {
