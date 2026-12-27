@@ -1,0 +1,2 @@
+go test fuzz v1
+string("aws --profile synth configure set --profile=other aws_secret_access_key synthpass9")

@@ -1,0 +1,2 @@
+go test fuzz v1
+string("ENV DB_PASSWORD=\\\nsynthpass9")

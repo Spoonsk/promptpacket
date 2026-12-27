@@ -439,7 +439,7 @@ func TestRedactExactAndIdempotent(t *testing.T) {
 	}
 }
 
-func TestRedactReviewCycleOneShapes(t *testing.T) {
+func TestRedactPhraseConnectorShapes(t *testing.T) {
 	tests := []struct {
 		name       string
 		in         string
@@ -834,7 +834,7 @@ func TestRedactReviewCycleOneShapes(t *testing.T) {
 	}
 }
 
-func TestRedactReviewCycleTwoShapes(t *testing.T) {
+func TestRedactMultiwordAndComparisonShapes(t *testing.T) {
 	tests := []struct {
 		name       string
 		in         string
@@ -1327,7 +1327,7 @@ func TestClassifyKeyConcatenatedAndAuthorization(t *testing.T) {
 	}
 }
 
-func TestRedactReviewCycleFiveShapes(t *testing.T) {
+func TestRedactHashValueAndKeyStyleShapes(t *testing.T) {
 	tests := []struct {
 		name       string
 		in         string
@@ -1453,7 +1453,7 @@ func TestRedactOpaqueNonSensitiveKeyAssignmentIdempotent(t *testing.T) {
 	}
 }
 
-func TestRedactReviewCycleSixShapes(t *testing.T) {
+func TestRedactHashValueAndNumberedKeyShapes(t *testing.T) {
 	tests := []struct {
 		name       string
 		in         string
@@ -1666,7 +1666,7 @@ func TestRedactClassifierAlignedKeyStylesIdempotent(t *testing.T) {
 	}
 }
 
-func TestRedactReviewCycleSevenShapes(t *testing.T) {
+func TestRedactPhraseLabelAndPlaceholderShapes(t *testing.T) {
 	longLabel := strings.Repeat("production", 12)
 	tests := []struct {
 		name       string
@@ -2088,7 +2088,7 @@ func TestRedactReviewCycleSevenShapes(t *testing.T) {
 	}
 }
 
-func TestRedactReviewCycleEightShapes(t *testing.T) {
+func TestRedactMultiwordAndBracketLabelShapes(t *testing.T) {
 	tests := []struct {
 		name       string
 		in         string
@@ -2257,14 +2257,14 @@ func TestRedactReviewCycleEightShapes(t *testing.T) {
 	}
 }
 
-func TestRedactReviewCycleNineShapes(t *testing.T) {
+func TestRedactCLIAssignmentAndEdgeShapes(t *testing.T) {
 	tests := []struct {
 		name       string
 		in         string
 		want       string
 		wantCounts map[Type]int
 	}{
-		// Finding 1: connection-string username leaks.
+		// Connection-string usernames.
 		{
 			name:       "connection-string-prose-prefix-user-id-no-password",
 			in:         "Connect using synthetic Server=db07.example.net;User Id=synthuser9;",
@@ -2296,7 +2296,7 @@ func TestRedactReviewCycleNineShapes(t *testing.T) {
 			wantCounts: map[Type]int{TypeUsername: 1},
 		},
 
-		// Finding 2: space-separated env/CLI assignment forms.
+		// Space-separated env/CLI assignment forms.
 		{
 			name:       "dockerfile-env-space",
 			in:         "ENV DB_PASSWORD synthpass9",
@@ -2370,7 +2370,7 @@ func TestRedactReviewCycleNineShapes(t *testing.T) {
 			wantCounts: map[Type]int{TypePassword: 1},
 		},
 
-		// Finding 3: next-line sensitive assignment refusal for all key styles.
+		// Next-line sensitive assignment refusal for all key styles.
 		{
 			name:       "next-line-unquoted-sensitive-assignment-refused",
 			in:         "password:\nusername=synthuser9",
@@ -2408,7 +2408,7 @@ func TestRedactReviewCycleNineShapes(t *testing.T) {
 			wantCounts: map[Type]int{TypeAPIKey: 1},
 		},
 
-		// Finding 4: non-multiword phrases with 8+ content tokens converge.
+		// Non-multiword phrases with 8+ content tokens converge.
 		{
 			name:       "phrase-username-eight-tokens",
 			in:         "the username is: meadow lantern cascade harbor timber willow granite saffron",
@@ -2440,7 +2440,7 @@ func TestRedactReviewCycleNineShapes(t *testing.T) {
 			wantCounts: map[Type]int{TypeHostname: 2},
 		},
 
-		// Finding 5: bounded low/contrived edges.
+		// Bounded low/contrived edges.
 		{
 			name:       "unclosed-quote-assignment-line-end-fallback",
 			in:         "password=\"synthpass9",
@@ -2760,6 +2760,478 @@ func TestRedactErrorFailsSafeWithoutLeakingPanicValue(t *testing.T) {
 	}
 	if res.Text != "" || res.Total() != 0 {
 		t.Errorf("Result = %+v, want zero Result on error (never raw input)", res)
+	}
+}
+
+func TestRedactEdgeShapeFixes(t *testing.T) {
+	tests := []struct {
+		name       string
+		in         string
+		want       string
+		wantCounts map[Type]int
+	}{
+		// Existing placeholder labels in for/to phrases stay atomic.
+		{
+			name:       "phrase-password-for-placeholder-label-eol",
+			in:         "the password for [REDACTED:token]",
+			want:       "the password for [REDACTED:token]",
+			wantCounts: map[Type]int{},
+		},
+		{
+			name:       "phrase-secret-for-placeholder-label-eol",
+			in:         "the secret for [REDACTED:token]",
+			want:       "the secret for [REDACTED:token]",
+			wantCounts: map[Type]int{},
+		},
+		{
+			name:       "phrase-token-for-placeholder-label-eol",
+			in:         "the token for [REDACTED:password]",
+			want:       "the token for [REDACTED:password]",
+			wantCounts: map[Type]int{},
+		},
+		{
+			name:       "phrase-api-key-for-placeholder-label-eol",
+			in:         "the api key for [REDACTED:password]",
+			want:       "the api key for [REDACTED:password]",
+			wantCounts: map[Type]int{},
+		},
+		{
+			name:       "phrase-username-for-placeholder-label-eol",
+			in:         "the username for [REDACTED:password]",
+			want:       "the username for [REDACTED:password]",
+			wantCounts: map[Type]int{},
+		},
+		{
+			name:       "phrase-for-placeholder-label-followed-by-placeholder",
+			in:         "the password for [REDACTED:token] [REDACTED:secret]",
+			want:       "the password for [REDACTED:token] [REDACTED:secret]",
+			wantCounts: map[Type]int{},
+		},
+		{
+			name:       "phrase-for-placeholder-label-prose-tail-preserved",
+			in:         "the password for [REDACTED:token] and more",
+			want:       "the password for [REDACTED:token] and more",
+			wantCounts: map[Type]int{},
+		},
+		{
+			name:       "phrase-for-placeholder-label-nested-bracket",
+			in:         "the password for [[REDACTED:token]]",
+			want:       "the password for [[REDACTED:token]]",
+			wantCounts: map[Type]int{},
+		},
+		{
+			name:       "phrase-for-placeholder-label-unclosed-preserved",
+			in:         "the username for [REDACTED:broken rawuser9",
+			want:       "the username for [REDACTED:broken rawuser9",
+			wantCounts: map[Type]int{},
+		},
+		{
+			name:       "phrase-for-placeholder-label-raw-tail-password",
+			in:         "the password for [REDACTED:token] synthpass9",
+			want:       "the password for [REDACTED:token] [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "phrase-for-placeholder-label-raw-tail-secret",
+			in:         "the secret for [REDACTED:token] synthsec9",
+			want:       "the secret for [REDACTED:token] [REDACTED:secret]",
+			wantCounts: map[Type]int{TypeSecret: 1},
+		},
+		{
+			name:       "phrase-for-placeholder-label-raw-tail-token",
+			in:         "the token for [REDACTED:password] synthtoken9",
+			want:       "the token for [REDACTED:password] [REDACTED:token]",
+			wantCounts: map[Type]int{TypeToken: 1},
+		},
+		{
+			name:       "phrase-for-placeholder-label-raw-tail-api-key",
+			in:         "the api key for [REDACTED:password] synthkey9",
+			want:       "the api key for [REDACTED:password] [REDACTED:api-key]",
+			wantCounts: map[Type]int{TypeAPIKey: 1},
+		},
+		{
+			name:       "phrase-username-for-placeholder-label-raw-tail",
+			in:         "the username for [REDACTED:username] synthuser9",
+			want:       "the username for [REDACTED:username] [REDACTED:username]",
+			wantCounts: map[Type]int{TypeUsername: 1},
+		},
+		{
+			name:       "phrase-username-for-placeholder-label-raw-tail-prose",
+			in:         "the username for [REDACTED:password] synthuser9 and more",
+			want:       "the username for [REDACTED:password] [REDACTED:username] and more",
+			wantCounts: map[Type]int{TypeUsername: 1},
+		},
+		{
+			name:       "phrase-for-wrapped-placeholder-label-raw-tail",
+			in:         "the password for [[REDACTED:token]] synthpass9",
+			want:       "the password for [[REDACTED:token]] [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "phrase-for-placeholder-label-connector-still-redacts",
+			in:         "the password for [REDACTED:token] is synthpass9",
+			want:       "the password for [REDACTED:token] is [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "phrase-for-placeholder-label-colon-connector-still-redacts",
+			in:         "the password for [REDACTED:password]: rawpass9",
+			want:       "the password for [REDACTED:password]: [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "header-phrase-for-placeholder-label-preserved",
+			in:         "X-Secret: the password for [REDACTED:token]",
+			want:       "X-Secret: [REDACTED:secret] [REDACTED:token]",
+			wantCounts: map[Type]int{TypeSecret: 1},
+		},
+
+		// Dockerfile ENV backslash line continuations.
+		{
+			name:       "dockerfile-env-continuation-space",
+			in:         "ENV DB_PASSWORD \\\nsynthpass9",
+			want:       "ENV DB_PASSWORD \\\n[REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "dockerfile-env-continuation-equals",
+			in:         "ENV DB_PASSWORD=\\\nsynthpass9",
+			want:       "ENV DB_PASSWORD=\\\n[REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "dockerfile-env-continuation-indented-quoted",
+			in:         "ENV DB_PASSWORD \\\n  \"synthpass9\"",
+			want:       "ENV DB_PASSWORD \\\n  \"[REDACTED:password]\"",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "dockerfile-env-continuation-crlf",
+			in:         "ENV DB_PASSWORD=\\\r\nsynthpass9",
+			want:       "ENV DB_PASSWORD=\\\r\n[REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "dockerfile-env-continuation-multiple-lines",
+			in:         "ENV DB_PASSWORD \\\n\\\nsynthpass9",
+			want:       "ENV DB_PASSWORD \\\n\\\n[REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+
+		// Windows setx flags and quoted variable names.
+		{
+			name:       "setx-machine-flag",
+			in:         "setx /M DB_PASSWORD synthpass9",
+			want:       "setx /M DB_PASSWORD [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "setx-host-flag",
+			in:         "setx /S host DB_PASSWORD synthpass9",
+			want:       "setx /S host DB_PASSWORD [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "setx-host-flag-hostname-value",
+			in:         "setx /S db.internal DB_PASSWORD synthpass9",
+			want:       "setx /S [REDACTED:hostname] DB_PASSWORD [REDACTED:password]",
+			wantCounts: map[Type]int{TypeHostname: 1, TypePassword: 1},
+		},
+		{
+			name:       "setx-quoted-variable",
+			in:         "setx \"DB_PASSWORD\" synthpass9",
+			want:       "setx \"DB_PASSWORD\" [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "setx-machine-flag-quoted-variable",
+			in:         "setx /M \"DB_PASSWORD\" synthpass9",
+			want:       "setx /M \"DB_PASSWORD\" [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "setx-password-flag",
+			in:         "setx /P synthpass8 DB_PASSWORD synthpass9",
+			want:       "setx /P [REDACTED:password] DB_PASSWORD [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 2},
+		},
+		{
+			name:       "setx-user-flag",
+			in:         "setx /U synthuser9 DB_PASSWORD synthpass9",
+			want:       "setx /U [REDACTED:username] DB_PASSWORD [REDACTED:password]",
+			wantCounts: map[Type]int{TypeUsername: 1, TypePassword: 1},
+		},
+
+		// PowerShell set alias flag and quoted forms.
+		{
+			name:       "powershell-set-name-value-flags",
+			in:         "set -Name DB_PASSWORD -Value synthpass9",
+			want:       "set -Name DB_PASSWORD -Value [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "powershell-set-name-value-quoted-name",
+			in:         "set -Name \"DB_PASSWORD\" -Value synthpass9",
+			want:       "set -Name \"DB_PASSWORD\" -Value [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "powershell-set-value-before-name",
+			in:         "set -Value synthpass9 -Name DB_PASSWORD",
+			want:       "set -Value [REDACTED:password] -Name DB_PASSWORD",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "powershell-set-quoted-variable",
+			in:         "set \"DB_PASSWORD\" synthpass9",
+			want:       "set \"DB_PASSWORD\" [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "powershell-set-single-quoted-variable",
+			in:         "set 'DB_PASSWORD' synthpass9",
+			want:       "set 'DB_PASSWORD' [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+
+		// aws configure set option ordering.
+		{
+			name:       "aws-configure-set-profile-before-key",
+			in:         "aws configure set --profile synth aws_secret_access_key synthpass9",
+			want:       "aws configure set --profile synth aws_secret_access_key [REDACTED:secret]",
+			wantCounts: map[Type]int{TypeSecret: 1},
+		},
+		{
+			name:       "aws-global-profile-before-subcommand",
+			in:         "aws --profile synth configure set aws_secret_access_key synthpass9",
+			want:       "aws --profile synth configure set aws_secret_access_key [REDACTED:secret]",
+			wantCounts: map[Type]int{TypeSecret: 1},
+		},
+		{
+			name:       "aws-configure-profile-before-set",
+			in:         "aws configure --profile synth set aws_secret_access_key synthpass9",
+			want:       "aws configure --profile synth set aws_secret_access_key [REDACTED:secret]",
+			wantCounts: map[Type]int{TypeSecret: 1},
+		},
+		{
+			name:       "aws-configure-set-inline-profile",
+			in:         "aws configure set --profile=synth aws_secret_access_key synthpass9",
+			want:       "aws configure set --profile=synth aws_secret_access_key [REDACTED:secret]",
+			wantCounts: map[Type]int{TypeSecret: 1},
+		},
+		{
+			name:       "aws-configure-set-debug-boolean-before-key",
+			in:         "aws configure set --debug aws_secret_access_key synthpass9",
+			want:       "aws configure set --debug aws_secret_access_key [REDACTED:secret]",
+			wantCounts: map[Type]int{TypeSecret: 1},
+		},
+		{
+			name:       "aws-global-region-and-profile-before-subcommand",
+			in:         "aws --region us-east-1 --profile synth configure set aws_secret_access_key synthpass9",
+			want:       "aws --region us-east-1 --profile synth configure set aws_secret_access_key [REDACTED:secret]",
+			wantCounts: map[Type]int{TypeSecret: 1},
+		},
+
+		// Phrase keyword gaps.
+		{
+			name:       "phrase-user-id",
+			in:         "the user id is synthuser9",
+			want:       "the user id is [REDACTED:username]",
+			wantCounts: map[Type]int{TypeUsername: 1},
+		},
+		{
+			name:       "phrase-uid",
+			in:         "the uid is synthuser9",
+			want:       "the uid is [REDACTED:username]",
+			wantCounts: map[Type]int{TypeUsername: 1},
+		},
+		{
+			name:       "phrase-host-name",
+			in:         "the host name is db01",
+			want:       "the host name is [REDACTED:hostname]",
+			wantCounts: map[Type]int{TypeHostname: 1},
+		},
+		{
+			name:       "phrase-server-name",
+			in:         "the server name is db01",
+			want:       "the server name is [REDACTED:hostname]",
+			wantCounts: map[Type]int{TypeHostname: 1},
+		},
+		{
+			name:       "phrase-host-name-prose-preserved",
+			in:         "the host name is myhost",
+			want:       "the host name is myhost",
+			wantCounts: map[Type]int{},
+		},
+		{
+			name:       "phrase-passcode",
+			in:         "the passcode is synthpass9",
+			want:       "the passcode is [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "phrase-passcode-numeric",
+			in:         "the passcode is 4482",
+			want:       "the passcode is [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "passcode-assignment",
+			in:         "passcode=synthpass9",
+			want:       "passcode=[REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+
+		// pw shorthand keys.
+		{
+			name:       "pw-equals-assignment",
+			in:         "pw=synthpass9",
+			want:       "pw=[REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "pw-colon-assignment",
+			in:         "pw: synthpass9",
+			want:       "pw: [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "pw-json-key",
+			in:         "{\"pw\": \"synthpass9\"}",
+			want:       "{\"pw\": \"[REDACTED:password]\"}",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "db-pw-assignment",
+			in:         "db_pw=synthpass9",
+			want:       "db_pw=[REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "pw-uppercase-env",
+			in:         "PW=synthpass9",
+			want:       "PW=[REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "dbpw-concatenated-key",
+			in:         "dbpw=synthpass9",
+			want:       "dbpw=[REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "pw-hash-key",
+			in:         "pw_hash=synthpass9",
+			want:       "pw_hash=[REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "bare-pwd-env-still-skipped",
+			in:         "PWD=/home/synthetic/example",
+			want:       "PWD=/home/synthetic/example",
+			wantCounts: map[Type]int{},
+		},
+
+		// Remaining low edges: gh global flag, npm config set, double brackets.
+		{
+			name:       "gh-repo-flag-before-secret-set",
+			in:         "gh --repo synthetic/repo secret set DB_PASSWORD --body synthpass9",
+			want:       "gh --repo synthetic/repo secret set DB_PASSWORD --body [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "gh-short-repo-flag-before-secret-set",
+			in:         "gh -R synthetic/repo secret set API_KEY --body synthtoken9 --repo synthetic/repo",
+			want:       "gh -R synthetic/repo secret set API_KEY --body [REDACTED:api-key] --repo synthetic/repo",
+			wantCounts: map[Type]int{TypeAPIKey: 1},
+		},
+		{
+			name:       "npm-config-set-password",
+			in:         "npm config set password synthpass9",
+			want:       "npm config set password [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "npm-config-set-location-flag-password",
+			in:         "npm config set --location project password synthpass9",
+			want:       "npm config set --location project password [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "double-bracket-assignment-placeholder-preserved",
+			in:         "password: [[REDACTED:password]]",
+			want:       "password: [[REDACTED:password]]",
+			wantCounts: map[Type]int{},
+		},
+		{
+			name:       "double-bracket-equals-placeholder-preserved",
+			in:         "password=[[REDACTED:password]]",
+			want:       "password=[[REDACTED:password]]",
+			wantCounts: map[Type]int{},
+		},
+		{
+			name:       "double-bracket-header-placeholder-preserved",
+			in:         "Authorization: [[REDACTED:token]]",
+			want:       "Authorization: [[REDACTED:token]]",
+			wantCounts: map[Type]int{},
+		},
+		{
+			name:       "double-bracket-bearer-placeholder-preserved",
+			in:         "Authorization: Bearer [[REDACTED:bearer-token]]",
+			want:       "Authorization: Bearer [[REDACTED:bearer-token]]",
+			wantCounts: map[Type]int{},
+		},
+		{
+			name:       "double-bracket-phrase-placeholder-preserved",
+			in:         "the password is [[REDACTED:password]]",
+			want:       "the password is [[REDACTED:password]]",
+			wantCounts: map[Type]int{},
+		},
+		{
+			name:       "double-bracket-xml-placeholder-preserved",
+			in:         "<password>[[REDACTED:password]]</password>",
+			want:       "<password>[[REDACTED:password]]</password>",
+			wantCounts: map[Type]int{},
+		},
+		{
+			name:       "double-bracket-json-placeholder-preserved",
+			in:         "{\"password\": \"[[REDACTED:password]]\"}",
+			want:       "{\"password\": \"[[REDACTED:password]]\"}",
+			wantCounts: map[Type]int{},
+		},
+		{
+			name:       "double-bracket-assignment-raw-tail",
+			in:         "password: [[REDACTED:password]] synthpass9",
+			want:       "password: [[REDACTED:password]] [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "double-bracket-standalone-placeholder-preserved",
+			in:         "[[REDACTED:password]]",
+			want:       "[[REDACTED:password]]",
+			wantCounts: map[Type]int{},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Redact(tt.in)
+			if err != nil {
+				t.Fatalf("Redact(%q) error = %v", tt.in, err)
+			}
+			if got.Text != tt.want {
+				t.Fatalf("Redact(%q)\n got: %q\nwant: %q", tt.in, got.Text, tt.want)
+			}
+			if !reflect.DeepEqual(got.Counts, tt.wantCounts) {
+				t.Fatalf("Counts = %v, want %v", got.Counts, tt.wantCounts)
+			}
+			again, err := Redact(got.Text)
+			if err != nil {
+				t.Fatalf("Redact(redacted) error = %v", err)
+			}
+			if again.Text != got.Text || again.Total() != 0 {
+				t.Fatalf("not idempotent:\n first: %q\nsecond: %q counts=%v", got.Text, again.Text, again.Counts)
+			}
+		})
 	}
 }
 

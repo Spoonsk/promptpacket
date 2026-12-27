@@ -137,7 +137,12 @@ placeholder boundary:
   equals style;
 - context rules (headers, XML elements, JSON/quoted values, name/value lists,
   assignments and non-multiword phrases) redact raw text before and after an
-  existing placeholder while leaving the placeholder token itself intact;
+  existing placeholder while leaving the placeholder token itself intact; a
+  balanced double-bracket wrapper around a placeholder (`[[REDACTED:<type>]]`)
+  is preserved intact, and phrase `for`/`to` labels treat existing placeholders
+  as atomic so a connector never matches the `:` inside `[REDACTED:<type>]` (a
+  `for`/`to` label ending in a placeholder with no trailing connector preserves
+  the placeholder and redacts an adjacent raw token run recall-first);
   an unquoted assignment value that starts with an existing placeholder still
   redacts its raw tail in the same pass, stopping at structural JSON/query
   delimiters (`&`, `,`, `]`, `}`, `)`) so a following field is never swallowed;
@@ -156,9 +161,10 @@ placeholder boundary:
   value of 8+ content tokens converges within the bounded pass budget instead of
   exhausting it;
 - a malformed unclosed `[REDACTED:` literal in the input is left untouched
-  (trailing text after the unclosed token is not redacted) so placeholder
-  syntax is never corrupted; the engine never emits such a literal, so this is
-  a negligible accepted edge.
+  (trailing text on that line after the unclosed token is not redacted) so
+  placeholder syntax is never corrupted, including when it appears in a phrase
+  label; the engine never emits such a literal, so this is a negligible
+  accepted edge.
 
 ### Accepted edges
 
@@ -175,7 +181,11 @@ any wild miss of one of these shapes still becomes a permanent corpus case.
   are scanned on any element. An opening tag with no closing `>` is skipped, and
   XML entity decoding / namespace resolution is not performed.
 - Phrase labels accept square-bracket labels including nested and unclosed
-  brackets; labels remain line-scoped (no multi-line labels).
+  brackets, while existing placeholders in a label are atomic and never split
+  at the `:` inside `[REDACTED:<type>]`; labels remain line-scoped (no
+  multi-line labels). A `for`/`to` label ending in a placeholder with no
+  trailing connector preserves the placeholder and redacts an adjacent raw
+  token run recall-first.
 - Connection-string key-value matching accepts single-token keys and common
   multi-word ADO.NET/JDBC key names (User Id, Data Source, Network Address,
   Initial Catalog, Trust Server Certificate, Integrated Security, Application
@@ -183,13 +193,19 @@ any wild miss of one of these shapes still becomes a permanent corpus case.
   credential key (password/pwd/passwd or username/user/user id/userid/uid/login)
   to be redacted whole as `connection-string`.
 - Space-separated command/environment assignments cover Dockerfile `ENV KEY
-  value`, Windows `setx KEY value`, PowerShell `set KEY value` and
-  `Set-Variable -Name KEY -Value value`, `aws configure set KEY value`,
-  `gh secret set KEY --body value`, `keytool -storepass/-keypass`, and
+  value` (including backslash line continuations `ENV KEY \` and `ENV KEY=\`
+  followed by the value on the next line), Windows `setx` with `/M`, `/S host`,
+  `/U user` and `/P password` flags and bare or quoted variable names,
+  PowerShell `set KEY value`, `set "KEY" value` and `set -Name KEY -Value
+  value`, `Set-Variable -Name KEY -Value value`, `aws configure set KEY value`
+  with options before, between or after the subcommands (`--profile`, `--region`,
+  ...), `gh secret set KEY --body value` with global flags before the
+  subcommand, `npm config set KEY value`, `keytool -storepass/-keypass`, and
   `redis-cli -a/--pass`. A generic PowerShell `set` is not treated as the alias
   when immediately preceded by a tool subcommand word (`configure`, `config`,
   `secret`, `option`); other tool-specific subcommand spellings are not
-  covered.
+  covered. Option parsing after `aws`/`gh` skips option tokens heuristically
+  (known boolean flags take no argument); exotic option syntax is not covered.
 - Basic/bearer edge shapes accept a single quote/angle/square/paren wrapper
   around the credential and widen a balanced `[...]` wrapper to one placeholder,
   while never rewriting an existing `[REDACTED:...]` placeholder. Basic accepts
@@ -230,7 +246,7 @@ opaque strings that no specific format or context keyword identifies is
 | type | emitted for |
 | --- | --- |
 | `api-key` | standard provider key formats: OpenAI `sk-`/`sk-proj-`, Anthropic `sk-ant-`, AWS `AKIA`/`ASIA` access key ids, GitHub `gh[pousr]_`/`github_pat_`, GitLab `glpat-`, Slack `xox*`, Stripe `sk_live_`/`rk_live_`, Google `AIza`, SendGrid `SG.`, npm `npm_`, PyPI `pypi-`, Hugging Face `hf_`; also api-key context keywords/headers/query params |
-| `password` | password/passphrase/pwd context keywords and keys (`PASSWORD=`, JSON/YAML `password`, JSON numeric values, XML `<password>` (including self-closing/malformed XML fallbacks), phrase connectors, SQL `PASSWORD`/`IDENTIFIED BY`, password command flags (`sshpass -p`, `mysql -p`, `docker login -p`, `keytool -storepass/-keypass`, `redis-cli -a/--pass`), quoted passphrases) and space-separated forms (`ENV KEY value`, `setx KEY value`, PowerShell `set KEY value`, `Set-Variable -Name KEY -Value value`, `aws configure set KEY value`, `gh secret set KEY --body value` typed from the secret name) |
+| `password` | password/passphrase/passcode/pwd and shorthand `pw`/`db_pw`/`PW` context keywords and keys (`PASSWORD=`, JSON/YAML `password`, JSON numeric values, XML `<password>` (including self-closing/malformed XML fallbacks), phrase connectors, SQL `PASSWORD`/`IDENTIFIED BY`, password command flags (`sshpass -p`, `mysql -p`, `docker login -p`, `keytool -storepass/-keypass`, `redis-cli -a/--pass`), quoted passphrases) and space-separated forms (`ENV KEY value` including backslash line continuations, `setx` flags/quoted variable, PowerShell `set KEY value`/`set "KEY" value`/`set -Name KEY -Value value`, `Set-Variable -Name KEY -Value value`, `aws configure set KEY value` with options, `gh secret set KEY --body value` typed from the secret name, `npm config set password value`) |
 | `secret` | generic secret keywords/keys (`*SECRET*`, client secret, "the secret is ...", `X-Secret`), `aws configure set aws_secret_access_key ...`, `gh secret set` with an unclassified name, and **entropy-only opaque strings** (the generic fallback) |
 | `token` | generic token/session/cookie/auth keywords, keys (including `authorization` and concatenated uppercase names), raw `Authorization`/`Cookie`/`Set-Cookie`/`X-Auth-Token`/`X-Access-Token`/`X-API-Token` header values, quoted JSON `authorization` values, token phrases, `npm config set ...:_authToken <value>` |
 | `bearer-token` | the token after `Bearer` (scheme word survives), including quoted/bracket/angle/paren-wrapped bare tokens and a quoted token after a header scheme |
@@ -240,8 +256,8 @@ opaque strings that no specific format or context keyword identifies is
 | `credentialed-url` | any URL with userinfo: `user:pass@`, empty username `:pass@`, or token-only `token@` (e.g. `https://user:pass@host/...`, `https://:pass@host/...`, `ftp://...`); outranks provider formats inside the URL |
 | `credential` | `curl -u`/`--user` `user:pass` values (separate, attached `-u<user:pass>`, quoted, or `=`) and credential context keywords |
 | `private-key` | PEM/PGP private key blocks (`-----BEGIN ... PRIVATE KEY-----` ... `-----END ...`) and private-key keywords/phrases |
-| `username` | username/user/login/uid/user id keys and phrases (`USER=`, `DB_USER=`, `PGUSER=`, `uid=`, `User Id=`, `"userName"`, `the username is ...`, `the user is ...`, `log in as ...`), including usernames inside key-value connection strings |
-| `hostname` | internal hostnames (`*.internal`, `*.local`, `*.corp`, `*.lan`, `*.intranet`, `*.private`, `*.localdomain`, `*.svc`, `*.consul`, `*.home.arpa`), host/hostname keys (including `DBHOST`) and phrases |
+| `username` | username/user/login/uid/user id keys and phrases (`USER=`, `DB_USER=`, `PGUSER=`, `uid=`, `User Id=`, `"userName"`, `the username is ...`, `the user is ...`, `the user id is ...`, `the uid is ...`, `log in as ...`), setx `/U` user flag, including usernames inside key-value connection strings |
+| `hostname` | internal hostnames (`*.internal`, `*.local`, `*.corp`, `*.lan`, `*.intranet`, `*.private`, `*.localdomain`, `*.svc`, `*.consul`, `*.home.arpa`), host/hostname/server-name keys (including `DBHOST`) and phrases (`the host is ...`, `the host name is ...`, `the server name is ...`), setx `/S` host flag for hostname-shaped values |
 | `ip-address` | private/link-local IPv4 addresses (`10/8`, `172.16/12`, `192.168/16`, `169.254/16`) |
 
 Typed placeholders preserve review signal (the reviewer still sees that a key,
@@ -286,9 +302,13 @@ Secret-bearing categories (catch rates are reported per exact category):
   passphrases (`env-dump/multiword-unquoted`: `PASSWORD=...`, spaced equals,
   uppercase `CLIENT_SECRET`, underscore `api_key`/`access_token`,
   hyphenated `db-password`), and space-separated forms
-  (`env-dump/dockerfile`: Dockerfile `ENV`; `env-dump/windows`: `setx`;
-  `env-dump/powershell`: `set` / `Set-Variable`; `env-dump/aws-cli`:
-  `aws configure set`; `env-dump/gh-cli`: `gh secret set --body`)
+  (`env-dump/dockerfile`: Dockerfile `ENV` including backslash line
+  continuations; `env-dump/windows`: `setx` flags (`/M`, `/S host`, `/U user`,
+  `/P password`) and quoted variable names; `env-dump/powershell`: `set KEY
+  value`, `set "KEY" value`, `set -Name KEY -Value value`, `Set-Variable`;
+  `env-dump/aws-cli`: `aws configure set` with options before, between or after
+  the subcommands; `env-dump/gh-cli`: `gh secret set --body` with global flags
+  before the subcommand; `env-dump/npm-cli`: `npm config set KEY value`)
 - `tool-output/env` — `printenv`, `docker inspect`, `curl -v` headers, npmrc
   auth token, `npm config set ...:_authToken`
 - `base64/opaque` — standalone base64, hex blob, base64 in JSON, data URI,
@@ -308,8 +328,13 @@ Secret-bearing categories (catch rates are reported per exact category):
   and parenthesized/quoted/curly-quoted parenthetical values across keyword
   types; labels are line-bounded with no small fixed length cap, square-bracket
   labels (`[<label>]`, including nested and unclosed brackets) are accepted,
-  and a label may be an existing placeholder
-  without ever matching the `:` inside `[REDACTED:<type>]`; unquoted multi-word
+  and a label may be an existing placeholder without ever matching the `:` inside
+  `[REDACTED:<type>]`; a `for`/`to` label ending in an existing placeholder with
+  no trailing connector preserves the placeholder and redacts an adjacent raw
+  token run recall-first (stopping at prose stopwords/punctuation); username
+  phrases include `the user id is ...`/`the uid is ...`, hostname phrases include
+  `the host name is ...`/`the server name is ...`, and password phrases include
+  `the passcode is ...`; unquoted multi-word
   passphrase values are redacted through the end of the line/clause
   (recall-first; a wrapper line break is handled by redacting the value on the
   next non-empty line, while wrapped multi-line passphrase continuations are
@@ -324,7 +349,9 @@ Secret-bearing categories (catch rates are reported per exact category):
   while ordinary prose after the value is preserved
 - `context-keyword/placeholder` — raw text before/after an existing
   placeholder is redacted across headers, XML, quoted/JSON values,
-  name/value lists, assignments and phrases without corrupting placeholders
+  name/value lists, assignments and phrases without corrupting placeholders; a
+  balanced double-bracket wrapper (`[[REDACTED:<type>]]`) survives intact and
+  raw token tails after `for`/`to` placeholder labels are redacted recall-first
 - `context-keyword/assignment` — sensitive assignments on the same line after
   a non-sensitive key (`config: password = ...`, `note: token=...`); unquoted
   sensitive assignment values (including multi-word passphrases with stopwords
@@ -362,10 +389,10 @@ Secret-bearing categories (catch rates are reported per exact category):
   fallbacks (unclosed comment scans remainder, missing/mismatched closing tag
   redacts line, self-closing sensitive element value attribute and sensitive
   attribute names redacted)
-- `usernames` — natural phrase, `the user is`, `log in as`, env assignment,
-  JSON config, `uid`/`User Id` assignments, and usernames in key-value
-  connection strings
-- `internal-hostnames` — internal FQDN, host phrase, env host, URL host,
+- `usernames` — natural phrase, `the user is`, `the user id is`, `the uid is`,
+  `log in as`, env assignment, JSON config, `uid`/`User Id` assignments, and
+  usernames in key-value connection strings
+- `internal-hostnames` — internal FQDN, host/host-name/server-name phrase, env host, URL host,
   private IPv4, link-local `169.254/16` IPv4, bare alphabetic hostname token
   adjacent to an existing placeholder (recall-first)
 - `near-misses/sha`, `near-misses/uuid`, `near-misses/example-key`,
