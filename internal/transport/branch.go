@@ -62,6 +62,14 @@ const (
 // orphan branch, and the unlogged orphan switch makes the prior interval
 // ambiguous) so commit-msg and post-commit still agree.
 func AttributeBranches(r gitutil.Repo, entries []logschema.Entry, excludeHeadCommit string) []logschema.Entry {
+	return AttributeBranchesAt(r, entries, excludeHeadCommit, time.Now())
+}
+
+// AttributeBranchesAt is AttributeBranches with an explicit clock for the
+// future-skew guard (issue #26): entries timestamped after now are never used
+// to guess a branch, resolving to explicit unknown unless they already carry
+// an explicit branchBasis. The injected clock keeps tests deterministic.
+func AttributeBranchesAt(r gitutil.Repo, entries []logschema.Entry, excludeHeadCommit string, now time.Time) []logschema.Entry {
 	if len(entries) == 0 {
 		return make([]logschema.Entry, 0)
 	}
@@ -76,14 +84,23 @@ func AttributeBranches(r gitutil.Repo, entries []logschema.Entry, excludeHeadCom
 		}
 		stateNow = ""
 	}
-	return attributeEntriesFromReflog(entries, events, reflogOK, stateNow, localBranches)
+	return attributeEntriesFromReflogAt(entries, events, reflogOK, stateNow, localBranches, now)
 }
 
 // attributeEntriesFromReflog is the pure attribution core shared by
 // commit-msg and post-commit (post-commit excludes its own HEAD event before
 // calling it). reflogOK false means the reflog was missing/unreadable and all
-// entries resolve to explicit unknown.
+// entries resolve to explicit unknown. No clock is passed here, so legacy
+// callers/tests attribute without the future-skew guard; production hooks use
+// attributeEntriesFromReflogAt with the same clock as the pollutant filters.
 func attributeEntriesFromReflog(entries []logschema.Entry, events []reflogEvent, reflogOK bool, stateNow string, localBranches map[string]bool) []logschema.Entry {
+	return attributeEntriesFromReflogAt(entries, events, reflogOK, stateNow, localBranches, time.Time{})
+}
+
+// attributeEntriesFromReflogAt applies the future-skew guard when now is
+// non-zero: an unattributed entry timestamped after now gets explicit unknown
+// instead of a reflog-inferred branch.
+func attributeEntriesFromReflogAt(entries []logschema.Entry, events []reflogEvent, reflogOK bool, stateNow string, localBranches map[string]bool, now time.Time) []logschema.Entry {
 	out := make([]logschema.Entry, len(entries))
 	copy(out, entries)
 	if len(out) == 0 {
@@ -101,8 +118,9 @@ func attributeEntriesFromReflog(entries []logschema.Entry, events []reflogEvent,
 			continue
 		}
 		branch := ""
-		if reflogOK && len(events) > 0 {
-			if ts, err := time.Parse(time.RFC3339Nano, e.Timestamp); err == nil {
+		if ts, err := time.Parse(time.RFC3339Nano, e.Timestamp); err == nil {
+			futureSkew := !now.IsZero() && ts.After(now)
+			if !futureSkew && reflogOK && len(events) > 0 {
 				branch = stateAtTimestamp(events, postStates, ts)
 			}
 		}

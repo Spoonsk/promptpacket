@@ -1,10 +1,13 @@
 # Git-notes transport — hooks, spool, trailers and extractor
 
 *Status: implemented for issue #5, with attach-time branch attribution added
-for issue #25 (schema `promptreceipts-log/0.2`). Notes live under
-`refs/notes/promptreceipts` (2026-12-25 decision); capture integration remains
-future work (including capture-time branch stamping, documented below as a
-capture-time obligation), and PR presentation pipelines are copy-and-own
+for issue #25 (schema `promptreceipts-log/0.2`) and log-pollution guards added
+for issue #26 (local conversation exclusion, 30-day stale window, orchestrator
+default exclusion, future-skew branch-unknown guard, merge/cherry-pick/revert/
+rebase-pick attach guards). Notes live under `refs/notes/promptreceipts` (2026-12-25
+decision); capture integration remains future work (including capture-time
+branch stamping and pollution-filtering obligations, documented below as
+capture-time obligations), and PR presentation pipelines are copy-and-own
 examples under [`examples/`](../examples/README.md). This document describes the
 shipped mechanics, the local input path used until capture lands, and the
 verified rewrite/squash behaviour.*
@@ -38,8 +41,8 @@ shipped hooks split the work honestly:
 
 | Hook | Role |
 | --- | --- |
-| `commit-msg` | If valid pending entries exist, stamp the current schema version, derive per-entry branch attribution, and append the `Promptreceipts-*` trailer to the commit message before the commit object is created |
-| `post-commit` | Recompute the same attribution and note container, attach the pending redacted entries as a note on `HEAD`, drain the spool after success, print all terminal warning banners (including the spanning-switch warning) |
+| `commit-msg` | If valid pending entries remain after the pollution filters, stamp the current schema version, derive per-entry branch attribution, and append the `Promptreceipts-*` trailer to the commit message before the commit object is created; skip merge commits (`MERGE_HEAD`) |
+| `post-commit` | Recompute the same filtering, attribution and note container, attach the pending redacted entries as a note on `HEAD`, drain the spool after success, and print all terminal warning banners (including filtering, spanning-switch and merge/cherry-pick/rebase skip warnings); skip attach on merge commits and automatic cherry-pick/revert/rebase-pick commits |
 | `pre-push` | Push the notes ref to the remote the user is pushing to (recursion-guarded, warn-only) |
 
 `commit-msg` was chosen over `prepare-commit-msg` because it runs after the
@@ -126,6 +129,226 @@ are accepted, and its notes push is a real nested `git push`:
   message has no `Promptreceipts-*` trailer, attaches no note, and is removed by
   post-commit so a stale empty spool file does not repeat the warning on every
   commit. Invalid spool content is not consumed (the author can fix it).
+- **Pollution filters (issue #26, warn-only in post-commit):** filtered entries
+  are skipped and intentionally dropped, then warned about without prompt text
+  or secrets:
+  - locally excluded conversations (`promptreceipts.excludeConversation`):
+    count and `<source>/<id>` labels only; malformed/empty config values warn
+    naming the setting only and are ignored;
+  - `promptOrigin: "orchestrator"` entries: count and `<source>/<id>` labels
+    only (only top-level/human prompts attach by default, D10);
+  - stale entries older than the 30-day attach window: count only;
+  - future-skew timestamps after the commit/now: count only, and unattributed
+    entries resolve to explicit unknown branch;
+  - when every pending entry is filtered post-commit also warns that all entries
+    were skipped and drains the spool; partial filtering attaches the remaining
+    entries and consumes the spool after success.
+- **Merge commit skipped:** when `MERGE_HEAD` exists during `commit-msg`, or
+  post-commit sees a multi-parent merge commit without a trailer (conflict
+  resolution committed with `git commit`), pending entries are not attached to
+  the merge commit; post-commit warns with a count only and leaves the spool
+  pending for the next non-merge commit (commit succeeds).
+- **Cherry-pick / revert / rebase-pick skipped:** automatic `git cherry-pick`/
+  `git revert` and automatic `git rebase` picks run `post-commit` without
+  `commit-msg`; when the new HEAD reflog action is `cherry-pick:`/`revert:`/
+  `rebase...` (state files/dirs as fallback) post-commit skips attach and leaves
+  the spool pending for the next ordinary commit, warning with a count only
+  (rebase picks use rebase wording and are never mislabeled cherry-pick). The
+  warning about a copied or possibly copied trailer/note is conditional on what
+  is present on the commit at hook time: Git-native note copying is
+  version/config dependent (newer Git may copy the source note with
+  `notes.rewriteRef` on cherry-pick/revert; older Git does not; rebase rewrite
+  copies the source note), and the hook attaches no new note or pending entries.
+  Manual conflict-resolution `git commit`s (`commit...:` reflog action) attach
+  normally.
+
+## Log pollution filters, privacy and authorship (issue #26)
+
+Attach takes entries since the previous commit, which is a time window rather
+than a relevance filter. The transport applies deterministic, warn-only,
+value-free filters in **both** `commit-msg` and `post-commit` before validation,
+normalization and branch attribution, so both hooks see the same entries and
+the trailer hash still matches the note body. Warnings never contain prompt
+text, secrets or model text; local config is read with one bounded
+`git config --local --get-all`; no history scan and no network happens on the
+commit path. The full ten-vector classification table is in
+[architecture.md](architecture.md#log-pollution-audit-issue-26).
+
+### Local per-clone conversation exclusion (vector 2)
+
+Set one or more excluded conversations (the privacy-relevant default is opt-in
+per clone; the key is not committable):
+
+```bash
+git config --local --add promptreceipts.excludeConversation opencode/ses_abc
+git config --local --add promptreceipts.excludeConversation copilot/session-123
+```
+
+- Values are `<source>/<id>` (source is the conversation source, id the native
+  session id; parse splits at the first `/`). The key is multivalue and shared
+  across worktrees of the clone (Git local config is per-repository), but not
+  across clones.
+- Pending entries whose `conversation.source`/`conversation.id` match an
+  excluded key are skipped and **intentionally dropped**: they are not attached
+  and never stored. Post-commit warns with the count and the `<source>/<id>`
+  labels only (no prompt text, no other entry content). The spool is consumed
+  after a successful attach (or drained when every entry is excluded/skipped),
+  so stale excluded entries do not repeat forever.
+- Malformed or empty values (missing source or id, slash-less, whitespace or
+  control characters) warn loudly naming
+  `promptreceipts.excludeConversation` (never echoing the malformed value) and
+  are ignored; the rest of the exclusions still apply.
+- **Privacy warning:** any attached prompt becomes part of the repository's
+  history via git notes and is readable by anyone who can read the repo. This
+  setting is local and per clone (it does not travel with the remote, so every
+  clone that wants it must set it). Authors may edit their own notes
+  (trust-based, not tamper-proof). Capture must also honour opt-out/exclusion
+  at capture time once capture lands (documented capture obligation). The
+  planned configuration surface (issue #28 follow-up) will own the canonical
+  config table; this transport document is authoritative until then.
+
+### Stale attach window (vector 3)
+
+- Default eligibility window is **30 days** (`DefaultStaleWindow` in
+  `internal/transport/filters.go`), matching the ~30-day local log retention
+  decision. Entries timestamped before `now - 30 days` are not attached; they
+  are dropped, post-commit warns with a count only (no source/id, no prompt
+  text), and the spool is consumed/drained like exclusions. Entries exactly at
+  the cutoff are still eligible.
+- Both hooks read the wall clock at hook run (test seam `HookOptions.Now` in
+  `internal/transport`; the pure filter takes `now` explicitly so golden/static
+  fixtures stay deterministic). Because the hooks run within the same commit
+  invocation, an entry timestamped exactly between them is a documented
+  sub-second boundary race (the same race exists for the future-skew clock
+  check below); no prompts are silently held or lost. The window will be
+  overridable through the planned configuration follow-up; it is not
+  configurable in this slice.
+
+### Orchestrator default exclusion (vector 8)
+
+Pending entries with `promptOrigin: "orchestrator"` are excluded from attach by
+default (matching D10 default top-level/human-only; existing entries with
+`promptOrigin` absent or `"human"` are unaffected). Post-commit warns loudly
+with a count and sanitized `<source>/<id>` labels only. System/generated/
+synthetic/tool/compaction/warmup exclusion remains a capture mapper obligation
+(D11); orchestrator entries never attach by default, and deeper/nested prompt
+levels may become configurable later.
+
+### Future-skew guard (vector 9)
+
+Ordering remains sequence-primary: conversation `(source, id)`, then
+`sequence`, then `entryId`; timestamps never re-sort entries (schema D7).
+Entries timestamped after the commit/now are still attached but warned about
+with a count only, and are never used to guess a branch: unattributed
+future-skew entries resolve to explicit `branchBasis: "unknown"` instead of a
+reflog-inferred branch (entries already carrying an explicit valid
+`branchBasis`, for example a future capture-time stamp, keep it). The same
+injected clock feeds filtering and attribution so `commit-msg` and
+`post-commit` agree and the trailer hash matches within one hook run. Because
+the two hooks read the wall clock separately (no cross-hook state is shared),
+an entry timestamped exactly between the two reads can be future-skew in
+`commit-msg` (branch unknown) and not in `post-commit` (branch inferred) —
+a documented sub-second boundary race alongside the stale-window boundary;
+when it happens post-commit recomputes a different note body and prints the
+warn-only trailer mismatch banner (commit never blocks and no prompt is lost).
+The injectable seam makes tests deterministic; eliminating this tiny race would
+need cross-hook state persisted between hook runs (not worth adding now).
+Earlier-than-now clock skew is treated as ordinary time (sequence remains
+authoritative); malformed timestamps are rejected by validation rather than
+dropped.
+
+### Authorship limitation (vector 5, accepted and documented)
+
+Harness session data exposes no authoritative human identity. The log records
+conversation `source`/`id` and optional `promptOrigin` only. **Committer and
+author identity is not claimed or verified:** prompts may have been typed by
+the committer, an agent acting on their behalf, a pair partner or another user
+of a shared machine/account, and the transport cannot tell them apart. No
+author identity is inferred; a future capture layer may add an optional author
+field only if a harness exposes one. This is a documented accepted limitation,
+not a silent default.
+
+### Merge commits, cherry-picks, rebase picks and reverts (vector 10)
+
+Real Git behaviour verified in the real-git tests:
+
+- **`git merge` (automatic merge commit):** Git runs `commit-msg` but **not**
+  `post-commit`. Writing a trailer there would leave a dangling identifier with
+  no note, so `commit-msg` skips merge commits (`MERGE_HEAD` present) and leaves
+  the pending spool intact for the next non-merge commit; it warns with a count
+  only. The merge commit carries no prompt log and no side-branch note is
+  copied. Fast-forward merges create no commit and run no hooks.
+- **Conflict-resolution `git commit` on a merge commit:** Git runs both
+  `commit-msg` and `post-commit`; `commit-msg` skips the trailer and
+  `post-commit` sees a multi-parent merge commit without a trailer, skips note
+  attach, warns with a count only and keeps the spool pending for the next
+  non-merge commit (no dangling trailer, nothing lost).
+- **Amending a merge commit with new pending entries:** `commit-msg` is not in
+  a merge sequence, writes a matching trailer, and `post-commit` attaches
+  normally (the multi-parent skip applies only when no trailer is present).
+- **`git cherry-pick` / `git revert` (automatic commits):** Git runs
+  `post-commit` but **not** `commit-msg`, and copies the source commit message
+  (including any `Promptreceipts-*` trailer). Git-native note copying is
+  version/config dependent: newer Git (for example 2.56) copies the source note
+  with `notes.rewriteRef` on cherry-pick/revert, older Git (for example 2.53)
+  does not, and a copy may land before or after the hook. `post-commit` detects
+  the `cherry-pick:`/`revert:` HEAD reflog action (or
+  `CHERRY_PICK_HEAD`/`REVERT_HEAD` state file), skips attach so pending prompts
+  are not misattributed to the cherry-picked/reverted commit, leaves the spool
+  pending for the next ordinary commit and warns with a count only; when a
+  copied trailer/note exists or may exist it adds a conditional warning stating
+  what is present at hook time (never claiming notes are never copied or absent
+  for certain), and no new note or pending entries are attached by the hook. A
+  conflict-resolution `git commit` during cherry-pick/revert writes a
+  `commit (...)` reflog action (Git clears the state files before `post-commit`),
+  so it attaches normally. Cherry-pick/revert note copying remains an accepted
+  open v1 limitation (no custom wiring; Git-native rewrite may copy depending
+  on version/config); pending entries are never lost.
+- **`git rebase` picks (automatic commits):** Git runs `post-commit` but not
+  `commit-msg` for `rebase (pick)`/`rebase (continue)` commits, and the message
+  carries the source commit's `Promptreceipts-*` trailer; the rebase rewrite
+  copies the source note with `notes.rewriteRef` after the hook. `post-commit`
+  detects the `rebase...` reflog action (with `rebase-merge`/`rebase-apply` and
+  `REBASE_HEAD` as fallback; manual `git commit` actions start `commit` and are
+  not misclassified), skips pending attach, leaves the spool pending for the
+  next ordinary commit, warns with the count and rebase wording (never
+  mislabeled cherry-pick), and adds the conditional copied/rewritten
+  trailer/note note; rebased commits keep their rewritten source notes intact.
+  A manual `git commit` during a rebase conflict (`commit...` action) runs
+  `commit-msg` and attaches pending entries normally.
+- **`git merge --squash`:** no `MERGE_HEAD`, ordinary commit; pending entries
+  attach normally and no note is fabricated from the side branch (existing
+  test). Server-side squash merge stays accepted v1 (no client hooks).
+
+### Capture-time obligations (capture is still a stub)
+
+These are recorded design obligations, not transport implementations:
+
+- **Multi-root / multi-repo workspace:** capture must key prompts to the repo
+  they targeted (root/remote where determinable) and emit entries only for that
+  repo; the per-worktree spool already isolates commits between worktrees and
+  clones. Add an optional repo-identity field only if capture cannot filter.
+- **Opt-out and privacy notice:** capture must expose opt-out/exclusion at
+  capture time and surface the permanence warning; the local exclusion key is
+  the transport-side escape hatch, not a substitute.
+- **Session resume/fork:** capture must dedupe on source id when a session is
+  resumed/forked so already-attached triples are not re-emitted (extract dedupe
+  limits the damage when it happens).
+- **Double capture:** capture must use one path/source per conversation; the
+  transport cannot correlate distinct harness sources because conversation
+  identity is `(source, id)`.
+- **Non-human entries:** capture mappers must exclude system/generated/
+  synthetic/tool/compaction/warmup content per D11 and label orchestrator vs
+  human prompts via `promptOrigin`; transport excludes `orchestrator` by
+  default.
+- **Optional author identity:** only if a harness exposes a trustworthy author
+  field (vector 5 accepted limitation).
+- **Clock skew:** capture should emit prompt timestamps in UTC from the source
+  prompt event where exposed; transport's future-skew guard is a safety net.
+
+The already-redacted spool keeps its meaning: filters run before validation and
+redaction, so dropped entries are never stored; remaining entries still go
+through validation, defensive redaction and dedupe.
 
 ## Branch attribution (schema v0.2, issue #25)
 
@@ -255,17 +478,24 @@ already-redacted entries to the per-worktree spool:
   whitespace-separated containers are accepted (append-friendly); a fixture can
   write a single container atomically.
 - Every entry must carry `schemaVersion: "promptreceipts-log/0.2"` (or legacy
-  `"promptreceipts-log/0.1"`). Transport validates each entry (including any
-  `branch`/`branchBasis` fields), deduplicates on
-  `(conversation.source, conversation.id, entryId)`, applies attach-time
-  branch attribution, stamps the current schema version, and applies the
-  redaction safety net described above.
+  `"promptreceipts-log/0.1"`). Before validation, transport applies the
+  pollution filters (local conversation exclusions, default orchestrator
+  exclusion, 30-day stale window) and drops matched entries intentionally; it
+  then validates each remaining entry (including any `branch`/`branchBasis`
+  fields), deduplicates on `(conversation.source, conversation.id, entryId)`,
+  applies attach-time branch attribution, stamps the current schema version, and
+  applies the redaction safety net described above. Filtered entries are never
+  redacted or stored; warnings name counts and (where documented) sanitized
+  source/id labels only.
 - The spool represents entries since the author's previous commit on this
   branch/worktree by construction: the post-commit hook removes the file after
   a successful note write, so the next commit sees only later entries. A failed
   note write leaves the spool intact for the next commit. A valid zero-entry
   container (`{"entries":[]}`) or blank spool is also drained by post-commit
-  after warning if no trailer exists, rather than persisting stale.
+  after warning if no trailer exists, rather than persisting stale. When every
+  pending entry is filtered (excluded/orchestrator/stale), post-commit warns
+  and drains the spool; merge/cherry-pick/revert/rebase-pick skips keep the
+  spool intact for the next ordinary commit.
 - The note is authoritative; author edits to the note are trust-based, as
   documented in [architecture.md](architecture.md).
 
@@ -332,10 +562,23 @@ Verified native behaviour (real-git tests):
 - **Server-side squash merge:** The server creates the merge commit without
   client hooks, so there is no note on the merge commit. Accepted for v1; the
   prompts still live in the PR's commits/description.
-- **`git merge --squash` locally:** Creates an ordinary commit with no pending
-  entries, so no note is fabricated on it from the side branch.
-- **Cherry-pick:** Note copying is still open; `notes.rewriteRef` does not make
-  cherry-pick copy notes and no extra hook is wired.
+- **`git merge --squash` locally:** Creates an ordinary commit with no
+  `MERGE_HEAD` and no pending entries, so no note is fabricated on it from the
+  side branch (pending entries, if any, attach normally as an ordinary commit).
+- **Automatic merge commit:** `git merge` runs `commit-msg` without
+  `post-commit`; the merge guard skips the trailer, leaves pending entries in
+  the spool and warns count-only (real-git merge fixtures cover automatic,
+  conflict-resolution and squash cases; see the pollution section above).
+- **Cherry-pick / revert / rebase picks:** Git-native note copying is
+  version/config dependent: with `notes.rewriteRef` newer Git (for example 2.56)
+  copies the source note on cherry-pick/revert while older Git (for example
+  2.53) does not; rebase rewrites source notes. No extra note-copy hook is wired
+  (accepted open v1). The transport skips attach on automatic
+  cherry-pick/revert/rebase-pick commits (reflog `cherry-pick:`/`revert:`/
+  `rebase...` actions; state files/dirs fallback), warns conditionally on the
+  copied/maybe-copied trailer/note state present at hook time, and leaves
+  pending entries for the next ordinary commit; conflict-resolution
+  `git commit`s attach normally.
 - **Orphaned-note pruning:** Ignored for v1; notes for unreachable commits can
   remain in the notes ref.
 
@@ -543,6 +786,17 @@ Real-git tests build the binary and exercise temporary repositories:
 - extractor range/order/dedupe, missing vs empty states, unknown schema
   warning, legacy 0.1 compatibility (no warning, no branch fields), malformed
   note error, invalid range;
+- pollution guards (issue #26): local per-clone `excludeConversation`
+  multivalue exclusion (partial and all-excluded spool consumption, malformed
+  config warning naming setting only), 30-day stale window with count-only
+  warning and drain, orchestrator default exclusion with count/source warning,
+  future-skew count-only warning with branch attribution unknown, per-worktree
+  and clone spool isolation, resumed-session duplicate triple attach/read dedupe,
+  real-git merge commit skip (automatic and conflict-resolution), automatic
+  cherry-pick/revert/rebase-pick skip with version-adaptive copied-note/trailer
+  fixtures and accurate warnings, cherry-pick and rebase conflict-resolution
+  attach, and deterministic unit filter tests with an injected clock plus a
+  golden fixture fixed-clock test;
 - branch attribution: real-git branch-switch session with per-entry attribution
   and trailer hash match, real-git `git branch -m` rename fixture (entries
   before/between/after the two rename reflog lines), real-git `checkout

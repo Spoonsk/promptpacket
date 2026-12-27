@@ -200,18 +200,31 @@ per-clone fetch refspec, rewrite configuration and warn-only hooks (details in
   git dir), a JSON container `{"entries":[...]}` with entries following the
   v0.2 schema (`schemaVersion: "promptreceipts-log/0.2"`; legacy
   `"promptreceipts-log/0.1"` pending entries are accepted and upgraded on
-  attach). Transport validates entries, runs the redaction engine defensively
-  over prompt text before storing, derives each entry's branch from this
-  worktree's HEAD reflog at attach time (conservative explicit `unknown` when
-  detached/ambiguous/expired/missing/renamed-transition/orphan-switched — never
-  guessed; `branch`, `branchBasis`, writer stamps v0.2), and never writes raw
-  prompt data; invalid entries are rejected with a warning and attach nothing. A valid zero-entry container
+  attach). Transport applies the warn-only, value-free pollution filters before
+  validation: locally excluded conversations (`git config --local --add
+  promptreceipts.excludeConversation <source>/<id>`), `promptOrigin:
+  "orchestrator"` entries by default, and entries older than the 30-day stale
+  window are skipped and intentionally dropped with count/source-id warnings
+  (all-filtered spools drain; excluded/stale/orchestrator entries never attach).
+  Remaining entries are validated, passed through the redaction engine
+  defensively over prompt text before storing, and get each entry's branch
+  derived from this worktree's HEAD reflog at attach time (conservative explicit
+  `unknown` when detached/ambiguous/expired/missing/renamed-transition/
+  orphan-switched or future-skewed — never guessed; `branch`, `branchBasis`,
+  writer stamps v0.2). It never writes raw prompt data; invalid entries are
+  rejected with a warning and attach nothing. A valid zero-entry container
   (`{"entries":[]}`) or blank spool is warned (if no trailer) and drained
-  rather than left stale. A warn-only spanning-switch banner fires once in
-  post-commit when pending entries span a branch switch or include off-branch
-  entries; capture-time branch stamping (`branchBasis: "capture"`) is a
-  deferred capture-time obligation and no split/hold/drop exists yet (all
-  entries attach, no prompts are dropped).
+  rather than left stale. Automatic merge commits and automatic
+  cherry-pick/revert/rebase-pick commits skip attach with a count-only warning
+  (accurate conditional copied/maybe-copied trailer/note wording; Git-native
+  cherry-pick/revert note copying is version/config dependent) and keep pending
+  entries for the next ordinary commit; a warn-only spanning-switch banner
+  fires once in post-commit when pending entries span a branch switch or
+  include off-branch entries. Capture-time branch stamping (`branchBasis:
+  "capture"`) is a deferred capture-time obligation; no split/hold of
+  off-branch entries exists yet (they attach, no prompts dropped). See
+  [docs/transport.md](docs/transport.md#log-pollution-filters-privacy-and-authorship-issue-26)
+  for the ten-vector audit and privacy/authorship limitations.
 - **Branch attribution:** see [docs/transport.md](docs/transport.md#branch-attribution-schema-v02-issue-25)
   and [docs/schema-proposal.md](docs/schema-proposal.md) D13.
 - **Trailer identifiers:** `Promptreceipts-Log`, `Promptreceipts-Count`,
@@ -224,8 +237,11 @@ per-clone fetch refspec, rewrite configuration and warn-only hooks (details in
   a local squash concatenates the squashed commits' note containers on the
   new commit. Multiple containers in one note are parsed and deduplicated by
   the readers. Server-side squash merge leaves no note on the merge commit
-  (accepted v1); cherry-pick note copying remains open; orphaned-note pruning
-  is ignored in v1.
+  (accepted v1); automatic merge commits and automatic
+  cherry-pick/revert/rebase-pick commits skip attach and keep pending entries for
+  the next ordinary commit; Git-native cherry-pick/revert note copying is
+  version/config dependent and remains open (no custom wiring); orphaned-note
+  pruning is ignored in v1.
 - **Extractor:** `promptreceipts extract <range>` (for example
   `promptreceipts extract main..HEAD` or a single commit like `HEAD`) prints
   deterministic JSON for review tooling and pipelines. `state` explicitly
