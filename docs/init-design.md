@@ -1,10 +1,12 @@
 # `init` design — wrapper/pin install, git hooks, notes wiring, review skill
 
-*Status: **Proposal** for issue #4 (skeleton). `init` is currently a stub
-subcommand; this document specifies the behaviour a follow-up implementation
-issue should build. Nothing here is implemented yet beyond the stub command
-and its help text. Items under [Open questions](#open-questions) are not
-decided.*
+*Status: **Proposal** for issue #4 (skeleton), **partially implemented**: the
+transport work (#5) implements the per-clone git-notes wiring, hook shims
+(`commit-msg`, `post-commit`, `pre-push`) and the manual setup equivalents;
+see [transport.md](transport.md) for shipped hook mechanics. Wrapper/pin
+installation, committed repository config and review-skill installation remain
+planned; `init` reports those parts as unimplemented. Items under
+[Open questions](#open-questions) are not decided unless noted.*
 
 ## Purpose
 
@@ -32,7 +34,10 @@ and PR pipeline examples (own issues, copy-and-own examples).
 
 ## Proposed CLI surface
 
-Flags below are design intent only; the skeleton `init` accepts only `--help`.
+`--dry-run` and `--remote <name>` are implemented for the git-notes wiring and
+hook installation (#5); `--ecosystem`, `--no-review-skill` and `--review-skill`
+are still design intent and are rejected with a "not implemented yet" message
+until the wrapper/config/skill work lands.
 
 | Flag | Purpose |
 | --- | --- |
@@ -106,16 +111,24 @@ Windows ships the shell git uses to run hooks) that:
   `post-commit.pre-promptreceipts`) and the shim chains it, keeping its
   output and never turning its failure into a block.
 
-Hooks `init` wires:
+Hooks `init` wires (implemented in #5; see [transport.md](transport.md)):
 
-- `post-commit` — the transport hook that attaches the redacted prompt log
-  for the commit (execution behaviour is the transport issue; `init` owns
-  installation).
-- `pre-push` — runs the notes-ref push helper (see below) and any future
-  push-time check; warn-only, always exits 0. Push never blocks.
+- `commit-msg` — appends the `Promptreceipts-*` identifier trailer to the
+  commit message before the commit object is created. A `post-commit` hook
+  cannot edit the commit message without rewriting the commit (hash change and
+  hook recursion), so the trailer is written here and the note attaches below.
+- `post-commit` — the transport hook that attaches the pending redacted prompt
+  log as a git note for the commit and drains the pending spool (warn-only,
+  prints terminal banners when capture/redaction is missing or entries are
+  rejected).
+- `pre-push` — runs the notes-ref push helper (see below); warn-only, always
+  exits 0. Push never blocks.
 
 `init` marks its shim with a fixed sentinel comment so re-runs replace only
-its own shim and leave user hooks untouched.
+its own shim and leave user hooks untouched (`<hook>.pre-promptreceipts` is
+chained by the shim). Hook shims currently embed the running binary's absolute
+path recorded at init time; the wrapper/pin invocation paths below are planned
+follow-ups (re-run `init` if the binary moves or upgrades).
 
 ## 4. Git-notes wiring (per clone, `git config --local`)
 
@@ -124,7 +137,8 @@ committable, so `init` applies it locally and the README documents the manual
 equivalent (see [Manual setup](#6-manual-setup-readme-documented)).
 
 - **Fetch refspec** — add to the remote's fetch refspecs, idempotently (skip
-  if the exact value is already present):
+  if the exact value is already present; a conflicting mapping for the same
+  notes ref is replaced while other refspecs are preserved):
 
   ```bash
   git config --local --add remote.<remote>.fetch \
@@ -133,21 +147,22 @@ equivalent (see [Manual setup](#6-manual-setup-readme-documented)).
 
   The `+` allows the notes ref to be updated on fetch when history was
   rewritten (amend/rebase note copying or squashed notes), matching how the
-  Pro Git book wires notes refs. Trade-off: a forced fetch can overwrite
-  local unpushed notes; the transport issue should settle when notes are
-  pushed (the `pre-push` helper below pushes promptly) or whether a
-  non-forced refspec plus merge is preferable.
+  Pro Git book wires notes refs. Trade-off (settled in #5): a forced fetch
+  can overwrite local unpushed notes; the `pre-push` helper below pushes notes
+  promptly on every branch push, and the manual push remains the fallback.
 
 - **Push** — the notes ref is `refs/notes/promptreceipts`. `init` wires the
-  `pre-push` hook helper to push it explicitly to the same remote:
+  `pre-push` hook helper to push it explicitly to the same remote (settled in
+  #5):
 
   ```bash
   git push <remote> refs/notes/promptreceipts:refs/notes/promptreceipts
   ```
 
-  run with an environment guard so the helper's nested push does not recurse
-  into the hook. The helper is warn-only: a notes push failure prints a
-  banner and still exits 0 so the branch push proceeds. A manual
+  run with an environment guard (`PROMPTRECEIPTS_PRE_PUSH_ACTIVE`) and
+  `--no-verify` so the helper's nested push does not recurse into the hook.
+  The helper is warn-only: a notes push failure prints a banner and still
+  exits 0 so the branch push proceeds. A manual
   `git push <remote> refs/notes/promptreceipts:refs/notes/promptreceipts`
   remains the fallback and is documented in the README.
 
@@ -155,9 +170,7 @@ equivalent (see [Manual setup](#6-manual-setup-readme-documented)).
   Per git config semantics a configured `remote.<name>.push` replaces git's
   default ref selection for a bare `git push`, so it would stop normal branch
   pushes unless the default heads wildcard is also encoded, changing
-  push/delete behaviour in surprising ways. A notes-only remote is another
-  option if the hook helper proves awkward; the transport issue owns the final
-  mechanism.
+  push/delete behaviour in surprising ways.
 
 - **Rewrite following** — so amend/rebase copy notes to rewritten commits:
 
@@ -168,8 +181,9 @@ equivalent (see [Manual setup](#6-manual-setup-readme-documented)).
 
   `notes.rewrite.amend` and `notes.rewrite.rebase` default to true in git;
   `concatenate` matches the architecture decision that multiple notes landing
-  on one commit concatenate rather than overwrite. Cherry-pick note copying
-  remains an open question in the architecture and is not wired.
+  on one commit concatenate rather than overwrite, verified natively for
+  amend, rebase and local squash in #5. Cherry-pick note copying remains an
+  open question in the architecture and is not wired.
 
 Worktrees share the notes ref and the clone's git config/hooks, so running
 `init` once per clone covers all its worktrees.
@@ -203,8 +217,9 @@ installs and versions it.
 ## 6. Manual setup (README-documented)
 
 `init` is a convenience over manual per-clone setup; the README documents the
-manual steps (and they double as CI setup). Until hooks and skill install
-land, the git config commands are usable as-is:
+manual steps (and they double as CI setup). The git-notes config commands and
+hook wiring are implemented today; the README manual commands remain valid
+equivalents:
 
 ```bash
 # Fetch/push the notes ref explicitly (notes do not travel by default).
@@ -217,17 +232,19 @@ git push origin refs/notes/promptreceipts:refs/notes/promptreceipts
 ```
 
 Remaining manual equivalents — installing the wrapper/pin, writing
-`.promptreceipts.json`, installing the hook shims, and installing the review
-skill — are summarised in the README's Manual setup section; they are not
-runnable until the corresponding implementation issues land.
+`.promptreceipts.json`, and installing the review skill — are summarised in the
+README's Manual setup section; they are not runnable until the corresponding
+implementation issues land.
 
 ## 7. Idempotence, safety, output
 
 - Re-running `init` is safe: existing matching config, refspecs, hooks and
   wrapper pins are no-ops; mismatches are updated; unknown user files are
-  never overwritten without being preserved/chained.
+  never overwritten without being preserved/chained. (Implemented for the
+  git-notes wiring and hook shims in #5; wrapper/config/skill parts remain
+  planned.)
 - `--dry-run` lists every planned git config write, file write and external
-  command without applying any of them.
+  command without applying any of them. (Implemented for the shipped wiring.)
 - `init` never reads, writes or stores prompts; it touches repo config,
   wrapper manifests, git hooks and git config only.
 - Output ends with next steps: commit the committed changes (config, wrapper
@@ -237,10 +254,6 @@ runnable until the corresponding implementation issues land.
 
 ## Open questions
 
-- Notes push mechanism: `pre-push` helper vs notes-only remote vs
-  `remote.push` refspec (transport issue).
-- Forced (`+`) fetch refspec vs non-forced fetch plus notes merge; risk to
-  local unpushed notes (transport issue).
 - Which Python dependency manifest to pin when a repo has `pyproject.toml`
   only; whether `init` runs the install or only writes the pin.
 - Reconfirm harness skill paths and whether installed skills should always be

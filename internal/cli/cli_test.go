@@ -44,15 +44,15 @@ func TestHelpFlagAndCommandPrintUsage(t *testing.T) {
 	}
 }
 
-func TestUsageListsAllStubSubcommands(t *testing.T) {
+func TestUsageListsAllSubcommands(t *testing.T) {
 	_, stdout, _ := run(t, "--help")
-	for _, name := range []string{"init", "capture", "redact", "extract", "review-table"} {
+	for _, name := range []string{"init", "capture", "redact", "extract", "review-table", "hook"} {
 		if !strings.Contains(stdout, name) {
 			t.Errorf("usage output missing subcommand %q:\n%s", name, stdout)
 		}
 	}
-	if !strings.Contains(stdout, "not implemented yet") && !strings.Contains(stdout, "skeleton") {
-		t.Errorf("usage output does not explain the skeleton state:\n%s", stdout)
+	if !strings.Contains(stdout, "stubs") {
+		t.Errorf("usage output does not explain remaining stubs:\n%s", stdout)
 	}
 }
 
@@ -92,10 +92,8 @@ func TestStubSubcommandsExitCleanly(t *testing.T) {
 		name     string
 		wantDocs string
 	}{
-		{name: "init", wantDocs: "docs/init-design.md"},
 		{name: "capture", wantDocs: "docs/architecture.md"},
 		{name: "redact", wantDocs: "docs/architecture.md"},
-		{name: "extract", wantDocs: "docs/architecture.md"},
 		{name: "review-table", wantDocs: "docs/architecture.md"},
 	}
 
@@ -119,7 +117,7 @@ func TestStubSubcommandsExitCleanly(t *testing.T) {
 }
 
 func TestStubCommandHelp(t *testing.T) {
-	for _, name := range []string{"init", "capture", "redact", "extract", "review-table"} {
+	for _, name := range []string{"capture", "redact", "review-table"} {
 		for _, args := range [][]string{{name, "--help"}, {name, "-h"}, {"help", name}} {
 			code, stdout, stderr := run(t, args...)
 			if code != 0 {
@@ -143,7 +141,7 @@ func TestStubCommandHelp(t *testing.T) {
 }
 
 func TestStubSubcommandsRejectArguments(t *testing.T) {
-	for _, name := range []string{"init", "capture", "redact", "extract", "review-table"} {
+	for _, name := range []string{"capture", "redact", "review-table"} {
 		code, stdout, stderr := run(t, name, "--dry-run")
 		if code != 2 {
 			t.Errorf("%s --dry-run: exit code = %d, want 2", name, code)
@@ -154,6 +152,64 @@ func TestStubSubcommandsRejectArguments(t *testing.T) {
 		if !strings.Contains(stderr, "unexpected argument") {
 			t.Errorf("%s --dry-run: stderr = %q, want unexpected-argument message", name, stderr)
 		}
+	}
+}
+
+func TestImplementedCommandHelp(t *testing.T) {
+	for _, name := range []string{"init", "extract", "hook"} {
+		for _, args := range [][]string{{name, "--help"}, {name, "-h"}, {"help", name}} {
+			code, stdout, stderr := run(t, args...)
+			if code != 0 {
+				t.Errorf("args %v: exit code = %d, want 0", args, code)
+				continue
+			}
+			if stderr != "" {
+				t.Errorf("args %v: stderr = %q, want empty", args, stderr)
+			}
+			if !strings.Contains(stdout, "promptreceipts "+name+" — ") {
+				t.Errorf("args %v: stdout missing command heading:\n%s", args, stdout)
+			}
+			if !strings.Contains(stdout, "Usage:\n") {
+				t.Errorf("args %v: stdout missing usage:\n%s", args, stdout)
+			}
+		}
+	}
+}
+
+func TestInitRejectsUnimplementedFlagsAndArguments(t *testing.T) {
+	code, stdout, stderr := run(t, "init", "--ecosystem", "npm")
+	if code != 2 || stdout != "" || !strings.Contains(stderr, "not implemented yet") {
+		t.Errorf("init --ecosystem = (%d, %q, %q), want exit 2 and not-implemented notice", code, stdout, stderr)
+	}
+	code, stdout, stderr = run(t, "init", "extra")
+	if code != 2 || stdout != "" || !strings.Contains(stderr, "unexpected argument") {
+		t.Errorf("init extra = (%d, %q, %q), want exit 2 and unexpected-argument message", code, stdout, stderr)
+	}
+	code, stdout, stderr = run(t, "init", "--remote")
+	if code != 2 || stdout != "" || !strings.Contains(stderr, "--remote requires") {
+		t.Errorf("init --remote = (%d, %q, %q), want exit 2 and remote-required message", code, stdout, stderr)
+	}
+}
+
+func TestExtractUsageErrors(t *testing.T) {
+	code, stdout, stderr := run(t, "extract")
+	if code != 2 || stdout != "" || !strings.Contains(stderr, "missing commit range") {
+		t.Errorf("extract = (%d, %q, %q), want exit 2 and missing-range message", code, stdout, stderr)
+	}
+	code, stdout, stderr = run(t, "extract", "one", "two")
+	if code != 2 || stdout != "" || !strings.Contains(stderr, "unexpected argument") {
+		t.Errorf("extract one two = (%d, %q, %q), want exit 2 and unexpected-argument message", code, stdout, stderr)
+	}
+	code, stdout, stderr = run(t, "extract", "--nope")
+	if code != 2 || stdout != "" || !strings.Contains(stderr, "unknown flag") {
+		t.Errorf("extract --nope = (%d, %q, %q), want exit 2 and unknown-flag message", code, stdout, stderr)
+	}
+}
+
+func TestHookUnknownName(t *testing.T) {
+	code, stdout, stderr := run(t, "hook", "bogus")
+	if code != 2 || stdout != "" || !strings.Contains(stderr, "unknown hook") {
+		t.Errorf("hook bogus = (%d, %q, %q), want exit 2 and unknown-hook message", code, stdout, stderr)
 	}
 }
 
