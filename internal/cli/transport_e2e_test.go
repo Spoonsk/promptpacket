@@ -477,6 +477,125 @@ func TestE2EInitWiringAndHooks(t *testing.T) {
 	}
 }
 
+func TestE2EInitSentinelStructuralDetection(t *testing.T) {
+	env := newE2EEnv(t)
+	r := newTestRepo(t, env)
+	r.addBareRemote("origin")
+	hooksDir := r.hooksDir()
+	marker := filepath.ToSlash(filepath.Join(t.TempDir(), "sentinel-user-ran.txt"))
+	// This user hook mentions the documented sentinel text but is not the
+	// generated shim; it must be preserved and backed up, not overwritten.
+	userHook := "#!/bin/sh\n# A user hook mentioning # promptreceipts-managed-hook in prose.\necho ran >> \"" + marker + "\"\nexit 0\n"
+	hookPath := filepath.Join(hooksDir, "commit-msg")
+	if err := os.WriteFile(hookPath, []byte(userHook), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(hookPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r.initWired()
+
+	backupData, err := os.ReadFile(filepath.Join(hooksDir, "commit-msg.pre-promptreceipts"))
+	if err != nil || string(backupData) != userHook {
+		t.Fatalf("user hook containing sentinel text was not preserved: err=%v content=%q", err, backupData)
+	}
+	managedData, err := os.ReadFile(hookPath)
+	if err != nil {
+		t.Fatalf("managed commit-msg hook missing: %v", err)
+	}
+	lines := strings.Split(strings.ReplaceAll(string(managedData), "\r\n", "\n"), "\n")
+	const sentinelLine = "# promptreceipts-managed-hook: installed by `promptreceipts init`; re-run init to update. Do not edit."
+	if len(lines) < 2 || lines[0] != "#!/bin/sh" || lines[1] != sentinelLine {
+		t.Errorf("managed shim missing anchored sentinel header:\n%s", managedData)
+	}
+
+	// The preserved user hook is chained and our trailer/note still work.
+	r.writePending(e2eEntry("s1", "opencode", "ses_sentinel", 1, "Sentinel preservation", "GPT-4o", "", "gpt-4o"))
+	sha, res := r.commitRes("Sentinel preservation commit", map[string]string{"sentinel.txt": "s\n"})
+	if res.code != 0 {
+		t.Fatalf("commit failed: %s", res.stderr)
+	}
+	if _, err := os.Stat(strings.ReplaceAll(marker, "/", string(filepath.Separator))); err != nil {
+		t.Errorf("preserved user hook did not run: %v", err)
+	}
+	if _, ok := r.note(sha); !ok {
+		t.Errorf("note not attached with preserved user hook")
+	}
+
+	// Re-running init recognizes our own shim and leaves backups untouched.
+	rerun := r.initWired()
+	if !strings.Contains(rerun.stdout, "Already configured") {
+		t.Errorf("rerun did not report already configured:\n%s", rerun.stdout)
+	}
+	if _, err := os.Stat(filepath.Join(hooksDir, "commit-msg.pre-promptreceipts.2")); err == nil {
+		t.Errorf("rerun created extra backup .2")
+	}
+	managedAfter, _ := os.ReadFile(hookPath)
+	if string(managedAfter) != string(managedData) {
+		t.Errorf("rerun changed managed shim")
+	}
+	backupAfter, _ := os.ReadFile(filepath.Join(hooksDir, "commit-msg.pre-promptreceipts"))
+	if string(backupAfter) != userHook {
+		t.Errorf("rerun changed preserved user hook")
+	}
+}
+
+func TestE2EInitFetchRefspecConflictVariants(t *testing.T) {
+	env := newE2EEnv(t)
+	r := newTestRepo(t, env)
+	r.addBareRemote("origin")
+	// Conflicting mappings naming refs/notes/promptreceipts on either side,
+	// plus a wildcard notes mapping that must be preserved.
+	r.git("config", "--local", "--add", "remote.origin.fetch", "+refs/notes/promptreceipts:refs/notes/alias")
+	r.git("config", "--local", "--add", "remote.origin.fetch", "refs/notes/other:refs/notes/promptreceipts")
+	r.git("config", "--local", "--add", "remote.origin.fetch", "+refs/notes/*:refs/notes/*")
+	r.initWired()
+
+	fetchRefspecs := strings.Split(strings.TrimSpace(r.git("config", "--local", "--get-all", "remote.origin.fetch")), "\n")
+	counts := map[string]int{}
+	for _, v := range fetchRefspecs {
+		counts[strings.TrimSpace(v)]++
+	}
+	if counts["+refs/notes/promptreceipts:refs/notes/promptreceipts"] != 1 {
+		t.Errorf("canonical refspec count = %d, want 1 (%v)", counts["+refs/notes/promptreceipts:refs/notes/promptreceipts"], fetchRefspecs)
+	}
+	if counts["+refs/notes/promptreceipts:refs/notes/alias"] != 0 {
+		t.Errorf("source-conflicting notes refspec retained: %v", fetchRefspecs)
+	}
+	if counts["refs/notes/other:refs/notes/promptreceipts"] != 0 {
+		t.Errorf("destination-conflicting notes refspec retained: %v", fetchRefspecs)
+	}
+	if counts["+refs/heads/*:refs/remotes/origin/*"] != 1 {
+		t.Errorf("default heads fetch refspec lost: %v", fetchRefspecs)
+	}
+	if counts["+refs/notes/*:refs/notes/*"] != 1 {
+		t.Errorf("wildcard notes fetch refspec not preserved: %v", fetchRefspecs)
+	}
+
+	rerun := r.initWired()
+	if !strings.Contains(rerun.stdout, "Already configured") {
+		t.Errorf("rerun after conflict cleanup not idempotent:\n%s", rerun.stdout)
+	}
+	after := strings.Split(strings.TrimSpace(r.git("config", "--local", "--get-all", "remote.origin.fetch")), "\n")
+	if len(after) != len(fetchRefspecs) {
+		t.Errorf("rerun changed fetch refspecs: before=%v after=%v", fetchRefspecs, after)
+	}
+
+	// Duplicate canonical refspecs are collapsed on a later run.
+	r.git("config", "--local", "--add", "remote.origin.fetch", "+refs/notes/promptreceipts:refs/notes/promptreceipts")
+	r.initWired()
+	deduped := strings.Split(strings.TrimSpace(r.git("config", "--local", "--get-all", "remote.origin.fetch")), "\n")
+	canonical := 0
+	for _, v := range deduped {
+		if strings.TrimSpace(v) == "+refs/notes/promptreceipts:refs/notes/promptreceipts" {
+			canonical++
+		}
+	}
+	if canonical != 1 {
+		t.Errorf("duplicate canonical refspecs not collapsed: %v", deduped)
+	}
+}
+
 func TestE2EInitDryRunAndOutsideRepo(t *testing.T) {
 	env := newE2EEnv(t)
 	r := newTestRepo(t, env)
@@ -710,6 +829,61 @@ func TestE2EMissingCaptureWarnsCommitSucceeds(t *testing.T) {
 	}
 	if len(got.Commits) != 1 || len(got.CommitsWithoutNotes) != 1 || got.CommitsWithoutNotes[0] != sha {
 		t.Errorf("commits fields = %+v", got)
+	}
+}
+
+func TestE2EEmptyPendingContainerDrained(t *testing.T) {
+	env := newE2EEnv(t)
+	r := newTestRepo(t, env)
+	r.addBareRemote("origin")
+	r.initWired()
+
+	// A valid zero-entry container warns if no trailer exists, attaches no
+	// note, and is consumed so the stale empty spool does not persist.
+	r.writePendingRaw("{\"entries\":[]}\n")
+	sha, res := r.commitRes("Empty pending container", map[string]string{"empty.txt": "1\n"})
+	if res.code != 0 {
+		t.Fatalf("commit failed: %s", res.stderr)
+	}
+	if !strings.Contains(res.stderr, "promptreceipts: warning: no prompt log attached to this commit") {
+		t.Errorf("missing warning for zero-entry spool:\n%s", res.stderr)
+	}
+	if _, ok := r.note(sha); ok {
+		t.Errorf("note attached for zero-entry spool")
+	}
+	if r.pendingExists() {
+		t.Errorf("valid zero-entry pending spool was not drained")
+	}
+	if strings.Contains(r.commitMessage(sha), "Promptreceipts-") {
+		t.Errorf("trailer added for zero-entry spool")
+	}
+
+	// A blank/whitespace spool is treated the same way (valid zero entries).
+	r.writePendingRaw("  \n\n")
+	sha2, res2 := r.commitRes("Blank pending spool", map[string]string{"empty.txt": "2\n"})
+	if res2.code != 0 {
+		t.Fatalf("second commit failed: %s", res2.stderr)
+	}
+	if !strings.Contains(res2.stderr, "promptreceipts: warning: no prompt log attached to this commit") {
+		t.Errorf("missing warning for blank spool:\n%s", res2.stderr)
+	}
+	if r.pendingExists() {
+		t.Errorf("blank pending spool was not drained")
+	}
+	if _, ok := r.note(sha2); ok {
+		t.Errorf("note attached for blank spool")
+	}
+
+	// Missing spool afterwards warns missing capture but leaves no stale file.
+	sha3, res3 := r.commitRes("No spool", map[string]string{"empty.txt": "3\n"})
+	if res3.code != 0 || !strings.Contains(res3.stderr, "promptreceipts: warning: no prompt log attached to this commit") {
+		t.Errorf("third commit = code %d stderr %q, want 0 + missing warning", res3.code, res3.stderr)
+	}
+	if r.pendingExists() {
+		t.Errorf("pending spool exists after commits with no spool")
+	}
+	if _, ok := r.note(sha3); ok {
+		t.Errorf("note attached without spool")
 	}
 }
 
@@ -1257,6 +1431,17 @@ func TestE2EPrePushWarnOnlyAndRecursionGuard(t *testing.T) {
 	}
 	if res := runCmdE2E(t, "git", bare2, env, nil, "show-ref", "--verify", "--quiet", logschema.NoteRef); res.code == 0 {
 		t.Errorf("guarded pre-push pushed notes despite recursion guard")
+	}
+
+	// Documented dry-run mitigation: Git invokes pre-push for --dry-run with
+	// identical args/env/stdin, but setting the guard env skips the notes
+	// helper so a dry-run leaves the remote notes ref untouched.
+	dry := r2.gitResEnv([]string{"PROMPTRECEIPTS_PRE_PUSH_ACTIVE=1"}, nil, "push", "--dry-run", "origin", "main")
+	if dry.code != 0 {
+		t.Fatalf("guarded dry-run push failed (code %d): %s", dry.code, dry.stderr)
+	}
+	if res := runCmdE2E(t, "git", bare2, env, nil, "show-ref", "--verify", "--quiet", logschema.NoteRef); res.code == 0 {
+		t.Errorf("guarded dry-run pushed notes ref despite guard env")
 	}
 
 	// Warn-only: notes push failure prints a banner and still exits 0.

@@ -121,7 +121,7 @@ func HookPostCommit(r gitutil.Repo, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	entries, _, readErr := ReadPending(r)
+	entries, exists, readErr := ReadPending(r)
 	if readErr != nil {
 		warn(stderr, "pending prompt log spool is invalid or unreadable; no prompt log attached to this commit (commit succeeded)")
 		return nil
@@ -129,6 +129,13 @@ func HookPostCommit(r gitutil.Repo, stderr io.Writer) error {
 	if len(entries) == 0 {
 		if !HasPromptreceiptsTrailer(message) {
 			warn(stderr, "no prompt log attached to this commit: no pending entries were captured and no promptreceipts trailer is present (capture/redaction missing or not running; commit succeeded; PR will show no prompt log attached)")
+		}
+		// A valid zero-entry spool (`{"entries":[]}` or blank) is drained so a
+		// stale empty file does not persist and repeat warnings forever.
+		if exists {
+			if err := ConsumePending(r); err != nil {
+				warn(stderr, "could not clear empty pending spool: %v", err)
+			}
 		}
 		return nil
 	}
@@ -199,6 +206,13 @@ const prePushActiveEnv = "PROMPTRECEIPTS_PRE_PUSH_ACTIVE"
 // pushing to. Warn-only: any failure prints a banner and exits 0 so the branch
 // push proceeds. The recursion guard makes the nested push a no-op for this
 // hook.
+//
+// Known limitations (documented in docs/transport.md): Git invokes pre-push for
+// `git push --dry-run` with identical arguments/environment/stdin, so the
+// nested notes push is a real remote update even on a dry-run; set
+// PROMPTRECEIPTS_PRE_PUSH_ACTIVE=1 to skip this helper for one push. The hook
+// also runs before the branch is accepted, so a later-rejected branch push may
+// still leave the notes ref pushed.
 func HookPrePush(r gitutil.Repo, remote string, stderr io.Writer) error {
 	if os.Getenv(prePushActiveEnv) != "" {
 		return nil

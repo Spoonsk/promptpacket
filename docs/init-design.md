@@ -108,8 +108,9 @@ Windows ships the shell git uses to run hooks) that:
   warn-only decision);
 - preserves any pre-existing user hook: if `.git/hooks/post-commit` already
   exists and is not ours, `init` moves it aside (e.g.
-  `post-commit.pre-promptreceipts`) and the shim chains it, keeping its
-  output and never turning its failure into a block.
+  `post-commit.pre-promptreceipts`) and the shim chains it, keeping its output
+  and discarding its non-zero exit status (`|| true`) so a failing user hook
+  never blocks a commit or push after `init` (warn-only design).
 
 Hooks `init` wires (implemented in #5; see [transport.md](transport.md)):
 
@@ -124,11 +125,14 @@ Hooks `init` wires (implemented in #5; see [transport.md](transport.md)):
 - `pre-push` — runs the notes-ref push helper (see below); warn-only, always
   exits 0. Push never blocks.
 
-`init` marks its shim with a fixed sentinel comment so re-runs replace only
-its own shim and leave user hooks untouched (`<hook>.pre-promptreceipts` is
-chained by the shim). Hook shims currently embed the running binary's absolute
-path recorded at init time; the wrapper/pin invocation paths below are planned
-follow-ups (re-run `init` if the binary moves or upgrades).
+`init` marks its shim structurally (exact `#!/bin/sh`, fixed sentinel line
+`# promptreceipts-managed-hook: installed by ...`, plus `hook_path`/`bin`
+invocation markers) so re-runs replace only its own shim and leave user hooks
+untouched — a user hook that merely mentions the sentinel text is
+preserved/backed up (`<hook>.pre-promptreceipts` is chained by the shim). Hook
+shims currently embed the running binary's absolute path recorded at init time;
+the wrapper/pin invocation paths below are planned follow-ups (re-run `init` if
+the binary moves or upgrades).
 
 ## 4. Git-notes wiring (per clone, `git config --local`)
 
@@ -137,8 +141,10 @@ committable, so `init` applies it locally and the README documents the manual
 equivalent (see [Manual setup](#6-manual-setup-readme-documented)).
 
 - **Fetch refspec** — add to the remote's fetch refspecs, idempotently (skip
-  if the exact value is already present; a conflicting mapping for the same
-  notes ref is replaced while other refspecs are preserved):
+  when the canonical value is already present exactly once; a conflicting
+  mapping that names `refs/notes/promptreceipts` on either side is replaced
+  with the canonical forced refspec, duplicate canonical entries are collapsed,
+  and all other refspecs — including wildcard notes mappings — are preserved):
 
   ```bash
   git config --local --add remote.<remote>.fetch \
@@ -165,6 +171,14 @@ equivalent (see [Manual setup](#6-manual-setup-readme-documented)).
   exits 0 so the branch push proceeds. A manual
   `git push <remote> refs/notes/promptreceipts:refs/notes/promptreceipts`
   remains the fallback and is documented in the README.
+
+  Known side effects (settled in #5, documented in
+  [transport.md](transport.md)): Git runs the `pre-push` hook for
+  `git push --dry-run` with identical arguments/environment/stdin, so the
+  helper's nested notes push can update the remote notes ref during a dry-run
+  (set `PROMPTRECEIPTS_PRE_PUSH_ACTIVE=1` to skip the helper for that push);
+  and because the hook runs before branch acceptance, a branch push rejected
+  later can still leave the notes ref pushed.
 
   Alternative rejected for v1: adding the notes refspec to `remote.<remote>.push`.
   Per git config semantics a configured `remote.<name>.push` replaces git's

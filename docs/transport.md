@@ -50,6 +50,36 @@ Both commit hooks are warn-only: the installed shims always exit 0, failures
 print a terminal banner and attach nothing, and a commit is never blocked. A
 fetch/push never blocks either (`pre-push` always exits 0).
 
+`init` preserves pre-existing user hooks by moving them aside and chaining them
+from the managed shim. Their output streams through unchanged, and their
+non-zero exit status is intentionally discarded (`|| true` in the shim): a
+pre-existing failing hook never blocks a commit or push after `init` (warn-only
+design; maintainers should be aware that this changes a previously-blocking
+user hook into a warn-only one).
+
+### Pre-push helper side effects and limitations
+
+The `pre-push` helper runs inside Git's pre-push hook, before the branch refs
+are accepted, and its notes push is a real nested `git push`:
+
+- **`git push --dry-run` can still update the remote notes ref.** Git invokes
+  `pre-push` for `--dry-run` with the same arguments, environment and stdin as
+  a real push, so a hook cannot reliably detect dry-run mode. The branch refs
+  are only previewed by Git, but the helper's nested
+  `git push refs/notes/promptreceipts:refs/notes/promptreceipts` performs a
+  real remote update. To skip the notes push for one push/dry-run, set the
+  guard environment variable yourself:
+  `PROMPTRECEIPTS_PRE_PUSH_ACTIVE=1 git push --dry-run ...` (the helper returns
+  without pushing; the branch dry-run still previews). Removing or renaming the
+  installed `pre-push` hook also disables the helper.
+- **Notes may be pushed before the branch is accepted.** Because the hook runs
+  before the branch push is sent, a branch push that is later rejected or fails
+  (non-fast-forward, server hook, auth/network failure) can still leave
+  `refs/notes/promptreceipts` pushed on the remote. Branch and notes refs are
+  independent; re-push the branch or push notes manually if needed. This is
+  accepted warn-only behaviour (the notes push failure itself is also
+  warn-only and never blocks the branch push).
+
 ### Warning banners
 
 - **Missing capture/redaction:** a commit with no pending entries and no
@@ -70,6 +100,11 @@ fetch/push never blocks either (`pre-push` always exits 0).
 - **Trailer mismatch:** if a note was attached but the commit message lacks a
   matching `Promptreceipts-Hash` (for example the `commit-msg` hook is
   missing), post-commit warns that the `commit-msg` hook may not be installed.
+- **Empty pending spool:** a valid zero-entry container (`{"entries":[]}` or a
+  blank spool file) behaves as no pending entries: it warns when the commit
+  message has no `Promptreceipts-*` trailer, attaches no note, and is removed by
+  post-commit so a stale empty spool file does not repeat the warning on every
+  commit. Invalid spool content is not consumed (the author can fix it).
 
 ## Pending spool — the local input path until capture lands
 
@@ -94,7 +129,9 @@ already-redacted entries to the per-worktree spool:
 - The spool represents entries since the author's previous commit on this
   branch/worktree by construction: the post-commit hook removes the file after
   a successful note write, so the next commit sees only later entries. A failed
-  note write leaves the spool intact for the next commit.
+  note write leaves the spool intact for the next commit. A valid zero-entry
+  container (`{"entries":[]}`) or blank spool is also drained by post-commit
+  after warning if no trailer exists, rather than persisting stale.
 - The note is authoritative; author edits to the note are trust-based, as
   documented in [architecture.md](architecture.md).
 
@@ -182,17 +219,22 @@ Implemented by this transport work:
 
 - Notes fetch refspec on the selected remote (default: current branch's
   configured remote, else `origin`; override with `--remote <name>`), added
-  idempotently; a conflicting notes mapping for the same ref is replaced with
-  the canonical forced refspec while preserving other fetch refspecs.
+  idempotently. A conflicting mapping that names `refs/notes/promptreceipts` on
+  either side (for example an unforced mapping or a variant destination) is
+  replaced with the canonical forced refspec, duplicate canonical refspecs are
+  collapsed, and every other fetch refspec (including wildcard notes mappings
+  such as `+refs/notes/*:refs/notes/*`) is preserved.
 - `notes.rewriteRef refs/notes/promptreceipts` (added if absent; existing other
   values preserved) and `notes.rewriteMode concatenate`.
 - Hook shims for `commit-msg`, `post-commit` and `pre-push` in the clone's
   hooks directory (respecting `core.hooksPath` and linked worktrees).
   Pre-existing user hooks are moved aside to `<hook>.pre-promptreceipts` (or a
   numbered name if that exists) and chained by the shim; a failing user hook
-  never blocks the commit. The shim carries the sentinel
-  `# promptreceipts-managed-hook`, so re-running `init` updates only our shim
-  and is idempotent.
+  never blocks the commit (non-zero exit status discarded; output streams
+  through). Our shim is recognized structurally (exact `#!/bin/sh`, exact
+  sentinel line, and `hook_path`/`bin` markers), so a user hook that merely
+  mentions the sentinel text is preserved/backed up and re-running `init`
+  updates only our own shim idempotently.
 - Hook shims invoke the running binary's absolute path recorded at init time
   (the wrapper/version-pin installation is still planned, so re-run `init` if
   the binary moves or is upgraded).
@@ -273,10 +315,11 @@ testing/scripts.
 Real-git tests build the binary and exercise temporary repositories:
 
 - init wiring (refspec, rewrite config, dry-run, idempotence, conflicting
-  refspec replacement, existing-hook backup/chaining, outside-repo refusal,
-  unimplemented flags);
+  refspec replacement variants and duplicate collapse, existing-hook
+  backup/chaining including a user hook that mentions the sentinel text,
+  outside-repo refusal, unimplemented flags);
 - commit attach (trailer identifiers, note container, hash anchor, spool
-  drain, dedupe);
+  drain, dedupe, empty/blank zero-entry spool drain);
 - fresh clone fetching notes with init-configured refspecs (including the
   pre-push helper pushing notes on branch push);
 - amend, rebase, interactive local squash concatenation, merge-squash;
@@ -285,7 +328,8 @@ Real-git tests build the binary and exercise temporary repositories:
   verbose editor commit comments/scissors cleanup;
 - extractor range/order/dedupe, missing vs empty states, unknown schema
   warning, malformed note error, invalid range;
-- pre-push warn-only failure and recursion guard, existing user-hook chaining.
+- pre-push warn-only failure, recursion guard, guarded dry-run mitigation,
+  existing user-hook chaining.
 
 CI's existing build/vet/test/gofmt/cross-compile matrix runs these on Linux
 and Windows.

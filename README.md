@@ -102,16 +102,24 @@ per-clone fetch refspec, rewrite configuration and warn-only hooks (details in
     capture/redaction is missing or entries are rejected;
   - `pre-push` pushes `refs/notes/promptreceipts` to the remote alongside a
     normal branch push, with a recursion guard; a notes push failure warns and
-    still exits 0.
+    still exits 0. The hook also runs for `git push --dry-run` (Git exposes no
+    dry-run flag to hooks) and runs before the branch is accepted, so a dry-run
+    or later-rejected branch push can still update the remote notes ref; set
+    `PROMPTRECEIPTS_PRE_PUSH_ACTIVE=1` to skip the helper for one push (see
+    [docs/transport.md](docs/transport.md)).
   - Pre-existing user hooks are preserved as `<hook>.pre-promptreceipts` and
-    chained from the managed shim; re-running `init` is idempotent.
+    chained from the managed shim; their output streams through and their
+    non-zero exit status is intentionally discarded (`|| true`), so a failing
+    pre-existing hook never blocks a commit or push after `init`. Re-running
+    `init` replaces only its own structurally matched shim and is idempotent.
 - **Pending spool:** until the capture integration lands, already-redacted
   entries are supplied via `.git/promptreceipts/pending.json` (per-worktree
   git dir), a JSON container `{"entries":[...]}` with entries following the
   v0.1 schema (`schemaVersion: "promptreceipts-log/0.1"`). Transport validates
   entries, runs the redaction engine defensively over prompt text before
   storing, and never writes raw prompt data; invalid entries are rejected with
-  a warning and attach nothing.
+  a warning and attach nothing. A valid zero-entry container (`{"entries":[]}`)
+  or blank spool is warned (if no trailer) and drained rather than left stale.
 - **Trailer identifiers:** `Promptreceipts-Log`, `Promptreceipts-Count`,
   `Promptreceipts-Hash` (`sha256:` of the note container bytes attached),
   repeated `Promptreceipts-Session` (`source/id`) and `Promptreceipts-Model`
@@ -177,8 +185,9 @@ What `init` automates now:
 - **Hooks:** per-clone `commit-msg` (identifier trailer), `post-commit`
   (attach the redacted note and warn loudly when capture is missing) and
   `pre-push` (notes push helper, warn-only) shims. Existing user hooks are
-  moved aside to `<hook>.pre-promptreceipts` and chained; all shims always
-  exit 0 so a commit or push is never blocked.
+  moved aside to `<hook>.pre-promptreceipts` and chained; their output streams
+  through and their non-zero exit status is discarded, so a failing user hook
+  never blocks a commit or push after `init`; all shims always exit 0.
 
 What `init` still will automate (unimplemented parts are reported by `init`
 itself):

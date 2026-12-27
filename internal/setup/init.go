@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -17,14 +16,14 @@ import (
 )
 
 const (
-	hooksSentinel = "# promptreceipts-managed-hook"
+	hooksSentinelPrefix = "# promptreceipts-managed-hook"
+	hooksSentinelLine   = hooksSentinelPrefix + ": installed by `promptreceipts init`; re-run init to update. Do not edit."
 
-	notesFetchRefspec = "+refs/notes/promptreceipts:refs/notes/promptreceipts"
-	notesRewriteRef   = "refs/notes/promptreceipts"
+	notesRef          = "refs/notes/promptreceipts"
+	notesFetchRefspec = "+" + notesRef + ":" + notesRef
+	notesRewriteRef   = notesRef
 	notesRewriteMode  = "concatenate"
 )
-
-var notesRefspecPattern = regexp.MustCompile(`^\+?refs/notes/promptreceipts:refs/notes/promptreceipts$`)
 
 // Options controls init.
 type Options struct {
@@ -66,7 +65,7 @@ func shQuote(s string) string {
 func shimContent(hookPath, binPath, hookName, invokeFmt string) string {
 	var b strings.Builder
 	b.WriteString("#!/bin/sh\n")
-	b.WriteString(hooksSentinel + ": installed by `promptreceipts init`; re-run init to update. Do not edit.\n")
+	b.WriteString(hooksSentinelLine + "\n")
 	b.WriteString("# Existing hooks are preserved as <hook>.pre-promptreceipts* and chained; failures are warn-only.\n")
 	b.WriteString("hook_path=" + shQuote(hookPath) + "\n")
 	b.WriteString("for prev in \"$hook_path.pre-promptreceipts\" \"$hook_path\".pre-promptreceipts.*; do\n")
@@ -84,8 +83,22 @@ func shimContent(hookPath, binPath, hookName, invokeFmt string) string {
 	return b.String()
 }
 
+// isManagedHook matches the generated shim structurally: exact shebang and
+// sentinel line plus the hook_path/bin invocation markers. A user hook that
+// merely mentions the documented sentinel string is not treated as ours and is
+// preserved/backed up instead of overwritten.
 func isManagedHook(content []byte) bool {
-	return strings.Contains(string(content), hooksSentinel)
+	normalized := strings.ReplaceAll(string(content), "\r\n", "\n")
+	lines := strings.Split(normalized, "\n")
+	if len(lines) < 3 || lines[0] != "#!/bin/sh" || lines[1] != hooksSentinelLine {
+		return false
+	}
+	if !strings.HasPrefix(lines[2], "# Existing hooks are preserved as <hook>.pre-promptreceipts* and chained") {
+		return false
+	}
+	return strings.Contains(normalized, "\nhook_path=") &&
+		strings.Contains(normalized, "\nbin=") &&
+		strings.Contains(normalized, `"$bin" hook `)
 }
 
 func remoteExists(r gitutil.Repo, name string) bool {
@@ -121,25 +134,51 @@ func resolveRemote(r gitutil.Repo, requested string) (remote string, warnings []
 	return "", []string{"no git remote found; notes fetch refspec wiring skipped (add a remote and re-run promptreceipts init)"}, nil
 }
 
+// isConflictingNotesRefspec reports whether a fetch refspec names our notes
+// ref on either side (e.g. an unforced mapping or a variant destination).
+// Wildcard notes mappings like refs/notes/*:refs/notes/* are left untouched.
+func isConflictingNotesRefspec(value string) bool {
+	v := strings.TrimPrefix(strings.TrimSpace(value), "+")
+	src, dst, hasColon := strings.Cut(v, ":")
+	if src == notesRef {
+		return true
+	}
+	return hasColon && dst == notesRef
+}
+
 func planFetchRefspec(r gitutil.Repo, remote string) (plannedAction, bool, error) {
 	key := "remote." + remote + ".fetch"
 	values, err := r.ConfigGetAll(key)
 	if err != nil {
 		return plannedAction{}, false, err
 	}
+	kept := make([]string, 0, len(values)+1)
 	hasExact := false
-	hasOtherNotesMapping := false
+	removed := false
 	for _, v := range values {
-		if v == notesFetchRefspec {
+		trimmed := strings.TrimSpace(v)
+		if trimmed == notesFetchRefspec {
+			if hasExact {
+				removed = true // drop duplicate canonical refspec
+				continue
+			}
 			hasExact = true
-		} else if notesRefspecPattern.MatchString(strings.TrimSpace(v)) {
-			hasOtherNotesMapping = true
+			kept = append(kept, v)
+			continue
 		}
+		if isConflictingNotesRefspec(trimmed) {
+			removed = true
+			continue
+		}
+		kept = append(kept, v)
 	}
-	if hasExact {
+	if hasExact && !removed {
 		return plannedAction{}, false, nil
 	}
-	if !hasOtherNotesMapping {
+	if !hasExact {
+		kept = append(kept, notesFetchRefspec)
+	}
+	if !hasExact && !removed {
 		return plannedAction{
 			description: fmt.Sprintf("add %s -> %s notes fetch refspec", key, notesFetchRefspec),
 			apply: func() error {
@@ -148,16 +187,8 @@ func planFetchRefspec(r gitutil.Repo, remote string) (plannedAction, bool, error
 			},
 		}, true, nil
 	}
-	// Replace a conflicting notes mapping while preserving every other fetch
-	// refspec (e.g. the default heads wildcard).
-	kept := make([]string, 0, len(values)+1)
-	for _, v := range values {
-		if notesRefspecPattern.MatchString(strings.TrimSpace(v)) {
-			continue
-		}
-		kept = append(kept, v)
-	}
-	kept = append(kept, notesFetchRefspec)
+	// Replace conflicting notes mappings with the canonical refspec while
+	// preserving every other fetch refspec (e.g. the default heads wildcard).
 	return plannedAction{
 		description: fmt.Sprintf("replace conflicting %s notes refspec with %s (preserving other refspecs)", key, notesFetchRefspec),
 		apply: func() error {
