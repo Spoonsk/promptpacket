@@ -1,0 +1,133 @@
+# Example promptreceipts PR comment pipeline for Azure DevOps (Azure Pipelines).
+#
+# Copy-and-own example; NOT installed or managed by `promptreceipts init`.
+# Copy this file to azure-pipelines/promptreceipts-pr-comment.yml and copy
+# upsert-pr-comment.py to azure-pipelines/upsert-pr-comment.py (or set
+# PROMPTRECEIPTS_COMMENT_SCRIPT / update the helper path in the last step).
+# Upstream source: promptreceipts examples/ (record the commit/tag you copied here: ____).
+# See examples/README.md for prerequisites, branch-policy setup, the
+# copy-and-own contract, checking for updates and manual test steps.
+
+trigger: none
+
+# PR trigger notes:
+# - Azure Repos Git does not support YAML `pr:` triggers: configure a Build
+#   validation branch policy (Trigger: Automatic) for the target branch and
+#   select this pipeline. That populates System.PullRequest.* for PR builds.
+# - For GitHub/Bitbucket repositories hosted in Azure Pipelines, add a `pr:`
+#   branch trigger here (or rely on the default PR trigger). The job condition
+#   below still restricts work to PullRequest builds.
+
+pool:
+  vmImage: ubuntu-latest
+
+variables:
+  PROMPTRECEIPTS_BIN: promptreceipts
+
+jobs:
+  - job: promptreceipts_comment
+    condition: and(succeeded(), eq(variables['Build.Reason'], 'PullRequest'))
+    steps:
+      - checkout: self
+        fetchDepth: 0
+        persistCredentials: true
+
+      - name: Locate promptreceipts binary
+        bash: |
+          set -euo pipefail
+          bin="${PROMPTRECEIPTS_BIN:-promptreceipts}"
+          if [ -x "$bin" ] || command -v "$bin" >/dev/null 2>&1; then
+            echo "Using promptreceipts binary: $bin"
+          else
+            echo "##vso[task.logissue type=error]promptreceipts binary '$bin' not found. Provision a pinned promptreceipts binary on PATH (build from source or install a pinned release) or set PROMPTRECEIPTS_BIN."
+            exit 1
+          fi
+
+      - name: Fetch promptreceipts notes ref explicitly
+        bash: |
+          set -euo pipefail
+          export GIT_TERMINAL_PROMPT=0
+
+          # Notes do not travel with normal branch fetches; CI clones would
+          # otherwise silently report "no log". Fetch refs/notes/promptreceipts
+          # explicitly. ls-remote exit code 2 means the remote has no notes ref
+          # yet: continue and let the review table show the missing-log notice.
+          set +e
+          git ls-remote --exit-code origin refs/notes/promptreceipts >/dev/null 2>&1
+          lookup=$?
+          set -e
+          if [ "$lookup" -eq 0 ]; then
+            git fetch --no-tags --force origin "+refs/notes/promptreceipts:refs/notes/promptreceipts"
+            echo "Fetched refs/notes/promptreceipts from origin."
+          elif [ "$lookup" -eq 2 ]; then
+            echo "No refs/notes/promptreceipts ref on origin yet; the review table will show the missing-log notice."
+          else
+            echo "##vso[task.logissue type=warning]git ls-remote for refs/notes/promptreceipts failed (exit $lookup); continuing without fetched notes."
+          fi
+
+      - name: Compute PR commit range deterministically
+        bash: |
+          set -euo pipefail
+          source_sha="${PR_SOURCE_COMMIT_ID:-}"
+          source_branch="${PR_SOURCE_BRANCH:-}"
+          target_branch="${PR_TARGET_BRANCH:-}"
+          case "$source_sha" in
+            ""|*'$('*)
+              echo "##vso[task.logissue type=error]System.PullRequest variables are not available. For Azure Repos Git, queue this pipeline from an automatic Build validation branch policy on the PR target branch."
+              exit 1
+              ;;
+          esac
+          case "$source_branch" in
+            refs/heads/*) source_ref="$source_branch" ;;
+            *) source_ref="refs/heads/$source_branch" ;;
+          esac
+          case "$target_branch" in
+            refs/heads/*) target_ref="$target_branch" ;;
+            *) target_ref="refs/heads/$target_branch" ;;
+          esac
+
+          export GIT_TERMINAL_PROMPT=0
+          if ! git cat-file -e "${source_sha}^{commit}" 2>/dev/null; then
+            git fetch --no-tags --force origin "+${source_ref}:refs/remotes/origin/pr-source"
+          fi
+          head_sha="$(git rev-parse --verify "${source_sha}^{commit}")"
+          git fetch --no-tags --force origin "+${target_ref}:refs/remotes/origin/pr-target"
+          base="$(git merge-base refs/remotes/origin/pr-target "$head_sha")"
+          range="${base}..${head_sha}"
+          echo "PR commit range: $range"
+          echo "##vso[task.setvariable variable=PROMPTRECEIPTS_PR_RANGE]${range}"
+        env:
+          PR_SOURCE_COMMIT_ID: $(System.PullRequest.SourceCommitId)
+          PR_SOURCE_BRANCH: $(System.PullRequest.SourceBranch)
+          PR_TARGET_BRANCH: $(System.PullRequest.TargetBranch)
+
+      - name: Render prompt/model review table
+        bash: |
+          set -euo pipefail
+          bin="${PROMPTRECEIPTS_BIN:-promptreceipts}"
+          work="${WORK_DIR:-${Agent.TempDirectory:-/tmp}/promptreceipts-pr-comment}"
+          mkdir -p "$work"
+
+          # extract reports log state (present | empty | missing) as deterministic JSON.
+          "$bin" extract "$PR_RANGE" > "$work/extract.json"
+          # review-table reads the same log. No acceptance criteria or verdict
+          # flags are passed: pipelines never invent criteria and the review is
+          # advisory only. Findings identify type/location and never quote secrets.
+          "$bin" review-table "$PR_RANGE" > "$work/body.md"
+        env:
+          PR_RANGE: $(PROMPTRECEIPTS_PR_RANGE)
+          WORK_DIR: $(Agent.TempDirectory)/promptreceipts-pr-comment
+
+      - name: Create or update the single PR comment
+        bash: |
+          set -euo pipefail
+          python3 "${PROMPTRECEIPTS_COMMENT_SCRIPT:-$BUILD_SOURCESDIRECTORY/azure-pipelines/upsert-pr-comment.py}" \
+            --extract-json "$WORK_DIR/extract.json" \
+            --body-file "$WORK_DIR/body.md"
+        env:
+          WORK_DIR: $(Agent.TempDirectory)/promptreceipts-pr-comment
+          SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+          SYSTEM_TEAMFOUNDATIONCOLLECTIONURI: $(System.TeamFoundationCollectionUri)
+          SYSTEM_TEAMPROJECTID: $(System.TeamProjectId)
+          BUILD_REPOSITORY_ID: $(Build.Repository.ID)
+          SYSTEM_PULLREQUEST_PULLREQUESTID: $(System.PullRequest.PullRequestId)
