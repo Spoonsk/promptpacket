@@ -34,7 +34,7 @@ The integration reads each harness's local session data (via the borrowed layer)
 - Model, human-readable name + version (e.g. Sonnet vs Opus, 5.5 vs 5.6)
 - Conversation/session grouping and ordering, timestamps
 
-**Optional fields** (filled in when cheaply exposed; absent otherwise, never blocking): reasoning effort, reasoning tail (last ~180 chars, configurable, redacted like prompts), files changed, token/context metrics, outcomes. Each log entry also carries its own **schema version** — notes outlive binaries. The schema leaves room for these from day one so adding them later is an extension, not a redesign. Model *availability* doesn't need capturing — in both environments we know exactly which models people can pick, so "used a weak model" is a fair, checkable critique.
+**Optional fields** (filled in when cheaply exposed; absent otherwise, never blocking): reasoning effort, reasoning tail (last ~180 chars, configurable, redacted like prompts), per-message model sequence (`messageModels`), files changed, token/context metrics, outcomes. Each log entry also carries its own **schema version** — notes outlive binaries. The schema leaves room for these from day one so adding them later is an extension, not a redesign. Model *availability* doesn't need capturing — in both environments we know exactly which models people can pick, so "used a weak model" is a fair, checkable critique.
 
 ### 2. Redaction — before anything is stored
 

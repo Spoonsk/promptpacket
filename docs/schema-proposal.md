@@ -19,8 +19,9 @@ rather than silently chosen.*
   per-entry schema version.
 - **Optional schema** (absent unless the capture source exposes it cheaply, never
   blocking): reasoning effort, reasoning tail (last ~180 characters, configurable,
-  redacted), files changed, token/context metrics, outcomes; plus an optional
-  prompt-origin label for orchestrated work.
+  redacted), per-message model sequence (`messageModels`), files changed,
+  token/context metrics, outcomes; plus an optional prompt-origin label for
+  orchestrated work.
 - **Entry, not note, is the unit of grouping and versioning.** Every entry is
   self-describing (conversation key, order, timestamp, schema version), so a
   conversation survives being split across commits, branches, worktrees, notes
@@ -106,9 +107,7 @@ That is both an extra-redaction-surface decision and a size decision.
 
 ## 4. Proposed core schema
 
-One **entry** = one prompt event in one conversation (a human prompt, or an
-orchestrator prompt where applicable — see §5). Every required field below is
-written for every entry by every harness mapper.
+One **entry** = one prompt event in one conversation (a top-level/human prompt by default; deeper nested/orchestrator prompt events only when configured — see §5.2 and D10). Every required field below is written for every entry by every harness mapper.
 
 | Field | Type | Rule |
 | --- | --- | --- |
@@ -118,15 +117,15 @@ written for every entry by every harness mapper.
 | `sequence` | integer >= 1 | Normalized 1-based ordinal position of this prompt within its conversation, following the source's authoritative conversation order (no timestamp sorting; contiguous ordinals, not native sparse sequence numbers). Ordering key within a conversation. |
 | `timestamp` | string | RFC 3339 UTC timestamp of the prompt, at millisecond precision when the source has milliseconds. Where the source exposes no prompt-level time, the enclosing exchange/checkpoint time is used and flagged with optional `timestampBasis` (see D7). |
 | `prompt` | string | The **redacted** prompt text. Raw prompt text is never stored; the mapper redacts in memory before producing the entry. Placeholder format below. |
-| `model` | object | Primary display model: the model of the first/primary assistant message answering the prompt. `name`: required non-empty human-readable display name (e.g. `Claude Sonnet`, `GPT-4o`), except when `unresolved: true` it holds the raw source id verbatim (e.g. `copilot/auto`). `version`: required non-empty when the version is separable from the name and `unresolved` is not true (e.g. `4.5`); omitted when the version is embedded in `name` (e.g. `GPT-4o`) or when `unresolved: true`. `rawId` (optional): source identifier verbatim. `unresolved` (optional boolean): true only when no human-readable mapping exists; then `version` is omitted and rendering must visibly mark the model unresolved. Model is recorded per message/step (D2); `model` is the entry's display model, `messageModels` holds the per-message sequence when exposed. Mapping raw ids to name/version is a per-harness mapper concern (D1). |
+| `model` | object | Primary display model: the model of the first/primary assistant message answering the prompt. `name`: required non-empty human-readable display name (e.g. `Claude Sonnet`, `GPT-4o`), except when `unresolved: true` it holds the raw source id verbatim (e.g. `copilot/auto`). `version`: required non-empty when the version is separable from the name and `unresolved` is not true (e.g. `4.5`); omitted when the version is embedded in `name` (e.g. `GPT-4o`) or when `unresolved: true`. `rawId` (required, always written): source identifier verbatim. `unresolved` (optional boolean): true only when no human-readable mapping exists; then `version` is omitted and rendering must visibly mark the model unresolved. Model is recorded per message/step (D2); `model` is the entry's display model, `messageModels` holds the per-message sequence when exposed. Mapping raw ids to name/version is a per-harness mapper concern (D1). |
 
 ### 4.1 Placeholder format in `prompt`
 
 - Placeholders are inline text with the shape `[REDACTED:<type>]` when a type
-  is cheaply distinguishable (decided 2026-12-27: typed reduction is optional,
-  not worth significant complexity); otherwise generic `[REDACTED:secret]`
-  (approved 2026-12-26) is used. The vocabulary itself is owned by the redaction
-  policy, not by this log schema.
+  is cheaply distinguishable (decided 2026-12-27: typed placeholders are
+  optional, not worth significant complexity); otherwise generic
+  `[REDACTED:secret]` (approved 2026-12-26) is used. The vocabulary itself is
+  owned by the redaction policy, not by this log schema.
 - Only placeholders produced by our capture-time redaction layer exist in the
   entry. Borrowed-tool placeholders (`[REDACTED:<rule-id>]` from SpecStory,
   bare `REDACTED` from Entire) are never copied through; if such text appears in
@@ -157,7 +156,7 @@ representation is D8; per-field population rules are below.
 | --- | --- | --- | --- |
 | `reasoningEffort` | string | Only when a source exposes a dedicated effort value; never inferred from model name/variant. Currently absent everywhere checked (D3, decided: stays absent until a source exposes it). | None yet found |
 | `reasoningTail` | string | Last ~180 characters (configurable, config key proposed; default 180) of the reasoning text, **redacted in memory first, then truncated**, never storing full reasoning or raw reasoning. Populated only when the source exposes non-empty decoded reasoning text cheaply; absent when reasoning is encrypted-only or only an opaque blob exists (D4, approved). | SpecStory `thinking` parts; native OpenCode reasoning text; Claude Code thinking blocks |
-| `messageModels` | array of model objects | Per-message/per-step assistant model sequence in response order when the source exposes it; each element has the same shape as core `model` (`name`, optional `version`/`rawId`/`unresolved`). Records mid-turn/mid-session model switches; `model` stays the first responding model for display (D2, decided 2026-12-27). | SpecStory per-message model; OpenCode per-step/model-switched; VS Code per-request `modelId`; Claude `message.model` |
+| `messageModels` | array of model objects | Per-message/per-step assistant model sequence in response order when the source exposes it; each element has the same shape as core `model` (`name`, always-written `rawId`, optional `version`/`unresolved`). Records mid-turn/mid-session model switches; `model` stays the first responding model for display (D2, decided 2026-12-27). | SpecStory per-message model; OpenCode per-step/model-switched; VS Code per-request `modelId`; Claude `message.model` |
 | `filesChanged` | array of strings | Repo-relative paths of files written/edited/deleted in response to the prompt, when cheaply derivable from write/edit tool data or an explicit list; reads/existing `pathHints` alone do not qualify. Semantics/session fallback decided in D5. | Entire `FilesTouched` (session-level), OpenCode edit tool metadata, VS Code edit ops, Claude tool calls, SpecStory tool/path-hint aggregation |
 | `usage` | object: optional integer fields `inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `reasoningTokens`, and an unambiguous context metric if one exists | Only fields the source actually reports are present; never zero-filled; no cross-source summing. Missing/per-vendor fields stay absent. Names/granularity/scope label decided in D6; cost stays out of v1. | OpenCode assistant step tokens/cost; Claude `message.usage`; SpecStory `Message.usage` where present; Entire checkpoint/session token usage |
 | `outcomes` | array/object of bite-size facts (e.g. tests passed, merged clean, rework) | Only if a source or hook produces it for free; never synthesized from AI summaries or turn-lifecycle status. Decided: absent throughout v1 (D12). | None yet found |
@@ -167,10 +166,12 @@ representation is D8; per-field population rules are below.
 ### 5.2 Orchestrated workflows: multiple coders, worktrees, branches, stories
 
 The scenario: one orchestrator runs several coders in different worktrees and
-branches, analogous to several PRs under one user story. The architecture already
-treats the orchestrator as the "human" when it prompts subagents, and worktrees
-share the git notes ref ([architecture.md](architecture.md) §3). The schema
-must keep conversation grouping intact through that split:
+branches, analogous to several PRs under one user story. The architecture
+originally treated the orchestrator as the "human" when it prompts subagents for
+the home-use case; D10 now sets the default to top-level/human prompts only,
+with deeper/nested levels included only when configured. Worktrees share the git
+notes ref ([architecture.md](architecture.md) §3). The schema must keep
+conversation grouping intact through that split:
 
 - **Conversation identity is per harness session, scoped by source.** An entry's
   `conversation` key is `(source, native session id)`; it is never derived from
@@ -194,7 +195,7 @@ must keep conversation grouping intact through that split:
   commits do not interfere with each other, and notes are per commit. Merging or
   squash-merging branches concatenates notes on the receiving commit as
   described in the architecture; no conversation key changes.
-- **Top-level/human prompts are the default; child conversations stay linked, not merged, where the source exposes a link.** Where the harness reports a reliable parent (OpenCode `parent_id` for child sessions, Claude `isSidechain`/`parentUuid` context, Entire task records), the child can be represented as its own conversation with `conversation.parentId`; where the harness folds subagent turns into the parent conversation, they stay in the parent with `promptOrigin: "orchestrator"` where determinable. Decided 2026-12-27 (D10): **default includes only top-level prompts** — nested subagent/orchestrator prompts are noise for review; include deeper/nested prompts only via configuration (depth/level setting) kept with the repo config. Keep `parentId`/`promptOrigin` metadata where cheaply available for grouping/navigation and for that configuration; never invent a parent link or a conversation id the source did not expose.
+- **Top-level/human prompts are the default; child conversations stay linked, not merged, where the source exposes a link.** Where the harness reports a reliable parent (OpenCode `parent_id` for child sessions, Claude `isSidechain`/`parentUuid` context, Entire task records), the child can be represented as its own conversation with `conversation.parentId`; where the harness folds subagent turns into the parent conversation, they stay in the parent with `promptOrigin: "orchestrator"` where determinable. Decided 2026-12-27 (D10): **default includes only top-level/human prompts** — nested subagent/orchestrator prompts are noise for review; include deeper/nested prompts only via configuration (depth/level setting) kept with the repo config. Folded subagent messages in the parent (labelled `promptOrigin: "orchestrator"`) are likewise excluded from the default top-level set unless deeper levels are configured; keep `parentId`/`promptOrigin` metadata where cheaply available for grouping/navigation and that configuration; never invent a parent link or a conversation id the source did not expose.
 - **Story-level grouping is additive at the PR/review layer, not part of
   conversation identity.** Multiple coder conversations under one story
   (multiple PRs/branches) are gathered by the review/extraction layer from the
@@ -372,7 +373,7 @@ versioning choices were approved 2026-12-26 (see §6 and V1 below).
   reasoning); omit the field for encrypted-only/opaque-only cases (optionally a
   presence flag without ciphertext, but do not store ciphertext); do not treat
   visible narration as hidden reasoning unless the maintainer accepts it.
-- **Decision (2026-12-27):** approved as recommended. Populate `reasoningTail` only from cheaply available decoded non-empty reasoning text; redact full reasoning in memory first, then take the last ~180 characters (configurable, default 180); omit for encrypted-only/opaque-only reasoning; visible narration is not presented as hidden reasoning.
+- **Decision (2026-12-27):** approved as recommended. Populate `reasoningTail` only from cheaply available decoded non-empty reasoning text; redact full reasoning in memory first, then take the last ~180 characters (configurable, default 180); omit for encrypted-only/opaque-only reasoning. Visible narration-derived thinking may populate the tail where it is the cheaply available non-empty reasoning text, but is not represented as hidden reasoning.
 
 ### D5 — Files-changed semantics, granularity and aggregation
 
@@ -392,7 +393,7 @@ versioning choices were approved 2026-12-26 (see §6 and V1 below).
   path hints; Entire's session-level list is attached at conversation scope (or
   repeated per entry only if the maintainer accepts coarse granularity) and
   marked as such; absent when only path hints exist.
-- **Decision (2026-12-27):** approved as recommended. Per-entry `filesChanged` = files written/edited/created/deleted in response to the prompt, aggregated from write/edit operations, repo-relative when workspace root is known; do not use read path hints; Entire's session-level list attaches at conversation scope (or repeats per entry only if coarse granularity is accepted) and is marked as such; absent when only path hints exist.
+- **Decision (2026-12-27):** approved as recommended. Per-entry `filesChanged` = files written/edited/created/deleted in response to the prompt (changed, not merely touched), aggregated from write/edit operations, repo-relative when workspace root is known; do not use read path hints; Entire's session-level list attaches at conversation scope and is marked as such (not repeated per entry); absent when only path hints exist.
 
 ### D6 — Token/context metric variance and field naming
 
@@ -502,7 +503,7 @@ versioning choices were approved 2026-12-26 (see §6 and V1 below).
   (architecture treats the orchestrator as the "human"); never invent parent
   links; group multiple coder conversations under a story additively at the
   PR/story/review layer, not by merging ids.
-- **Decision (2026-12-27):** default to top-level/human prompts only — nested subagent/orchestrator prompts are noise for review; keep a configurable option to include deeper/nested prompt levels (configuration retained with the repo config). Keep `parentId`/`promptOrigin` metadata where cheaply exposed for grouping/navigation and that configuration; where the harness folds subagent messages into the parent, keep them in the parent labelled `promptOrigin: "orchestrator"` when determinable; never invent parent links; story-level grouping stays additive at the PR/story/review layer.
+- **Decision (2026-12-27):** default to top-level/human prompts only — nested subagent/orchestrator prompts are noise for review; keep a configurable option to include deeper/nested prompt levels (configuration retained with the repo config). Folded subagent messages in the parent (labelled `promptOrigin: "orchestrator"`) are excluded by default unless deeper levels are configured. Keep `parentId`/`promptOrigin` metadata where cheaply exposed for grouping/navigation and that configuration; where the harness folds subagent messages into the parent, keep them in the parent labelled `promptOrigin: "orchestrator"` when determinable; never invent parent links; story-level grouping stays additive at the PR/story/review layer.
 
 ### D11 — What counts as a prompt (prompt boundary)
 
