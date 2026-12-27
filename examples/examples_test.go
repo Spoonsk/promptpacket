@@ -364,6 +364,8 @@ func TestExampleFilesAndStructure(t *testing.T) {
 		"AZURE_DEVOPS_EXT_PAT",
 		"curl ",
 		"${{ secrets.",
+		"\n      - name:",
+		"  PROMPTRECEIPTS_BIN: promptreceipts",
 	})
 	for _, line := range strings.Split(adoYAML, "\n") {
 		trimmed := strings.TrimSpace(line)
@@ -462,6 +464,9 @@ func leadingSpaces(line string) int {
 
 func collectBlock(lines []string, keyLine int) (string, int) {
 	keyIndent := leadingSpaces(lines[keyLine])
+	if strings.HasPrefix(strings.TrimSpace(lines[keyLine]), "- ") {
+		keyIndent += 2
+	}
 	var block []string
 	j := keyLine + 1
 	for ; j < len(lines); j++ {
@@ -501,7 +506,7 @@ func extractAllShellBlocks(yamlText string) []string {
 	var blocks []string
 	for i := 0; i < len(lines); i++ {
 		trimmed := strings.TrimSpace(lines[i])
-		if trimmed == "run: |" || trimmed == "bash: |" || trimmed == "script: |" {
+		if trimmed == "run: |" || trimmed == "bash: |" || trimmed == "- bash: |" || trimmed == "script: |" {
 			block, end := collectBlock(lines, i)
 			blocks = append(blocks, block)
 			i = end
@@ -514,24 +519,45 @@ func extractStepBlock(t *testing.T, yamlText, stepName, key string) string {
 	t.Helper()
 	lines := strings.Split(strings.ReplaceAll(yamlText, "\r\n", "\n"), "\n")
 	start := -1
+	stepIndent := -1
 	for i, line := range lines {
-		if strings.TrimSpace(line) == "- name: "+stepName {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "- ") {
+			continue
+		}
+		indent := leadingSpaces(line)
+		matched := strings.HasPrefix(trimmed, "- name: "+stepName)
+		if !matched && strings.HasPrefix(trimmed, "- bash: |") {
+			for j := i + 1; j < len(lines); j++ {
+				inner := strings.TrimSpace(lines[j])
+				if inner != "" && leadingSpaces(lines[j]) <= indent && strings.HasPrefix(inner, "- ") {
+					break
+				}
+				if inner == "displayName: "+stepName {
+					matched = true
+					break
+				}
+			}
+		}
+		if matched {
 			start = i
+			stepIndent = indent
 			break
 		}
 	}
 	if start < 0 {
 		t.Fatalf("step %q not found", stepName)
 	}
-	stepIndent := leadingSpaces(lines[start])
+	if strings.TrimSpace(lines[start]) == "- "+key+": |" {
+		block, _ := collectBlock(lines, start)
+		return block
+	}
 	for i := start + 1; i < len(lines); i++ {
 		trimmed := strings.TrimSpace(lines[i])
-		if trimmed == "- name:" || strings.HasPrefix(trimmed, "- name: ") {
-			if leadingSpaces(lines[i]) <= stepIndent {
-				break
-			}
+		if trimmed != "" && leadingSpaces(lines[i]) <= stepIndent && strings.HasPrefix(trimmed, "- ") {
+			break
 		}
-		if trimmed == key+": |" {
+		if trimmed == key+": |" || trimmed == "- "+key+": |" {
 			block, _ := collectBlock(lines, i)
 			return block
 		}

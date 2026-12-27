@@ -163,6 +163,11 @@ a live GitHub Actions or Azure DevOps pipeline.
 3. Update the source branch and verify the same comment updates in place
    without duplicates; check a PR with no notes ref/note shows the visible
    **No prompt log attached** notice.
-4. **Unverified here:** live Azure DevOps execution requires an external Azure
-   DevOps organization/project/repo and was not verified while preparing this
-   example. Run the steps above on a real ADO environment before relying on it.
+4. Live Azure DevOps execution has been exercised on a test
+   organization/project/repo with a Build validation branch policy and the
+   project Build Service granted contribute-to-pull-requests permission (using
+   a self-hosted agent because the test project had no Microsoft-hosted parallel
+   job). If your project has no hosted parallel job, adapt `pool` and provision a
+   binary for that agent's OS; otherwise provision `promptreceipts` on the
+   hosted Ubuntu agent or set the `PROMPTRECEIPTS_BIN` pipeline variable.
+   Confirm the workflow on your test PR before relying on it.

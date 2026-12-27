@@ -2,10 +2,11 @@
 
 *Status: env-driven canary script, mock/local tests, workflow and docs are
 implemented for issue #11 under the maintainer's **secret-gated now; secrets
-later** decision. The scheduled workflow skips cleanly until the repository
-secrets/variables below are configured, so the live scheduled GitHub run, the
-live Azure DevOps leg and the live private org-rules fetch remain open for the
-maintainer. The PR gate is layers 1–3; see
+later** decision. Repository secrets/variables are now configured: a
+`workflow_dispatch` live canary run (`52188878370`, main `520c948`) passed both
+the GitHub and Azure DevOps jobs, including the private org-rules fetch and
+redaction scenario. The first scheduled nightly firing remains to be observed.
+The PR gate is layers 1–3; see
 [integration-testing.md](integration-testing.md).*
 
 ## What the canary exercises
@@ -203,9 +204,11 @@ only in `env:`, never in `if:` expressions.
 - is **not a required PR check**; fork PRs never receive these secrets. Layers
   1–3 (`go test ./...` etc.) are the required gate on every PR including forks.
 
-Current live status: live scheduled run, live Azure DevOps leg and live
-private org-rules fetch wait on maintainer secrets/variables; #11 stays open
-for those live legs. Everything code/test/docs-side is covered by local tests.
+Current live status: repository secrets/variables are configured and manual
+`workflow_dispatch` live runs pass both the GitHub and Azure DevOps legs; the
+first scheduled nightly firing remains to be observed. The Azure DevOps test
+project has an automatic Build validation branch policy pointing at the test
+repo's adapted #7 pipeline copy.
 
 ## Org-rules canary repo
 
@@ -325,7 +328,11 @@ otherwise the run fails if any cleanup step failed.
   and populates `System.PullRequest.*` variables. Grant the project **Build
   Service** identity permission to contribute to pull requests (otherwise the
   comment upsert returns 403). PAT scoped to Code read/write + PR threads on
-  the test project only.
+  the test project only. The project also needs a Microsoft-hosted parallel job
+  (billing or free grant) or a self-hosted agent; if it has no hosted
+  parallelism, adapt `pool` in your copy to a self-hosted pool and provision a
+  binary for that agent's OS. Authorize the pipeline for the agent-pool queue
+  when using a non-default queue.
 - **Private org-rules repo:** `Spoonsk/promptreceipts-canary-org-rules` exists
   with the synthetic rules fixture; the live workflow secret needs read access
   to it. Auth over HTTPS relies on the credential helper; SSH sources would
@@ -335,11 +342,9 @@ otherwise the run fails if any cleanup step failed.
   target repos.
 - **Base branch:** defaults to `main`; override with the `_BASE_BRANCH` envs if
   your test repo differs.
-- **Pending live legs:** the repository secrets/variables above are not yet
-  configured, so the nightly scheduled workflow currently skips cleanly. The
-  live scheduled run, the live Azure DevOps leg and the live private org-rules
-  fetch with secrets remain open for the maintainer; the canary tests in
-  `canary/` cover skip, bad forge, GitHub/ADO mock success and failure cleanup,
-  PAT-expiry exit code 3, org-rules success redaction by the org-only rule and
-  bad-pin loud warning, workflow structure and Python syntax without network
-  access.
+- **Live status:** repository secrets/variables are configured and manual
+  `workflow_dispatch` live runs pass both forge legs; the first scheduled nightly
+  firing remains to be observed. The canary tests in `canary/` cover skip, bad
+  forge, GitHub/ADO mock success and failure cleanup, PAT-expiry exit code 3,
+  org-rules success redaction by the org-only rule and bad-pin loud warning,
+  workflow structure and Python syntax without network access.
