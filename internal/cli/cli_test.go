@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Spoonsk/promptreceipts/internal/setup"
 	"github.com/Spoonsk/promptreceipts/internal/version"
 )
 
@@ -191,6 +192,40 @@ func TestInitRejectsUnimplementedFlagsAndArguments(t *testing.T) {
 	code, stdout, stderr = run(t, "init", "--no-review-skill", "--review-skill")
 	if code != 2 || stdout != "" || !strings.Contains(stderr, "cannot be combined") {
 		t.Errorf("init --no-review-skill --review-skill = (%d, %q, %q), want exit 2 and combined-flag message", code, stdout, stderr)
+	}
+	code, stdout, stderr = run(t, "init", "--accept-public-repo")
+	if code != 2 || stdout != "" || !strings.Contains(stderr, "--accept-public-repo requires") {
+		t.Errorf("init --accept-public-repo = (%d, %q, %q), want exit 2 and public-repo-name-required message", code, stdout, stderr)
+	}
+	code, stdout, stderr = run(t, "init", "--accept-public-repo=")
+	if code != 2 || stdout != "" || !strings.Contains(stderr, "--accept-public-repo requires") {
+		t.Errorf("init --accept-public-repo= = (%d, %q, %q), want exit 2 and public-repo-name-required message", code, stdout, stderr)
+	}
+	code, stdout, stderr = run(t, "init", "--accept-public-repo", "   ")
+	if code != 2 || stdout != "" || !strings.Contains(stderr, "--accept-public-repo requires") {
+		t.Errorf("init --accept-public-repo blank = (%d, %q, %q), want exit 2 and public-repo-name-required message", code, stdout, stderr)
+	}
+}
+
+func TestInitHelpDescribesPublicRepoLock(t *testing.T) {
+	for _, args := range [][]string{{"init", "--help"}, {"help", "init"}} {
+		code, stdout, stderr := run(t, args...)
+		if code != 0 || stderr != "" {
+			t.Fatalf("args %v: code=%d stderr=%q", args, code, stderr)
+		}
+		for _, want := range []string{
+			"--accept-public-repo <name>",
+			"--accept-public-repo=<name>",
+			"Public-repository lock",
+			setup.PublicRepoRiskStatement,
+			"treated as\npublic",
+			"private repository",
+			"no background",
+		} {
+			if !strings.Contains(stdout, want) {
+				t.Errorf("args %v: help missing %q:\n%s", args, want, stdout)
+			}
+		}
 	}
 }
 

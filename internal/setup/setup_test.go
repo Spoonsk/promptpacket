@@ -2,6 +2,7 @@ package setup
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +12,10 @@ import (
 	"github.com/Spoonsk/promptreceipts/internal/gitutil"
 	"github.com/Spoonsk/promptreceipts/internal/skill"
 )
+
+func acceptFor(repo gitutil.Repo) string {
+	return filepath.Base(filepath.Clean(repo.Root))
+}
 
 func newTempRepo(t *testing.T) gitutil.Repo {
 	t.Helper()
@@ -52,7 +57,7 @@ func TestInitInstallsReviewSkillAndUpdatesVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res, err := Init(repo, Options{Executable: exe, Version: "v0.1.0"})
+	res, err := Init(repo, Options{Executable: exe, Version: "v0.1.0", AcceptPublicRepo: acceptFor(repo)})
 	if err != nil {
 		t.Fatalf("Init v0.1.0: %v", err)
 	}
@@ -89,7 +94,7 @@ func TestInitInstallsReviewSkillAndUpdatesVersion(t *testing.T) {
 	}
 
 	// Idempotent rerun at same version: no actions.
-	again, err := Init(repo, Options{Executable: exe, Version: "v0.1.0"})
+	again, err := Init(repo, Options{Executable: exe, Version: "v0.1.0", AcceptPublicRepo: acceptFor(repo)})
 	if err != nil {
 		t.Fatalf("Init rerun: %v", err)
 	}
@@ -103,7 +108,7 @@ func TestInitInstallsReviewSkillAndUpdatesVersion(t *testing.T) {
 	}
 
 	// Version bump updates all unmodified installed skills.
-	up, err := Init(repo, Options{Executable: exe, Version: "v0.2.0"})
+	up, err := Init(repo, Options{Executable: exe, Version: "v0.2.0", AcceptPublicRepo: acceptFor(repo)})
 	if err != nil {
 		t.Fatalf("Init v0.2.0: %v", err)
 	}
@@ -133,7 +138,7 @@ func TestInitReviewSkillOptOutAndReenable(t *testing.T) {
 	}
 
 	// Default installation first, then opt out: existing files stay untouched.
-	first, err := Init(repo, Options{Executable: exe, Version: "v0.1.0"})
+	first, err := Init(repo, Options{Executable: exe, Version: "v0.1.0", AcceptPublicRepo: acceptFor(repo)})
 	if err != nil {
 		t.Fatalf("Init: %v", err)
 	}
@@ -145,7 +150,7 @@ func TestInitReviewSkillOptOutAndReenable(t *testing.T) {
 		data, _ := readSkill(t, repo.Root, h.RelativePath)
 		before[h.RelativePath] = data
 	}
-	opted, err := Init(repo, Options{Executable: exe, Version: "v0.2.0", NoReviewSkill: true})
+	opted, err := Init(repo, Options{Executable: exe, Version: "v0.2.0", NoReviewSkill: true, AcceptPublicRepo: acceptFor(repo)})
 	if err != nil {
 		t.Fatalf("Init --no-review-skill: %v", err)
 	}
@@ -168,7 +173,7 @@ func TestInitReviewSkillOptOutAndReenable(t *testing.T) {
 	}
 
 	// Default rerun respects committed opt-out (no skill install/update).
-	respect, err := Init(repo, Options{Executable: exe, Version: "v0.3.0"})
+	respect, err := Init(repo, Options{Executable: exe, Version: "v0.3.0", AcceptPublicRepo: acceptFor(repo)})
 	if err != nil {
 		t.Fatalf("Init respecting opt-out: %v", err)
 	}
@@ -188,7 +193,7 @@ func TestInitReviewSkillOptOutAndReenable(t *testing.T) {
 	}
 
 	// --review-skill overrides the opt-out, installs, and records true.
-	reenabled, err := Init(repo, Options{Executable: exe, Version: "v0.3.0", ReviewSkill: true})
+	reenabled, err := Init(repo, Options{Executable: exe, Version: "v0.3.0", ReviewSkill: true, AcceptPublicRepo: acceptFor(repo)})
 	if err != nil {
 		t.Fatalf("Init --review-skill: %v", err)
 	}
@@ -223,7 +228,7 @@ func TestInitPreservesModifiedAndUnmanagedSkills(t *testing.T) {
 	if err := os.WriteFile(exe, []byte("placeholder"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Init(repo, Options{Executable: exe, Version: "v0.1.0"}); err != nil {
+	if _, err := Init(repo, Options{Executable: exe, Version: "v0.1.0", AcceptPublicRepo: acceptFor(repo)}); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
 	modifiedPath := filepath.Join(repo.Root, filepath.FromSlash(skill.Harnesses[0].RelativePath))
@@ -233,7 +238,7 @@ func TestInitPreservesModifiedAndUnmanagedSkills(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	up, err := Init(repo, Options{Executable: exe, Version: "v0.2.0"})
+	up, err := Init(repo, Options{Executable: exe, Version: "v0.2.0", AcceptPublicRepo: acceptFor(repo)})
 	if err != nil {
 		t.Fatalf("Init after local edit: %v", err)
 	}
@@ -261,7 +266,7 @@ func TestInitPreservesModifiedAndUnmanagedSkills(t *testing.T) {
 	if err := os.WriteFile(target, []byte("hand-written skill\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	res2, err := Init(repo2, Options{Executable: exe, Version: "v0.1.0"})
+	res2, err := Init(repo2, Options{Executable: exe, Version: "v0.1.0", AcceptPublicRepo: acceptFor(repo2)})
 	if err != nil {
 		t.Fatalf("Init with unmanaged file: %v", err)
 	}
@@ -281,7 +286,7 @@ func TestInitConfigPreservesOtherFieldsAndRequiresValidJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfgPath := filepath.Join(repo.Root, repoConfigFile)
-	initial := `{"version":"0.1.0","reviewSkill":false,"ecosystem":"config","harnesses":["opencode"]}`
+	initial := fmt.Sprintf(`{"version":"0.1.0","reviewSkill":false,"ecosystem":"config","harnesses":["opencode"],"publicRepoAcknowledgment":{"acknowledged":true,"repository":%q,"risk":%q}}`, filepath.Base(repo.Root), PublicRepoRiskStatement)
 	if err := os.WriteFile(cfgPath, []byte(initial), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -315,6 +320,9 @@ func TestInitConfigPreservesOtherFieldsAndRequiresValidJSON(t *testing.T) {
 	if generic["version"] != "0.1.0" || generic["ecosystem"] != "config" {
 		t.Errorf("other config fields lost: %s", rawAfter)
 	}
+	if subtle, ok := generic["publicRepoAcknowledgment"].(map[string]any); !ok || subtle["acknowledged"] != true || subtle["repository"] != filepath.Base(repo.Root) {
+		t.Errorf("existing acknowledgment lost on update: %s", rawAfter)
+	}
 	if harnesses, ok := generic["harnesses"].([]any); !ok || len(harnesses) != 1 || harnesses[0] != "opencode" {
 		t.Errorf("harnesses field lost: %s", rawAfter)
 	}
@@ -340,7 +348,7 @@ func TestInitDryRunPlansConfigAndSkillWithoutWriting(t *testing.T) {
 	if err := os.WriteFile(exe, []byte("placeholder"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	res, err := Init(repo, Options{Executable: exe, Version: "v0.1.0", DryRun: true})
+	res, err := Init(repo, Options{Executable: exe, Version: "v0.1.0", DryRun: true, AcceptPublicRepo: acceptFor(repo)})
 	if err != nil {
 		t.Fatalf("dry-run Init: %v", err)
 	}

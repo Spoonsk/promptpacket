@@ -312,9 +312,20 @@ func (r *testRepo) addBareRemote(name string) string {
 	return bare
 }
 
+func (r *testRepo) acceptArgs() []string {
+	return []string{"--accept-public-repo", filepath.Base(filepath.Clean(r.dir))}
+}
+
+func (r *testRepo) cliInit(args ...string) cmdResult {
+	r.t.Helper()
+	full := append([]string{"init"}, args...)
+	full = append(full, r.acceptArgs()...)
+	return r.cli(full...)
+}
+
 func (r *testRepo) initWired() cmdResult {
 	r.t.Helper()
-	res := r.cli("init")
+	res := r.cliInit()
 	if res.code != 0 {
 		r.t.Fatalf("promptreceipts init failed (code %d):\nstdout: %s\nstderr: %s", res.code, res.stdout, res.stderr)
 	}
@@ -600,7 +611,7 @@ func TestE2EInitDryRunAndOutsideRepo(t *testing.T) {
 	env := newE2EEnv(t)
 	r := newTestRepo(t, env)
 	r.addBareRemote("origin")
-	res := r.cli("init", "--dry-run")
+	res := r.cliInit("--dry-run")
 	if res.code != 0 {
 		t.Fatalf("init --dry-run failed: %d %s", res.code, res.stderr)
 	}

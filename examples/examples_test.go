@@ -1456,7 +1456,7 @@ func TestInitDoesNotInstallPipelines(t *testing.T) {
 	env := isolatedGitEnv(t)
 	repo := newGitRepo(t, env)
 	commitFile(t, repo, env, "Base commit", "base.txt", "base\n")
-	res := runProcess(exampleBinary, repo, env, "init", "--no-review-skill")
+	res := runProcess(exampleBinary, repo, env, "init", "--no-review-skill", "--accept-public-repo", filepath.Base(repo))
 	if res.code != 0 {
 		t.Fatalf("init failed (exit %d): %s", res.code, res.stderr)
 	}
