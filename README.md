@@ -33,12 +33,14 @@ Design stage with a working Go CLI for part of the pipeline. `init` wires the
 per-clone git-notes configuration, installs warn-only git hooks, enforces the
 public-repository lock (best-effort visibility detection with a deliberate
 typed opt-in for public or unknown-visibility repos), manages `reviewSkill` in
-`.promptreceipts.json`, and installs the embedded, version-stamped review skill
-into supported harnesses (opt-out); `extract` reads the prompt log for a commit
-range, `review-table` renders the prompt/model table and explicit review states,
-and `hook` is the internal hook entry point the installed shims call. `capture`
-and `redact` are still stubs that report their planned purpose and exit without
-doing work; there is no installable package or release yet. See
+`.promptreceipts.json`, validates committed repo redaction rules and
+fetches/pins an optional org rules include, and installs the embedded,
+version-stamped review skill into supported harnesses (opt-out); `extract`
+reads the prompt log for a commit range, `review-table` renders the prompt/model
+table and explicit review states, `rules` validates and tests custom redaction
+rules files, and `hook` is the internal hook entry point the installed shims
+call. `capture` and `redact` are still stubs that report their planned purpose
+and exit without doing work; there is no installable package or release yet. See
 [docs/architecture.md](docs/architecture.md) for the full design: capture, the
 redaction policy and its test corpus, git-notes transport, PR presentation, and
 the review step. Transport mechanics are documented in
@@ -66,11 +68,13 @@ go build -o promptreceipts.exe ./cmd/promptreceipts
 go test ./...
 ```
 
-`init` (git-notes wiring, hooks, public-repo lock, `reviewSkill` config and
-review skill), `extract`, `review-table` and `hook` are implemented; `capture`
-and `redact` are still stubs that print their planned purpose and exit without
-doing work. CI builds, vets and tests on Linux and Windows and cross-compiles
-static `CGO_ENABLED=0` binaries for linux/darwin/windows on amd64/arm64; see
+`init` (git-notes wiring, hooks, public-repo lock, `reviewSkill` config,
+review skill and redaction-layer validation/org rules pinning), `rules`
+(rules-file validation/test), `extract`, `review-table` and `hook` are
+implemented; `capture` and `redact` are still stubs that print their planned
+purpose and exit without doing work. CI builds, vets and tests on Linux and
+Windows and cross-compiles static `CGO_ENABLED=0` binaries for
+linux/darwin/windows on amd64/arm64; see
 [docs/release-process.md](docs/release-process.md).
 
 ## Redaction engine and test corpus
@@ -92,6 +96,41 @@ go run ./cmd/redaction-corpus
 CI runs the same report on Linux and Windows for visibility; it does not
 enforce a catch-rate threshold (the maintainer sets the trusted bar once the
 corpus exists).
+
+### Custom redaction layers (repo rules, org include, local debug override)
+
+Built-in rules always run and cannot be disabled or weakened. On top of them,
+declarative JSON rules files (schema `promptreceipts-rules/0.1`, regex pattern +
+controlled placeholder type, no code execution) can add redaction from three
+layers, all additive:
+
+- **Repo rules:** committed `.promptreceipts-rules.json` at the repository
+  root — travels with clones and is visible in PR review; `init` validates it
+  strictly (invalid file fails init; match-everything rejected; match-nothing
+  warned).
+- **Org rules:** a rules file in a private org repository, included by a
+  committed `orgRules` pointer (`source`, `path`, pinned full `commit` SHA,
+  `sha256`) in `.promptreceipts.json`. `init` fetches it via the local git
+  executable and existing git credentials (never embedded in config) and writes
+  a per-clone cache under the common git dir (`promptreceipts/org-rules.json` +
+  `org-rules.meta.json`, 0o600, not committed/tracked, shared by worktrees).
+  Any fetch/verify/stale/invalid failure warns loudly
+  (`ORG REDACTION RULES ARE NOT IN FORCE: ...`) and is never silent; hooks warn
+  there and still apply built-ins/repo rules without blocking commits.
+- **Local debug override:** `PROMPTRECEIPTS_RULES_FILE` adds one extra rules
+  file for local debugging only — per-machine and invisible, never the
+  load-bearing mechanism, never disables built-ins/repo/org rules; an invalid
+  path warns loudly rather than skipping silently.
+
+Use `promptreceipts rules test <rules-file> <samples-file> [--json]` to validate
+a rules file and check its value-free placeholder/rule counts against synthetic
+sample prompts (exit codes 0 valid, 1 invalid rules/unreadable/empty samples, 2
+usage errors; raw sample text is never echoed). Rules files can themselves be
+sensitive — a pattern reveals the internal format it matches — so keep org rules
+in a private repository and treat committed repo rules as sensitive in public
+repositories. Format, org pin/fetch/credential behavior, fail-loud warnings and
+the sensitivity caution are documented in
+[docs/redaction-rules.md](docs/redaction-rules.md).
 
 ## Git-notes transport
 
@@ -350,6 +389,14 @@ What `init` automates now:
   Re-running `init` after an upgrade updates unmodified skill files;
   locally modified managed skills and unrelated user files are preserved with a
   warning. Opt-out leaves existing skill files untouched.
+- **Redaction layers:** validates committed `.promptreceipts-rules.json`
+  strictly before changes (invalid file fails init; match-nothing warns),
+  validates the optional `orgRules` include in `.promptreceipts.json`, and
+  fetches/pins the org rules file into the per-clone common git dir cache
+  (`promptreceipts/org-rules.json` + meta; not committed). Org fetch/verify
+  failures print a loud `ORG REDACTION RULES ARE NOT IN FORCE` warning and stay
+  warn-only; `--dry-run` plans the fetch without fetching/writing. See
+  [docs/redaction-rules.md](docs/redaction-rules.md).
 
 What `init` still will automate (unimplemented parts are reported by `init`
 itself):
@@ -361,7 +408,10 @@ itself):
   binary. `--ecosystem` remains rejected as not implemented yet.
 - **Repository config pin fields:** `version`, `ecosystem` and `harnesses` in
   `.promptreceipts.json` (currently `init` manages `reviewSkill` and
-  `publicRepoAcknowledgment` and preserves any other fields present).
+  `publicRepoAcknowledgment`, validates the optional `orgRules` include,
+  validates the separate committed `.promptreceipts-rules.json` repo rules file
+  and preserves any other fields present). See
+  [redaction-rules.md](redaction-rules.md) for the custom redaction layers.
 
 ## Principles
 

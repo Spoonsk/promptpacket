@@ -47,6 +47,7 @@ So redaction happens at capture time, before the log is written anywhere:
 - **Recall over precision:** a false positive slightly mangles a prompt; a false negative means a credential rotation.
 - **Hammered test corpus:** many, many synthetic prompts containing fake secrets in every shape people actually paste them — bare passwords, "the password is…", `.env` dumps, JSON config, curl headers, base64, tool output echoing environment variables — plus near-misses (commit SHAs, UUIDs, example keys) as acceptable-loss cases, not false-positive failures. Every miss found later becomes a permanent corpus case.
 - **Defense in depth:** capture-time redaction, a second independent scan at push time, server-side secret scanning as backstop, and sensitive-information detection as a review criterion (below). Audit logging records *that* something was redacted and its type — never the value.
+- **Custom redaction layers (additive only):** built-in rules always run and cannot be disabled/weakened by config. Declarative JSON rules files add redaction from a committed repo rules file (`.promptreceipts-rules.json`), a pinned org rules include in `.promptreceipts.json` fetched by `init` into a per-clone common git dir cache, and a local debugging-only `PROMPTRECEIPTS_RULES_FILE` env override. Failures warn loudly (`ORG REDACTION RULES ARE NOT IN FORCE`) and are never silent. See [redaction-rules.md](redaction-rules.md).
 
 ### 3. Transport — the log travels with the commits
 

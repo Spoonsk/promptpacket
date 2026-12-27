@@ -37,7 +37,11 @@ reporting rather than a public issue.
 promptreceipts is pre-1.0. Anyone who can read a repository using it can read
 the redacted prompts stored there. Treat public-repository use as a
 deliberate, informed decision: redaction reduces risk, it does not eliminate
-it.
+it. Custom redaction rules files (`.promptreceipts-rules.json`, org rules,
+local overrides) can themselves be sensitive because a pattern reveals the
+internal format it matches: keep org rules in a private repository and treat
+committed repo rules as sensitive review artifacts. See
+[redaction-rules.md](docs/redaction-rules.md).
 
 ## Public-repository lock
 

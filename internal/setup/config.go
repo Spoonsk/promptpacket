@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/Spoonsk/promptreceipts/internal/rulelayers"
 )
 
 const (
@@ -30,6 +32,7 @@ type repoConfig struct {
 	reviewSkill        bool
 	reviewSkillPresent bool
 	ack                *publicRepoAcknowledgment
+	orgRules           *rulelayers.OrgRulesPointer
 }
 
 func parsePublicRepoAcknowledgment(raw json.RawMessage) (*publicRepoAcknowledgment, error) {
@@ -110,6 +113,13 @@ func loadRepoConfig(root string) (repoConfig, error) {
 			return repoConfig{}, fmt.Errorf("%s: %s: %w", repoConfigFile, publicRepoAckField, err)
 		}
 		cfg.ack = ack
+	}
+	if orgRaw, ok := cfg.raw["orgRules"]; ok {
+		pointer, err := rulelayers.ParseOrgRulesPointer(orgRaw)
+		if err != nil {
+			return repoConfig{}, fmt.Errorf("%s: orgRules: %w", repoConfigFile, err)
+		}
+		cfg.orgRules = pointer
 	}
 	return cfg, nil
 }

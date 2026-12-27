@@ -1,0 +1,127 @@
+package rulelayers
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/Spoonsk/promptreceipts/internal/gitutil"
+	"github.com/Spoonsk/promptreceipts/internal/redaction"
+)
+
+const (
+	// RepoRulesFile is the fixed committed repository rules file at the
+	// repository root (layer 1, travels with clones, visible in review).
+	RepoRulesFile = ".promptreceipts-rules.json"
+	// EnvRulesFile is the local debugging-only env override naming an extra
+	// additive rules file (layer 3). Never the load-bearing mechanism.
+	EnvRulesFile = "PROMPTRECEIPTS_RULES_FILE"
+	// repoConfigFile is the committed repository config carrying orgRules.
+	repoConfigFile = ".promptreceipts.json"
+)
+
+// Loaded is the additive custom rule layers in force for a repository, plus
+// value-free warnings explaining any layer that could not be loaded.
+type Loaded struct {
+	RuleSets []*redaction.RuleSet
+	Warnings []string
+}
+
+// LoadForRepo loads the layered custom rules for a git repository using its
+// root and its common git dir (shared across linked worktrees).
+func LoadForRepo(r gitutil.Repo) Loaded {
+	return Load(r.Root, r.CommonGitDir())
+}
+
+// Load loads repo rules, then org rules (from the per-clone cache pointed to
+// by .promptreceipts.json), then the local env override, all additively. Built-
+// in rules are not part of this result and always run in the engine. Missing
+// repo rules and unset env are silent; configured-but-unavailable layers warn
+// loudly with value-free messages.
+func Load(repoRoot, commonGitDir string) Loaded {
+	var out Loaded
+
+	// Layer 1: committed repo rules.
+	repoSet, found, err := LoadRepoRules(repoRoot)
+	if err != nil {
+		out.Warnings = append(out.Warnings, fmt.Sprintf("REPO REDACTION RULES ARE NOT IN FORCE: committed %s could not be loaded: %v", RepoRulesFile, err))
+	} else if found && repoSet != nil {
+		out.RuleSets = append(out.RuleSets, repoSet)
+		for _, w := range repoSet.Warnings {
+			out.Warnings = append(out.Warnings, "REPO REDACTION RULES ADVISORY: "+w)
+		}
+	}
+
+	// Layer 2: org rules include from committed .promptreceipts.json.
+	if pointer, warn := loadOrgPointer(repoRoot); warn != "" {
+		out.Warnings = append(out.Warnings, warn)
+	} else if pointer != nil {
+		if _, set, reason := CheckOrgCache(*pointer, commonGitDir); reason != "" {
+			out.Warnings = append(out.Warnings, OrgNotInForce(*pointer, reason))
+		} else if set != nil {
+			out.RuleSets = append(out.RuleSets, set)
+			for _, w := range set.Warnings {
+				out.Warnings = append(out.Warnings, "ORG REDACTION RULES ADVISORY: "+w)
+			}
+		}
+	}
+
+	// Layer 3: local debugging-only env override.
+	if envPath := os.Getenv(EnvRulesFile); envPath != "" {
+		envSet, err := redaction.LoadRulesFile(envPath)
+		if err != nil {
+			out.Warnings = append(out.Warnings, fmt.Sprintf("LOCAL REDACTION RULES ARE NOT IN FORCE: %s could not be loaded: %v (local debugging override only)", EnvRulesFile, err))
+		} else if envSet != nil {
+			out.RuleSets = append(out.RuleSets, envSet)
+			for _, w := range envSet.Warnings {
+				out.Warnings = append(out.Warnings, "LOCAL REDACTION RULES ADVISORY: "+w)
+			}
+		}
+	}
+
+	return out
+}
+
+// LoadRepoRules loads and validates the committed repository rules file.
+// found is false when the file does not exist (the layer is optional). Any
+// parse/validation error is returned for the caller to treat as fatal (init)
+// or loud-warning (runtime).
+func LoadRepoRules(repoRoot string) (set *redaction.RuleSet, found bool, err error) {
+	path := filepath.Join(repoRoot, RepoRulesFile)
+	if _, statErr := os.Stat(path); statErr != nil {
+		if os.IsNotExist(statErr) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("could not access %s: %v", RepoRulesFile, statErr)
+	}
+	set, err = redaction.LoadRulesFile(path)
+	if err != nil {
+		return nil, true, err
+	}
+	return set, true, nil
+}
+
+func loadOrgPointer(repoRoot string) (*OrgRulesPointer, string) {
+	path := filepath.Join(repoRoot, repoConfigFile)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, ""
+		}
+		return nil, OrgConfigUnreadableNotInForce()
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil || raw == nil {
+		return nil, OrgConfigUnreadableNotInForce()
+	}
+	orgRaw, ok := raw["orgRules"]
+	if !ok {
+		return nil, ""
+	}
+	pointer, err := ParseOrgRulesPointer(orgRaw)
+	if err != nil {
+		return nil, OrgPointerNotInForce(err)
+	}
+	return pointer, ""
+}

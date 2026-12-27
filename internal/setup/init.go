@@ -16,6 +16,8 @@ import (
 	"strings"
 
 	"github.com/Spoonsk/promptreceipts/internal/gitutil"
+	"github.com/Spoonsk/promptreceipts/internal/redaction"
+	"github.com/Spoonsk/promptreceipts/internal/rulelayers"
 	"github.com/Spoonsk/promptreceipts/internal/skill"
 	"github.com/Spoonsk/promptreceipts/internal/version"
 )
@@ -84,6 +86,10 @@ type Result struct {
 	Visibility             Visibility
 	RepositoryName         string
 	PublicRepoAcknowledged bool
+	RepoRulesPresent       bool
+	RepoRulesCount         int
+	OrgRulesConfigured     bool
+	OrgRulesInForce        bool
 	Actions                []string
 	Warnings               []string
 }
@@ -91,6 +97,9 @@ type Result struct {
 type plannedAction struct {
 	description string
 	apply       func() error
+	warnOnly    bool
+	onError     func(error)
+	onSuccess   func()
 }
 
 type hookSpec struct {
@@ -398,6 +407,17 @@ func Init(r gitutil.Repo, opts Options) (Result, error) {
 	if err != nil {
 		return res, err
 	}
+	repoRulesSet, repoRulesFound, err := rulelayers.LoadRepoRules(r.Root)
+	if err != nil {
+		return res, fmt.Errorf("committed %s is invalid: %w", rulelayers.RepoRulesFile, err)
+	}
+	res.RepoRulesPresent = repoRulesFound
+	if repoRulesSet != nil {
+		res.RepoRulesCount = repoRulesSet.RuleCount()
+		for _, w := range repoRulesSet.Warnings {
+			res.Warnings = append(res.Warnings, "REPO REDACTION RULES ADVISORY: "+w)
+		}
+	}
 	var desiredAck *publicRepoAcknowledgment
 	if res.Visibility != VisibilityPrivate {
 		expected := identity.DisplayName
@@ -472,13 +492,73 @@ func Init(r gitutil.Repo, opts Options) (Result, error) {
 		actions = append(actions, skillActions...)
 	}
 
+	if cfg.orgRules != nil {
+		res.OrgRulesConfigured = true
+		pointer := *cfg.orgRules
+		common := r.CommonGitDir()
+		if _, existingSet, reason := rulelayers.CheckOrgCache(pointer, common); reason == "" {
+			res.OrgRulesInForce = true
+			if existingSet != nil {
+				for _, w := range existingSet.Warnings {
+					res.Warnings = append(res.Warnings, "ORG REDACTION RULES ADVISORY: "+w)
+				}
+			}
+		} else {
+			var fetchedSet *redaction.RuleSet
+			desc := fmt.Sprintf("fetch org redaction rules from %s (path %s, commit %s) into git-common-dir promptreceipts/%s", pointer.Source, pointer.Path, pointer.Commit, rulelayers.OrgRulesCacheRulesName)
+			actions = append(actions, plannedAction{
+				description: desc,
+				warnOnly:    true,
+				apply: func() error {
+					blob, err := rulelayers.FetchOrgRules(pointer)
+					if err != nil {
+						return err
+					}
+					set, err := redaction.ParseRulesBytes(blob)
+					if err != nil {
+						return fmt.Errorf("rules file failed validation: %w", err)
+					}
+					if err := rulelayers.WriteOrgCache(common, pointer, blob); err != nil {
+						return fmt.Errorf("could not write org rules cache: %w", err)
+					}
+					fetchedSet = set
+					return nil
+				},
+				onSuccess: func() {
+					res.OrgRulesInForce = true
+					if fetchedSet != nil {
+						for _, w := range fetchedSet.Warnings {
+							res.Warnings = append(res.Warnings, "ORG REDACTION RULES ADVISORY: "+w)
+						}
+					}
+				},
+				onError: func(err error) {
+					rulelayers.RemoveOrgCache(common)
+					res.Warnings = append(res.Warnings, rulelayers.OrgNotInForce(pointer, err.Error()))
+				},
+			})
+		}
+	}
+
 	for _, a := range actions {
-		res.Actions = append(res.Actions, a.description)
 		if opts.DryRun {
+			res.Actions = append(res.Actions, a.description)
 			continue
 		}
 		if err := a.apply(); err != nil {
+			if a.warnOnly {
+				if a.onError != nil {
+					a.onError(err)
+				} else {
+					res.Warnings = append(res.Warnings, fmt.Sprintf("%s: %v", a.description, err))
+				}
+				continue
+			}
 			return res, fmt.Errorf("%s: %w", a.description, err)
+		}
+		res.Actions = append(res.Actions, a.description)
+		if a.onSuccess != nil {
+			a.onSuccess()
 		}
 	}
 	return res, nil

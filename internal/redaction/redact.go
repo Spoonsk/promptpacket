@@ -60,10 +60,14 @@ func safeRedact(fn func(string) Result, input string) (res Result, err error) {
 const maxRedactionPasses = 8
 
 func redactText(input string) Result {
+	return redactTextWithRules(input, nil)
+}
+
+func redactTextWithRules(input string, custom []compiledRule) Result {
 	total := map[Type]int{}
 	current := input
 	for pass := 0; pass < maxRedactionPasses; pass++ {
-		res := redactOnce(current)
+		res := redactOnceWithRules(current, custom)
 		for typ, n := range res.Counts {
 			total[typ] += n
 		}
@@ -78,6 +82,10 @@ func redactText(input string) Result {
 }
 
 func redactOnce(input string) Result {
+	return redactOnceWithRules(input, nil)
+}
+
+func redactOnceWithRules(input string, custom []compiledRule) Result {
 	counts := map[Type]int{}
 	if input == "" {
 		return Result{Text: "", Counts: counts}
@@ -87,6 +95,7 @@ func redactOnce(input string) Result {
 	collectKnownFormats(input, &candidates)
 	collectContextKeywords(input, &candidates)
 	collectEntropy(input, &candidates)
+	collectCustomRules(input, custom, &candidates)
 
 	// Order candidates: tier first (all known formats before all context
 	// keywords before all entropy-only strings), then priority, then longest,

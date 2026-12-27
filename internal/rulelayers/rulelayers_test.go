@@ -1,0 +1,552 @@
+package rulelayers
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/Spoonsk/promptreceipts/internal/redaction"
+)
+
+func sha256Pin(data []byte) string {
+	sum := sha256.Sum256(data)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+func validRulesBytes(t *testing.T) []byte {
+	t.Helper()
+	return []byte(`{"schemaVersion":"` + redaction.RulesSchemaVersion + `","rules":[{"id":"acme-internal-token","pattern":"ACME_[A-Za-z0-9]{16,}","type":"token"}]}`)
+}
+
+func validPointer(t *testing.T, rulesBytes []byte) OrgRulesPointer {
+	t.Helper()
+	return OrgRulesPointer{
+		Source: "https://github.com/acme/promptreceipts-rules.git",
+		Path:   "rules.json",
+		Commit: strings.Repeat("a", 40),
+		SHA256: sha256Pin(rulesBytes),
+	}
+}
+
+func TestParseOrgRulesPointerValidation(t *testing.T) {
+	valid := validPointer(t, validRulesBytes(t))
+	good := []string{
+		`{"source":"https://github.com/acme/rules.git","path":"rules.json","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `"}`,
+		`{"source":"https://github.com/acme/rules.git","path":"nested/rules.json","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `"}`,
+		`{"source":"git@github.com:acme/rules.git","path":"rules.json","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `"}`,
+		`{"source":"ssh://git@github.com/acme/rules.git","path":"rules.json","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `"}`,
+		`{"source":"file:///tmp/acme-rules.git","path":"rules.json","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `"}`,
+	}
+	for _, body := range good {
+		if _, err := ParseOrgRulesPointer(json.RawMessage(body)); err != nil {
+			t.Errorf("valid pointer rejected: %v\n%s", err, body)
+		}
+	}
+
+	bad := []struct {
+		name string
+		body string
+		want string
+	}{
+		{"non-object", `[]`, "JSON object"},
+		{"null", `null`, "JSON object"},
+		{"unknown field", `{"source":"https://github.com/acme/rules.git","path":"rules.json","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `","extra":true}`, "unknown field"},
+		{"missing source", `{"path":"rules.json","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `"}`, "source is required"},
+		{"missing path", `{"source":"https://github.com/acme/rules.git","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `"}`, "path is required"},
+		{"missing commit", `{"source":"https://github.com/acme/rules.git","path":"rules.json","sha256":"` + valid.SHA256 + `"}`, "commit must be"},
+		{"missing sha256", `{"source":"https://github.com/acme/rules.git","path":"rules.json","commit":"` + valid.Commit + `"}`, "sha256 must be"},
+		{"trailing data", `{"source":"https://github.com/acme/rules.git","path":"rules.json","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `"} {}`, "trailing"},
+		{"userpass url", `{"source":"https://user:pass@github.com/acme/rules.git","path":"rules.json","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `"}`, "must not embed credentials"},
+		{"token url", `{"source":"https://SECRETTOKEN@github.com/acme/rules.git","path":"rules.json","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `"}`, "must not embed credentials"},
+		{"ssh token user", `{"source":"ssh://SECRETTOKEN@github.com/acme/rules.git","path":"rules.json","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `"}`, "must not embed credentials"},
+		{"scp token user", `{"source":"SECRETTOKEN@github.com:acme/rules.git","path":"rules.json","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `"}`, "must not embed credentials"},
+		{"remote helper", `{"source":"ext::sh-c-id","path":"rules.json","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `"}`, "remote-helper"},
+		{"leading dash", `{"source":"-upload-pack=evil","path":"rules.json","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `"}`, "must not start"},
+		{"bad scheme", `{"source":"ftp://example.com/rules.git","path":"rules.json","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `"}`, "scheme is not allowed"},
+		{"missing host", `{"source":"https:///rules.git","path":"rules.json","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `"}`, "include a host"},
+		{"absolute path", `{"source":"https://github.com/acme/rules.git","path":"/rules.json","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `"}`, "repository-relative"},
+		{"dotdot path", `{"source":"https://github.com/acme/rules.git","path":"a/../rules.json","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `"}`, "clean repository-relative"},
+		{"dot path", `{"source":"https://github.com/acme/rules.git","path":"./rules.json","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `"}`, "clean repository-relative"},
+		{"backslash path", `{"source":"https://github.com/acme/rules.git","path":"dir\\rules.json","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `"}`, "backslashes"},
+		{"colon path", `{"source":"https://github.com/acme/rules.git","path":"dir:rules.json","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `"}`, "must not contain ':'"},
+		{"drive absolute path", `{"source":"https://github.com/acme/rules.git","path":"C:/rules.json","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `"}`, "must not contain ':'"},
+		{"trailing slash path", `{"source":"https://github.com/acme/rules.git","path":"rules/","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `"}`, "must name a file"},
+		{"short commit", `{"source":"https://github.com/acme/rules.git","path":"rules.json","commit":"abc1234","sha256":"` + valid.SHA256 + `"}`, "40-character"},
+		{"uppercase commit", `{"source":"https://github.com/acme/rules.git","path":"rules.json","commit":"` + strings.Repeat("A", 40) + `","sha256":"` + valid.SHA256 + `"}`, "40-character"},
+		{"bad sha prefix", `{"source":"https://github.com/acme/rules.git","path":"rules.json","commit":"` + valid.Commit + `","sha256":"md5:abc"}`, "sha256:"},
+		{"uppercase sha hex", `{"source":"https://github.com/acme/rules.git","path":"rules.json","commit":"` + valid.Commit + `","sha256":"sha256:` + strings.Repeat("A", 64) + `"}`, "sha256:"},
+	}
+	for _, tc := range bad {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseOrgRulesPointer(json.RawMessage(tc.body))
+			if err == nil {
+				t.Fatalf("accepted invalid pointer: %s", tc.body)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error = %q, want %q", err.Error(), tc.want)
+			}
+			for _, secret := range []string{"user:pass", "SECRETTOKEN", "ext::"} {
+				if strings.Contains(err.Error(), secret) {
+					t.Errorf("error echoed sensitive pointer value %q: %q", secret, err.Error())
+				}
+			}
+		})
+	}
+}
+
+func TestOrgCacheWriteVerifyAndFailureReasons(t *testing.T) {
+	rulesBytes := validRulesBytes(t)
+	pointer := validPointer(t, rulesBytes)
+	common := t.TempDir()
+
+	// Missing cache.
+	if _, _, reason := CheckOrgCache(pointer, common); reason != OrgCacheReasonMissing {
+		t.Errorf("missing cache reason = %q, want %q", reason, OrgCacheReasonMissing)
+	}
+
+	// Write and verify.
+	if err := WriteOrgCache(common, pointer, rulesBytes); err != nil {
+		t.Fatalf("WriteOrgCache: %v", err)
+	}
+	rulesPath, metaPath := CachePaths(common)
+	if !strings.HasPrefix(rulesPath, filepath.Join(common, "promptreceipts")) {
+		t.Errorf("cache path not under common git dir promptreceipts/: %s", rulesPath)
+	}
+	metaRaw, err := os.ReadFile(metaPath)
+	if err != nil {
+		t.Fatalf("meta not written: %v", err)
+	}
+	meta, err := parseOrgMeta(metaRaw)
+	if err != nil {
+		t.Fatalf("meta JSON invalid: %v\n%s", err, metaRaw)
+	}
+	if meta.Source != pointer.Source || meta.Path != pointer.Path || meta.Commit != pointer.Commit || meta.SHA256 != pointer.SHA256 {
+		t.Errorf("meta = %+v, want pointer %+v", meta, pointer)
+	}
+	gotBytes, set, reason := CheckOrgCache(pointer, common)
+	if reason != "" || set == nil || string(gotBytes) != string(rulesBytes) {
+		t.Fatalf("CheckOrgCache = reason %q set %v bytes match %v", reason, set != nil, string(gotBytes) == string(rulesBytes))
+	}
+
+	// Stale pin (meta doesn't match committed pointer).
+	stale := pointer
+	stale.Commit = strings.Repeat("b", 40)
+	if _, _, reason := CheckOrgCache(stale, common); reason != OrgCacheReasonStale {
+		t.Errorf("stale pin reason = %q, want %q", reason, OrgCacheReasonStale)
+	}
+
+	// Digest mismatch (tampered cached rules bytes).
+	tampered := append([]byte(nil), rulesBytes...)
+	tampered = append(tampered, '\n')
+	if err := writeFileAtomic(rulesPath, tampered, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, reason := CheckOrgCache(pointer, common); reason != OrgCacheReasonDigest {
+		t.Errorf("digest mismatch reason = %q, want %q", reason, OrgCacheReasonDigest)
+	}
+
+	// Meta invalid (corrupt JSON and unknown field).
+	if err := writeFileAtomic(metaPath, []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, reason := CheckOrgCache(pointer, common); reason != OrgCacheReasonMetaInvalid {
+		t.Errorf("meta invalid reason = %q, want %q", reason, OrgCacheReasonMetaInvalid)
+	}
+	if err := writeFileAtomic(metaPath, []byte(`{"source":"x","path":"y","commit":"z","sha256":"w","extra":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, reason := CheckOrgCache(pointer, common); reason != OrgCacheReasonMetaInvalid {
+		t.Errorf("meta unknown-field reason = %q, want %q", reason, OrgCacheReasonMetaInvalid)
+	}
+
+	// Invalid cached rules content with matching meta/digest is refused.
+	invalidBytes := []byte(`{"schemaVersion":"` + redaction.RulesSchemaVersion + `","rules":[{"id":"broad","pattern":".*","type":"token"}]}`)
+	invalidPointer := pointer
+	invalidPointer.SHA256 = sha256Pin(invalidBytes)
+	metaBytes, _ := json.Marshal(OrgRulesMeta{
+		Source: invalidPointer.Source, Path: invalidPointer.Path,
+		Commit: invalidPointer.Commit, SHA256: invalidPointer.SHA256,
+	})
+	if err := writeFileAtomic(rulesPath, invalidBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFileAtomic(metaPath, metaBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, reason := CheckOrgCache(invalidPointer, common); reason != OrgCacheReasonInvalidRules {
+		t.Errorf("invalid cached rules reason = %q, want %q", reason, OrgCacheReasonInvalidRules)
+	}
+	// WriteOrgCache refuses invalid rules content too.
+	badPointer := pointer
+	badPointer.SHA256 = sha256Pin(invalidBytes)
+	if err := WriteOrgCache(t.TempDir(), badPointer, invalidBytes); err == nil {
+		t.Errorf("WriteOrgCache accepted invalid rules content")
+	}
+}
+
+func writeRepoFile(t *testing.T, root, rel, content string) string {
+	t.Helper()
+	path := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestLoadLayersRepoEnvOrgWarningsAndAdditive(t *testing.T) {
+	t.Setenv(EnvRulesFile, "")
+	repoRule := `{"schemaVersion":"` + redaction.RulesSchemaVersion + `","rules":[{"id":"acme-internal-token","pattern":"ACME_[A-Za-z0-9]{16,}","type":"token"}]}`
+	envRule := `{"schemaVersion":"` + redaction.RulesSchemaVersion + `","rules":[{"id":"local-probe","pattern":"local-probe-[a-z]+","type":"credential"}]}`
+	orgRule := `{"schemaVersion":"` + redaction.RulesSchemaVersion + `","rules":[{"id":"org-probe","pattern":"token-probe-[A-Za-z0-9-]+","type":"password"}]}`
+	builtinInput := "Use ACME_FAKEFAKEFAKEFAKEFAKE and local-probe-aaaa and token-probe-aaaa-aaaa and sk-CORPUSfakekey000000000000000000000000"
+
+	// Repo layer only.
+	root := t.TempDir()
+	common := t.TempDir()
+	writeRepoFile(t, root, RepoRulesFile, repoRule)
+	loaded := Load(root, common)
+	if len(loaded.RuleSets) != 1 || len(loaded.Warnings) != 0 {
+		t.Fatalf("repo-only layers = sets %d warnings %v", len(loaded.RuleSets), loaded.Warnings)
+	}
+	res, err := redaction.RedactWithRules(builtinInput, loaded.RuleSets...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.Text, redaction.Placeholder(redaction.TypeToken)) || !strings.Contains(res.Text, redaction.Placeholder(redaction.TypeAPIKey)) {
+		t.Errorf("repo layer did not apply additively with built-ins: %q", res.Text)
+	}
+
+	// Invalid repo rules: loud value-free warning, built-ins still work.
+	badRoot := t.TempDir()
+	badPatternMarker := "SYNTHETIC_REPO_PATTERN_MARKER_["
+	writeRepoFile(t, badRoot, RepoRulesFile, `{"schemaVersion":"`+redaction.RulesSchemaVersion+`","rules":[{"id":"bad","pattern":"`+badPatternMarker+`","type":"token"}]}`)
+	loadedBad := Load(badRoot, t.TempDir())
+	if len(loadedBad.RuleSets) != 0 {
+		t.Errorf("invalid repo rules loaded: %v", loadedBad.RuleSets)
+	}
+	if len(loadedBad.Warnings) == 0 || !strings.Contains(strings.Join(loadedBad.Warnings, "\n"), "REPO REDACTION RULES ARE NOT IN FORCE") {
+		t.Errorf("invalid repo rules warning missing: %v", loadedBad.Warnings)
+	}
+	if strings.Contains(strings.Join(loadedBad.Warnings, "\n"), badPatternMarker) {
+		t.Errorf("repo warning leaked rule pattern: %v", loadedBad.Warnings)
+	}
+	still, err := redaction.RedactWithRules(builtinInput, loadedBad.RuleSets...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(still.Text, redaction.Placeholder(redaction.TypeAPIKey)) || strings.Contains(still.Text, "sk-CORPUSfakekey") {
+		t.Errorf("built-in redaction weakened when repo rules invalid: %q", still.Text)
+	}
+
+	// Match-nothing repo rules: advisory warning naming id, no pattern echo.
+	advisoryRoot := t.TempDir()
+	neverPattern := "NEVERMATCH_[0-9]{8}"
+	writeRepoFile(t, advisoryRoot, RepoRulesFile, `{"schemaVersion":"`+redaction.RulesSchemaVersion+`","rules":[{"id":"never-matches","pattern":"`+neverPattern+`","type":"secret"}]}`)
+	loadedAdvisory := Load(advisoryRoot, t.TempDir())
+	if len(loadedAdvisory.RuleSets) != 1 || !strings.Contains(strings.Join(loadedAdvisory.Warnings, "\n"), "REPO REDACTION RULES ADVISORY") {
+		t.Errorf("match-nothing repo advisory missing: sets=%d warnings=%v", len(loadedAdvisory.RuleSets), loadedAdvisory.Warnings)
+	}
+	if strings.Contains(strings.Join(loadedAdvisory.Warnings, "\n"), neverPattern) {
+		t.Errorf("advisory warning leaked pattern: %v", loadedAdvisory.Warnings)
+	}
+
+	// Env override adds additively alongside repo rules.
+	envRoot := t.TempDir()
+	envCommon := t.TempDir()
+	writeRepoFile(t, envRoot, RepoRulesFile, repoRule)
+	envPath := writeRepoFile(t, t.TempDir(), "local-rules.json", envRule)
+	t.Setenv(EnvRulesFile, envPath)
+	loadedEnv := Load(envRoot, envCommon)
+	if len(loadedEnv.RuleSets) != 2 {
+		t.Fatalf("repo+env rule sets = %d, want 2 (warnings %v)", len(loadedEnv.RuleSets), loadedEnv.Warnings)
+	}
+	envRes, err := redaction.RedactWithRules("ACME_FAKEFAKEFAKEFAKEFAKE local-probe-aaaa sk-CORPUSfakekey000000000000000000000000", loadedEnv.RuleSets...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(envRes.Text, "ACME_FAKEFAKEFAKEFAKEFAKE") || strings.Contains(envRes.Text, "local-probe-aaaa") || strings.Contains(envRes.Text, "sk-CORPUSfakekey") {
+		t.Errorf("repo+env layering leaked synthetic value: %q", envRes.Text)
+	}
+
+	// Invalid/missing env path warns loudly and does not skip silently.
+	t.Setenv(EnvRulesFile, filepath.Join(t.TempDir(), "does-not-exist.json"))
+	loadedMissingEnv := Load(envRoot, envCommon)
+	joined := strings.Join(loadedMissingEnv.Warnings, "\n")
+	if !strings.Contains(joined, "LOCAL REDACTION RULES ARE NOT IN FORCE") || !strings.Contains(joined, "PROMPTRECEIPTS_RULES_FILE") {
+		t.Errorf("missing env override warning missing: %v", loadedMissingEnv.Warnings)
+	}
+	if len(loadedMissingEnv.RuleSets) != 1 {
+		t.Errorf("missing env override dropped repo layer: sets=%d", len(loadedMissingEnv.RuleSets))
+	}
+
+	// Invalid env rules content warns and is not applied; repo still applied.
+	badEnvPath := writeRepoFile(t, t.TempDir(), "bad-local.json", `{"schemaVersion":"`+redaction.RulesSchemaVersion+`","rules":[{"id":"broad","pattern":".+","type":"token"}]}`)
+	t.Setenv(EnvRulesFile, badEnvPath)
+	loadedBadEnv := Load(envRoot, envCommon)
+	if !strings.Contains(strings.Join(loadedBadEnv.Warnings, "\n"), "LOCAL REDACTION RULES ARE NOT IN FORCE") {
+		t.Errorf("invalid env override warning missing: %v", loadedBadEnv.Warnings)
+	}
+	if len(loadedBadEnv.RuleSets) != 1 {
+		t.Errorf("invalid env override was applied: sets=%d", len(loadedBadEnv.RuleSets))
+	}
+
+	// Org cache layer from committed .promptreceipts.json pointer.
+	orgRoot := t.TempDir()
+	orgCommon := t.TempDir()
+	orgBytes := []byte(orgRule)
+	orgPointer := validPointer(t, orgBytes)
+	orgPointer.Source = "file:///synthetic/org-rules.git"
+	orgPointer.Path = "rules.json"
+	writeRepoFile(t, orgRoot, repoConfigFile, `{"orgRules":{"source":"`+orgPointer.Source+`","path":"`+orgPointer.Path+`","commit":"`+orgPointer.Commit+`","sha256":"`+orgPointer.SHA256+`"}}`)
+	if err := WriteOrgCache(orgCommon, orgPointer, orgBytes); err != nil {
+		t.Fatalf("WriteOrgCache: %v", err)
+	}
+	t.Setenv(EnvRulesFile, "")
+	loadedOrg := Load(orgRoot, orgCommon)
+	if len(loadedOrg.RuleSets) != 1 || len(loadedOrg.Warnings) != 0 {
+		t.Fatalf("org cache layer = sets %d warnings %v", len(loadedOrg.RuleSets), loadedOrg.Warnings)
+	}
+	orgRes, err := redaction.RedactWithRules("token-probe-aaaa-aaaa sk-CORPUSfakekey000000000000000000000000", loadedOrg.RuleSets...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(orgRes.Text, "token-probe-aaaa-aaaa") || strings.Contains(orgRes.Text, "sk-CORPUSfakekey") {
+		t.Errorf("org layer output leaked synthetic value: %q", orgRes.Text)
+	}
+
+	// Digest-mismatched cache at runtime is refused with a loud warning.
+	orgRulesPath, orgMetaPath := CachePaths(orgCommon)
+	cachedBytes, readErr := os.ReadFile(orgRulesPath)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if err := writeFileAtomic(orgRulesPath, append(cachedBytes, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loadedDigest := Load(orgRoot, orgCommon)
+	if len(loadedDigest.RuleSets) != 0 || !strings.Contains(strings.Join(loadedDigest.Warnings, "\n"), "ORG REDACTION RULES ARE NOT IN FORCE") || !strings.Contains(strings.Join(loadedDigest.Warnings, "\n"), "content digest does not match") {
+		t.Errorf("digest-mismatched cache not refused loudly: sets=%d warnings=%v", len(loadedDigest.RuleSets), loadedDigest.Warnings)
+	}
+
+	// Invalid cached rules content at runtime is refused with a loud warning.
+	invalidCached := []byte(`{"schemaVersion":"` + redaction.RulesSchemaVersion + `","rules":[{"id":"broad","pattern":".*","type":"token"}]}`)
+	invalidPointer := orgPointer
+	invalidPointer.SHA256 = sha256Pin(invalidCached)
+	invalidMeta, _ := json.Marshal(OrgRulesMeta{
+		Source: invalidPointer.Source, Path: invalidPointer.Path,
+		Commit: invalidPointer.Commit, SHA256: invalidPointer.SHA256,
+	})
+	if err := writeFileAtomic(orgRulesPath, invalidCached, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFileAtomic(orgMetaPath, invalidMeta, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeRepoFile(t, orgRoot, repoConfigFile, `{"orgRules":{"source":"`+invalidPointer.Source+`","path":"`+invalidPointer.Path+`","commit":"`+invalidPointer.Commit+`","sha256":"`+invalidPointer.SHA256+`"}}`)
+	loadedInvalidOrg := Load(orgRoot, orgCommon)
+	if len(loadedInvalidOrg.RuleSets) != 0 || !strings.Contains(strings.Join(loadedInvalidOrg.Warnings, "\n"), "ORG REDACTION RULES ARE NOT IN FORCE") || !strings.Contains(strings.Join(loadedInvalidOrg.Warnings, "\n"), "valid rules file") {
+		t.Errorf("invalid cached rules not refused loudly: sets=%d warnings=%v", len(loadedInvalidOrg.RuleSets), loadedInvalidOrg.Warnings)
+	}
+
+	// Missing cache + repo rules: org warning loud, repo/built-in still apply.
+	missingRoot := t.TempDir()
+	missingCommon := t.TempDir()
+	writeRepoFile(t, missingRoot, RepoRulesFile, repoRule)
+	writeRepoFile(t, missingRoot, repoConfigFile, `{"orgRules":{"source":"`+orgPointer.Source+`","path":"`+orgPointer.Path+`","commit":"`+orgPointer.Commit+`","sha256":"`+orgPointer.SHA256+`"}}`)
+	loadedMissingOrg := Load(missingRoot, missingCommon)
+	missingWarn := strings.Join(loadedMissingOrg.Warnings, "\n")
+	for _, want := range []string{"ORG REDACTION RULES ARE NOT IN FORCE", orgPointer.Source, orgPointer.Path, orgPointer.Commit} {
+		if !strings.Contains(missingWarn, want) {
+			t.Errorf("missing org cache warning missing %q: %v", want, loadedMissingOrg.Warnings)
+		}
+	}
+	if len(loadedMissingOrg.RuleSets) != 1 {
+		t.Errorf("missing org cache sets = %d, want repo-only 1", len(loadedMissingOrg.RuleSets))
+	}
+	// Warning repeats every load (never silent after first run).
+	again := Load(missingRoot, missingCommon)
+	if len(again.Warnings) == 0 || !strings.Contains(strings.Join(again.Warnings, "\n"), "ORG REDACTION RULES ARE NOT IN FORCE") {
+		t.Errorf("missing org cache warning did not repeat: %v", again.Warnings)
+	}
+	// Repo and built-in rules still apply.
+	stillOrgRes, err := redaction.RedactWithRules("ACME_FAKEFAKEFAKEFAKEFAKE sk-CORPUSfakekey000000000000000000000000", loadedMissingOrg.RuleSets...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stillOrgRes.Text, redaction.Placeholder(redaction.TypeToken)) || !strings.Contains(stillOrgRes.Text, redaction.Placeholder(redaction.TypeAPIKey)) {
+		t.Errorf("missing org cache weakened repo/built-in redaction: %q", stillOrgRes.Text)
+	}
+
+	// Stale pin cache refused with loud warning.
+	staleRoot := t.TempDir()
+	staleCommon := t.TempDir()
+	stalePointer := orgPointer
+	stalePointer.Commit = strings.Repeat("c", 40)
+	writeRepoFile(t, staleRoot, repoConfigFile, `{"orgRules":{"source":"`+stalePointer.Source+`","path":"`+stalePointer.Path+`","commit":"`+stalePointer.Commit+`","sha256":"`+stalePointer.SHA256+`"}}`)
+	if err := WriteOrgCache(staleCommon, orgPointer, orgBytes); err != nil {
+		t.Fatal(err)
+	}
+	loadedStale := Load(staleRoot, staleCommon)
+	if len(loadedStale.RuleSets) != 0 || !strings.Contains(strings.Join(loadedStale.Warnings, "\n"), "stale pin") {
+		t.Errorf("stale cache not refused loudly: sets=%d warnings=%v", len(loadedStale.RuleSets), loadedStale.Warnings)
+	}
+
+	// Malformed pointer (credential-bearing source) warns without echoing value.
+	malformedRoot := t.TempDir()
+	writeRepoFile(t, malformedRoot, repoConfigFile, `{"orgRules":{"source":"https://user:pass@example.com/org/rules.git","path":"rules.json","commit":"`+orgPointer.Commit+`","sha256":"`+orgPointer.SHA256+`"}}`)
+	loadedMalformed := Load(malformedRoot, t.TempDir())
+	malformedWarn := strings.Join(loadedMalformed.Warnings, "\n")
+	if !strings.Contains(malformedWarn, "ORG REDACTION RULES ARE NOT IN FORCE") {
+		t.Errorf("malformed pointer warning missing: %v", loadedMalformed.Warnings)
+	}
+	if strings.Contains(malformedWarn, "user:pass") {
+		t.Errorf("malformed pointer warning echoed credentials: %v", loadedMalformed.Warnings)
+	}
+
+	// Unparseable config warns loudly (org configuration unknown).
+	unparseableRoot := t.TempDir()
+	writeRepoFile(t, unparseableRoot, repoConfigFile, "{not json")
+	loadedUnparseable := Load(unparseableRoot, t.TempDir())
+	if !strings.Contains(strings.Join(loadedUnparseable.Warnings, "\n"), "ORG REDACTION RULES ARE NOT IN FORCE") {
+		t.Errorf("unparseable config warning missing: %v", loadedUnparseable.Warnings)
+	}
+}
+
+func TestLoadEnvOverrideCannotWeakenBuiltins(t *testing.T) {
+	t.Setenv(EnvRulesFile, "")
+	envPath := writeRepoFile(t, t.TempDir(), "overlap-local.json",
+		`{"schemaVersion":"`+redaction.RulesSchemaVersion+`","rules":[{"id":"overlap-sk-token","pattern":"sk-[A-Za-z0-9_]{16,}","type":"token"}]}`)
+	t.Setenv(EnvRulesFile, envPath)
+	loaded := Load(t.TempDir(), t.TempDir())
+	if len(loaded.RuleSets) != 1 {
+		t.Fatalf("env rule set not loaded: sets=%d warnings=%v", len(loaded.RuleSets), loaded.Warnings)
+	}
+	res, err := redaction.RedactWithRules("key sk-CORPUSfakekey000000000000000000000000", loaded.RuleSets...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(res.Text, "sk-CORPUSfakekey") || !strings.Contains(res.Text, "[REDACTED:api-key]") {
+		t.Errorf("built-in api-key not preserved with overlapping env rule: %q", res.Text)
+	}
+	if strings.Contains(res.Text, "[REDACTED:token]") {
+		t.Errorf("env custom overlap retyped built-in api-key: %q", res.Text)
+	}
+}
+
+func TestLoadOrgMatchNothingAdvisory(t *testing.T) {
+	t.Setenv(EnvRulesFile, "")
+	root := t.TempDir()
+	common := t.TempDir()
+	neverPattern := "ORGNEVER_[0-9]{8}"
+	orgBytes := []byte(`{"schemaVersion":"` + redaction.RulesSchemaVersion + `","rules":[{"id":"org-never","pattern":"` + neverPattern + `","type":"secret"}]}`)
+	pointer := validPointer(t, orgBytes)
+	writeRepoFile(t, root, repoConfigFile, `{"orgRules":{"source":"`+pointer.Source+`","path":"`+pointer.Path+`","commit":"`+pointer.Commit+`","sha256":"`+pointer.SHA256+`"}}`)
+	if err := WriteOrgCache(common, pointer, orgBytes); err != nil {
+		t.Fatal(err)
+	}
+	loaded := Load(root, common)
+	if len(loaded.RuleSets) != 1 {
+		t.Fatalf("org match-nothing rules not in force (valid rules still apply): sets=%d warnings=%v", len(loaded.RuleSets), loaded.Warnings)
+	}
+	joined := strings.Join(loaded.Warnings, "\n")
+	if !strings.Contains(joined, "ORG REDACTION RULES ADVISORY") || !strings.Contains(joined, "org-never") {
+		t.Errorf("org match-nothing advisory missing: %v", loaded.Warnings)
+	}
+	if strings.Contains(joined, neverPattern) {
+		t.Errorf("org advisory leaked rule pattern: %v", loaded.Warnings)
+	}
+}
+
+func runGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func newOrgRulesGitFixture(t *testing.T) (source, rulesPath, commit string, rulesBytes []byte) {
+	t.Helper()
+	global := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(global, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	t.Setenv("GIT_TERMINAL_PROMPT", "0")
+	dir := t.TempDir()
+	runGit(t, dir, "init", "-q", "-b", "main")
+	runGit(t, dir, "config", "user.name", "Test User")
+	runGit(t, dir, "config", "user.email", "test@example.com")
+	runGit(t, dir, "config", "commit.gpgsign", "false")
+	rulesBytes = []byte(`{"schemaVersion":"` + redaction.RulesSchemaVersion + `","rules":[{"id":"acme-internal-token","pattern":"ACME_[A-Za-z0-9]{16,}","type":"token"}]}`)
+	writeRepoFile(t, dir, "ops/rules.json", string(rulesBytes))
+	runGit(t, dir, "add", "-A")
+	runGit(t, dir, "commit", "-q", "-m", "synthetic org rules fixture")
+	commit = runGit(t, dir, "rev-parse", "HEAD")
+	return dir, "ops/rules.json", commit, rulesBytes
+}
+
+func TestFetchOrgRulesViaLocalGitFixture(t *testing.T) {
+	sourceDir, relPath, commit, rulesBytes := newOrgRulesGitFixture(t)
+	source := filepath.ToSlash(sourceDir)
+	pointer := OrgRulesPointer{
+		Source: source,
+		Path:   relPath,
+		Commit: commit,
+		SHA256: sha256Pin(rulesBytes),
+	}
+	got, err := FetchOrgRules(pointer)
+	if err != nil {
+		t.Fatalf("FetchOrgRules: %v", err)
+	}
+	if string(got) != string(rulesBytes) {
+		t.Errorf("fetched bytes = %q, want %q", got, rulesBytes)
+	}
+
+	// Download failure (nonexistent source).
+	badSource := pointer
+	badSource.Source = filepath.ToSlash(filepath.Join(t.TempDir(), "missing-rules-repo.git"))
+	if _, err := FetchOrgRules(badSource); err == nil || !strings.Contains(err.Error(), "download failed") {
+		t.Errorf("bad source error = %v, want download failed", err)
+	}
+
+	// Missing pinned commit.
+	badCommit := pointer
+	badCommit.Commit = strings.Repeat("0", 40)
+	if _, err := FetchOrgRules(badCommit); err == nil || !strings.Contains(err.Error(), "pinned commit is not available") {
+		t.Errorf("missing commit error = %v, want pinned commit not available", err)
+	}
+
+	// Missing path at pinned commit.
+	badPath := pointer
+	badPath.Path = "ops/missing.json"
+	if _, err := FetchOrgRules(badPath); err == nil || !strings.Contains(err.Error(), "rules file path was not found") {
+		t.Errorf("missing path error = %v, want rules path not found", err)
+	}
+
+	// Digest mismatch (stale/tampered pin).
+	badDigest := pointer
+	badDigest.SHA256 = "sha256:" + strings.Repeat("0", 64)
+	if _, err := FetchOrgRules(badDigest); err == nil || !strings.Contains(err.Error(), "content digest does not match") {
+		t.Errorf("digest mismatch error = %v, want digest mismatch", err)
+	}
+
+	// Invalid pointer never shells out.
+	badPointer := pointer
+	badPointer.Source = "https://user:pass@example.com/org/rules.git"
+	if _, err := FetchOrgRules(badPointer); err == nil || strings.Contains(err.Error(), "user:pass") {
+		t.Errorf("credential pointer error = %v, want value-free validation error", err)
+	}
+}

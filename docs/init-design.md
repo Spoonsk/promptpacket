@@ -8,7 +8,10 @@ installation and the `reviewSkill` field in committed `.promptreceipts.json`
 are implemented too; see [review.md](review.md). The public-repository lock
 (best-effort visibility detection and typed acknowledgment at init) is
 implemented; see
-[Public-repository lock](#public-repository-lock-implemented). Wrapper/pin
+[Public-repository lock](#public-repository-lock-implemented). Custom
+redaction layers (strict repo rules validation, optional `orgRules` include
+fetch/pin into a common git dir cache) are implemented too; see
+[redaction-rules.md](redaction-rules.md). Wrapper/pin
 installation, ecosystem detection and the remaining repository config pin
 fields remain planned; `init` reports those parts as unimplemented. Items under
 [Open questions](#open-questions) are not decided unless noted.*
@@ -91,6 +94,12 @@ updated through reviewed pull requests like the wrapper pin.
     "acknowledged": true,
     "repository": "owner/repo",
     "risk": "This is a public repository (or its visibility could not be determined): anyone who can read this repository can read the redacted prompts stored in its git notes. Redaction reduces the risk of leaking secrets, but it does not eliminate it."
+  },
+  "orgRules": {
+    "source": "https://github.com/acme/promptreceipts-rules.git",
+    "path": "rules.json",
+    "commit": "0123456789abcdef0123456789abcdef01234567",
+    "sha256": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
   }
 }
 ```
@@ -112,14 +121,29 @@ updated through reviewed pull requests like the wrapper pin.
   repository. A valid committed acknowledgment lets later `init` runs proceed
   without repeating the flag; malformed values fail `init` rather than being
   overwritten.
+- `orgRules` — optional org rules include pointer (`source`, repo-relative
+  `path`, pinned full 40-char lowercase hex `commit`, `sha256:<64 hex>` digest
+  of the rules file bytes). Malformed shape, embedded credentials/userinfo in
+  `source` or bad path/commit/sha256 fail `init` like other config validation.
+  `init` fetches/pins the declarative rules file using the local git executable
+  and existing git credentials into the per-clone common git dir cache
+  (`promptreceipts/org-rules.json` + `org-rules.meta.json`, 0o600, not committed
+  or tracked, shared by worktrees). Fetch/verify/validation failures print a
+  loud `ORG REDACTION RULES ARE NOT IN FORCE` warning and stay warn-only;
+  `--dry-run` plans the fetch/cache action without fetching or writing. See
+  [redaction-rules.md](redaction-rules.md) for layering, format, credentials,
+  fail-loud behavior and rules-file sensitivity cautions.
 
 Current implementation: `init` creates/updates `.promptreceipts.json` to
 manage `reviewSkill` (default `true`; flags override; committed `false` is
-respected) and `publicRepoAcknowledgment`, and preserves any other fields
-present in an existing file. The remaining `version`, `ecosystem` and
-`harnesses` pin fields arrive with wrapper/pin installation; malformed JSON,
-a non-boolean `reviewSkill`, or a malformed `publicRepoAcknowledgment` fails
-`init` rather than being overwritten.
+respected) and `publicRepoAcknowledgment`, validates `orgRules`, validates the
+committed repo rules file `.promptreceipts-rules.json` strictly before applying
+changes (invalid file fails init; match-nothing warns), fetches/pins org rules
+into the common git dir cache, and preserves any other fields present in an
+existing file. The remaining `version`, `ecosystem` and `harnesses` pin fields
+arrive with wrapper/pin installation; malformed JSON, a non-boolean
+`reviewSkill`, a malformed `publicRepoAcknowledgment` or a malformed `orgRules`
+pointer fails `init` rather than being overwritten.
 
 The file has no separate format-version number in v1: the product keeps one
 version number (binary, wrappers, skill), and the config format stays
