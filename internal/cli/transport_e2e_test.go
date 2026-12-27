@@ -856,7 +856,11 @@ func TestE2EAmendAndRebaseKeepNotes(t *testing.T) {
 		t.Fatalf("note1 missing")
 	}
 
-	// Amend without pending: native rewrite following copies the note.
+	// Amend without pending: native rewrite following copies the note. Change
+	// the tree first so the amended commit hash always differs even within the
+	// same timestamp second.
+	r.writeFile("h.txt", "1-amended\n")
+	r.git("add", "-A")
 	res := r.gitRes("commit", "--amend", "--no-edit")
 	if res.code != 0 {
 		t.Fatalf("amend failed: %s", res.stderr)
@@ -943,6 +947,8 @@ func TestE2EAmendWithNewEntriesConcatenates(t *testing.T) {
 	sha := r.commit("Amend base", map[string]string{"c.txt": "1\n"})
 	e2 := e2eEntry("c2", "opencode", "ses_c", 2, "Prompt two", "GPT-4o", "", "gpt-4o")
 	r.writePending(e2)
+	r.writeFile("c.txt", "2\n")
+	r.git("add", "-A")
 	res := r.gitRes("commit", "--amend", "--no-edit")
 	if res.code != 0 {
 		t.Fatalf("amend with pending failed: %s", res.stderr)
