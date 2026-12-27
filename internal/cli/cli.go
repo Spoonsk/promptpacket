@@ -59,7 +59,8 @@ Custom redaction layers (docs/redaction-rules.md): validates committed repo
 rules in .promptreceipts-rules.json strictly before applying changes (an
 invalid file fails init with exit 1; match-nothing rules print a warning),
 validates the optional orgRules include (source, path, pinned full commit SHA,
-sha256 digest) in .promptreceipts.json, and fetches/pins the org rules file via
+sha256 digest; credentials/userinfo and query/fragment tokens are rejected in
+source) in .promptreceipts.json, and fetches/pins the org rules file via
 the local git executable and existing git credentials into the per-clone
 common git dir cache (promptreceipts/org-rules.json + org-rules.meta.json; not
 committed). Org fetch/verify/validation failures print a loud
@@ -198,11 +199,13 @@ Output is value-free: per-sample placeholder type counts and per-rule matched
 ids/counts, plus flags for rules that matched every sample or no sample. Raw
 sample prompt text is never echoed.
 
-Validation rejects unknown fields, wrong/missing schemaVersion, missing/null
-rules array, malformed/duplicate rule ids, invalid or empty-string-matching
-regexps, unknown placeholder types, over-limit files/rules and patterns that
-match every fixed validation probe (match-everything error). Patterns that
-match no probe are accepted with a match-nothing advisory warning.
+Validation rejects unknown fields, duplicate JSON object keys at any nesting
+level, wrong/missing schemaVersion, missing/null rules array,
+malformed/duplicate rule ids, invalid or empty-string-match/zero-width regexps
+(for example .*, a*, \b, \B, ^, $), unknown placeholder types, over-limit
+files/rules and patterns that match every fixed validation probe
+(match-everything error). Patterns that match no probe are accepted with a
+match-nothing advisory warning.
 
 Exit codes: 0 valid rules and samples evaluated (including match-nothing
 advisory flags), 1 invalid rules file or unreadable/empty sample input, 2
@@ -737,7 +740,7 @@ func runRulesTest(args []string, stdout, stderr io.Writer) int {
 	}
 	data, err := os.ReadFile(samplesPath)
 	if err != nil {
-		fmt.Fprintf(stderr, "%s rules test: reading samples file: %v\n", binaryName, err)
+		fmt.Fprintf(stderr, "%s rules test: samples file could not be read (missing or inaccessible)\n", binaryName)
 		return 1
 	}
 	samples := parseRuleSamples(data)

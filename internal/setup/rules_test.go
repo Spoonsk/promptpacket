@@ -130,12 +130,15 @@ func TestInitValidatesCommittedRepoRules(t *testing.T) {
 		name    string
 		content string
 		want    string
+		forbid  []string
 	}{
-		{"malformed JSON", "{not json", "strict JSON"},
-		{"match-everything", `{"schemaVersion":"` + redaction.RulesSchemaVersion + `","rules":[{"id":"broad","pattern":".+","type":"token"}]}`, "match-everything"},
-		{"unknown type", `{"schemaVersion":"` + redaction.RulesSchemaVersion + `","rules":[{"id":"bad-type","pattern":"ACME_[A-Za-z0-9]{16,}","type":"customer"}]}`, "unknown placeholder type"},
-		{"unknown field", `{"schemaVersion":"` + redaction.RulesSchemaVersion + `","rules":[{"id":"typo","pattern":"ACME_[A-Za-z0-9]{16,}","type":"token","extra":true}]}`, "unknown field"},
-		{"duplicate id", `{"schemaVersion":"` + redaction.RulesSchemaVersion + `","rules":[{"id":"dup","pattern":"ACME_[A-Za-z0-9]{16,}","type":"token"},{"id":"dup","pattern":"token-probe-[A-Za-z0-9-]+","type":"token"}]}`, "duplicate rule id"},
+		{"malformed JSON", "{not json", "strict JSON", nil},
+		{"match-everything", `{"schemaVersion":"` + redaction.RulesSchemaVersion + `","rules":[{"id":"broad","pattern":".+","type":"token"}]}`, "match-everything", nil},
+		{"duplicate root key marker", `{"schemaVersion":"` + redaction.RulesSchemaVersion + `","MARKER_INIT_DUP":1,"MARKER_INIT_DUP":2,"rules":[]}`, "duplicate JSON object key", []string{"MARKER_INIT_DUP"}},
+		{"duplicate rule field", `{"schemaVersion":"` + redaction.RulesSchemaVersion + `","rules":[{"id":"dupfield","pattern":"ACME_[A-Za-z0-9]{16,}","pattern":"token-probe-[A-Za-z0-9-]+","type":"token"}]}`, "duplicate JSON object key", nil},
+		{"unknown type marker", `{"schemaVersion":"` + redaction.RulesSchemaVersion + `","rules":[{"id":"bad-type","pattern":"ACME_[A-Za-z0-9]{16,}","type":"MARKER_INIT_TYPE"}]}`, "unknown placeholder type", []string{"MARKER_INIT_TYPE"}},
+		{"unknown field marker", `{"schemaVersion":"` + redaction.RulesSchemaVersion + `","rules":[{"id":"typo","pattern":"ACME_[A-Za-z0-9]{16,}","type":"token","MARKER_INIT_FIELD":true}]}`, "unknown field", []string{"MARKER_INIT_FIELD"}},
+		{"duplicate id", `{"schemaVersion":"` + redaction.RulesSchemaVersion + `","rules":[{"id":"dup","pattern":"ACME_[A-Za-z0-9]{16,}","type":"token"},{"id":"dup","pattern":"token-probe-[A-Za-z0-9-]+","type":"token"}]}`, "duplicate rule id", nil},
 	}
 	for _, tc := range invalidCases {
 		t.Run("invalid repo rules fail init before changes: "+tc.name, func(t *testing.T) {
@@ -148,6 +151,11 @@ func TestInitValidatesCommittedRepoRules(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("init error = %q, want %q", err.Error(), tc.want)
+			}
+			for _, marker := range tc.forbid {
+				if strings.Contains(err.Error(), marker) {
+					t.Errorf("init error echoed untrusted marker %q: %q", marker, err.Error())
+				}
 			}
 			if _, statErr := os.Stat(filepath.Join(repo.Root, repoConfigFile)); !os.IsNotExist(statErr) {
 				t.Errorf("config written despite invalid repo rules (err=%v)", statErr)
@@ -174,14 +182,19 @@ func TestInitMalformedOrgRulesPointerFailsBeforeChanges(t *testing.T) {
 		{"non-object", `{"orgRules":[]}`, "orgRules"},
 		{"missing field", `{"orgRules":{"source":"https://github.com/acme/rules.git","path":"rules.json","commit":"` + strings.Repeat("a", 40) + `"}}`, "sha256"},
 		{"credential URL", `{"orgRules":{"source":"https://user:pass@github.com/acme/rules.git","path":"rules.json","commit":"` + strings.Repeat("a", 40) + `","sha256":"sha256:` + strings.Repeat("a", 64) + `"}}`, "must not embed credentials"},
+		{"query credential source", `{"orgRules":{"source":"https://github.com/acme/rules.git?token=MARKER_INIT_QUERY","path":"rules.json","commit":"` + strings.Repeat("a", 40) + `","sha256":"sha256:` + strings.Repeat("a", 64) + `"}}`, "query string or fragment"},
+		{"fragment credential source", `{"orgRules":{"source":"https://github.com/acme/rules.git#MARKER_INIT_FRAGMENT","path":"rules.json","commit":"` + strings.Repeat("a", 40) + `","sha256":"sha256:` + strings.Repeat("a", 64) + `"}}`, "query string or fragment"},
 		{"short commit", `{"orgRules":{"source":"https://github.com/acme/rules.git","path":"rules.json","commit":"abc123","sha256":"sha256:` + strings.Repeat("a", 64) + `"}}`, "40-character"},
-		{"unknown field", `{"orgRules":{"source":"https://github.com/acme/rules.git","path":"rules.json","commit":"` + strings.Repeat("a", 40) + `","sha256":"sha256:` + strings.Repeat("a", 64) + `","extra":1}}`, "unknown field"},
+		{"unknown field marker", `{"orgRules":{"source":"https://github.com/acme/rules.git","path":"rules.json","commit":"` + strings.Repeat("a", 40) + `","sha256":"sha256:` + strings.Repeat("a", 64) + `","MARKER_INIT_ORG_FIELD":1}}`, "unknown field"},
+		{"duplicate pointer field marker", `{"orgRules":{"source":"https://github.com/acme/rules.git","path":"rules.json","commit":"` + strings.Repeat("a", 40) + `","sha256":"sha256:` + strings.Repeat("a", 64) + `","MARKER_INIT_DUP":1,"MARKER_INIT_DUP":2}}`, "duplicate JSON object key"},
+		{"duplicate config root key", `{"orgRules":{"source":"https://github.com/acme/rules.git","path":"rules.json","commit":"` + strings.Repeat("a", 40) + `","sha256":"sha256:` + strings.Repeat("a", 64) + `"},"MARKER_INIT_ROOT_DUP":1,"MARKER_INIT_ROOT_DUP":2}`, "duplicate JSON object key"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := newTempRepo(t)
 			exe := setupTestExe(t)
 			writeSetupFile(t, repo.Root, repoConfigFile, tc.body)
+			before, _ := os.ReadFile(filepath.Join(repo.Root, repoConfigFile))
 			_, err := Init(repo, Options{Executable: exe, Version: "v0.1.0", VisibilityDetector: staticVisibility(VisibilityPrivate)})
 			if err == nil {
 				t.Fatalf("malformed orgRules did not fail init")
@@ -189,8 +202,12 @@ func TestInitMalformedOrgRulesPointerFailsBeforeChanges(t *testing.T) {
 			if !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("init error = %q, want %q", err.Error(), tc.want)
 			}
-			if strings.Contains(err.Error(), "user:pass") {
-				t.Errorf("init error echoed credentials: %q", err.Error())
+			if strings.Contains(err.Error(), "user:pass") || strings.Contains(err.Error(), "MARKER_") {
+				t.Errorf("init error echoed credentials/untrusted marker: %q", err.Error())
+			}
+			after, _ := os.ReadFile(filepath.Join(repo.Root, repoConfigFile))
+			if string(after) != string(before) {
+				t.Errorf("config changed despite malformed orgRules")
 			}
 			hooksDir, _ := repo.HooksDir()
 			for _, hook := range []string{"commit-msg", "post-commit", "pre-push"} {

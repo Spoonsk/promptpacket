@@ -13,7 +13,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"os"
 	"os/exec"
@@ -23,6 +22,7 @@ import (
 	"time"
 
 	"github.com/Spoonsk/promptreceipts/internal/redaction"
+	"github.com/Spoonsk/promptreceipts/internal/strictjson"
 )
 
 const (
@@ -32,8 +32,15 @@ const (
 	// OrgRulesCacheMetaName is the cache metadata file recording the pinned
 	// pointer (source, path, commit, sha256) the cached rules came from.
 	OrgRulesCacheMetaName = "org-rules.meta.json"
+)
 
-	orgFetchTimeout = 30 * time.Second
+// Fetch defaults/seams (package vars so tests can bound the timeout without
+// waiting 30 seconds).
+var (
+	orgFetchTimeout   = 30 * time.Second
+	orgFetchWaitDelay = 2 * time.Second
+	orgGitExecutable  = "git"
+	orgGitPrefixArgs  []string
 )
 
 // OrgRulesPointer is the committed include pointer under the top-level
@@ -66,15 +73,9 @@ func ParseOrgRulesPointer(raw json.RawMessage) (*OrgRulesPointer, error) {
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return nil, errors.New("orgRules must be a JSON object with source, path, commit and sha256 strings")
 	}
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	dec.DisallowUnknownFields()
 	var p OrgRulesPointer
-	if err := dec.Decode(&p); err != nil {
+	if err := strictjson.Decode(trimmed, &p); err != nil {
 		return nil, fmt.Errorf("orgRules is malformed: %v", err)
-	}
-	var trailing json.RawMessage
-	if err := dec.Decode(&trailing); err != io.EOF {
-		return nil, errors.New("orgRules is malformed: unexpected trailing data")
 	}
 	if err := p.Validate(); err != nil {
 		return nil, err
@@ -115,6 +116,12 @@ func validateOrgSource(source string) error {
 		if r <= 0x20 || r == 0x7f {
 			return errors.New("orgRules.source must not contain whitespace or control characters")
 		}
+	}
+	// Query strings and fragments are rejected outright: source is committed
+	// config and printed in init/warning banners, so credential-like query
+	// parameters or fragment tokens must never be embedded in it.
+	if strings.ContainsAny(source, "?#") {
+		return errors.New("orgRules.source must not include a query string or fragment (never embed credentials in source)")
 	}
 	// Reject git remote-helper syntax (ext::, fd::, ...) so a committed
 	// pointer can never cause local command execution through git helpers.
@@ -260,15 +267,9 @@ func parseOrgMeta(data []byte) (OrgRulesMeta, error) {
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return OrgRulesMeta{}, errors.New("metadata is not a JSON object")
 	}
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	dec.DisallowUnknownFields()
 	var meta OrgRulesMeta
-	if err := dec.Decode(&meta); err != nil {
+	if err := strictjson.Decode(trimmed, &meta); err != nil {
 		return OrgRulesMeta{}, err
-	}
-	var trailing json.RawMessage
-	if err := dec.Decode(&trailing); err != io.EOF {
-		return OrgRulesMeta{}, errors.New("metadata has trailing data")
 	}
 	if meta.Source == "" || meta.Path == "" || meta.Commit == "" || meta.SHA256 == "" {
 		return OrgRulesMeta{}, errors.New("metadata is missing required fields")
@@ -381,8 +382,14 @@ func FetchOrgRules(pointer OrgRulesPointer) ([]byte, error) {
 	defer cancel()
 
 	run := func(args ...string) ([]byte, error) {
-		cmd := exec.CommandContext(ctx, "git", args...)
+		allArgs := make([]string, 0, len(orgGitPrefixArgs)+len(args))
+		allArgs = append(allArgs, orgGitPrefixArgs...)
+		allArgs = append(allArgs, args...)
+		cmd := exec.CommandContext(ctx, orgGitExecutable, allArgs...)
 		cmd.Dir = tmp
+		// Bound how long Wait waits on stdout/stderr pipes still held by
+		// killed git child processes (for example git-remote-https helpers).
+		cmd.WaitDelay = orgFetchWaitDelay
 		env := make([]string, 0, len(os.Environ())+1)
 		for _, kv := range os.Environ() {
 			key := kv
@@ -400,7 +407,7 @@ func FetchOrgRules(pointer OrgRulesPointer) ([]byte, error) {
 		cmd.Stderr = &stderr
 		err := cmd.Run()
 		if err != nil && ctx.Err() != nil {
-			return nil, &OrgFetchError{Reason: "git command timed out after 30 seconds"}
+			return nil, &OrgFetchError{Reason: fmt.Sprintf("git command timed out after %s", orgFetchTimeout)}
 		}
 		if err != nil {
 			return nil, &OrgFetchError{Reason: "git command failed"}
@@ -421,7 +428,7 @@ func FetchOrgRules(pointer OrgRulesPointer) ([]byte, error) {
 	); err != nil {
 		reason := "download failed (git fetch failed; check network access and git credentials for the source)"
 		if strings.Contains(err.Error(), "timed out") {
-			reason = "download failed (git fetch timed out after 30 seconds; check network access and git credentials for the source)"
+			reason = fmt.Sprintf("download failed (git fetch timed out after %s; check network access and git credentials for the source)", orgFetchTimeout)
 		}
 		return nil, &OrgFetchError{Reason: reason}
 	}

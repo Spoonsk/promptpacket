@@ -160,6 +160,32 @@ func TestE2ERulesTestInvalidInputsExitCodes(t *testing.T) {
 		t.Errorf("invalid rules stderr leaked pattern or sample: %q", res.stderr)
 	}
 
+	// Duplicate-key and untrusted-value marker cases stay value-free.
+	for _, tc := range []struct {
+		name   string
+		body   string
+		want   string
+		forbid []string
+	}{
+		{"duplicate root key", `{"schemaVersion":"promptreceipts-rules/0.1","MARKER_CLI_DUP":1,"MARKER_CLI_DUP":2,"rules":[]}`, "duplicate JSON object key", []string{"MARKER_CLI_DUP"}},
+		{"unknown field", `{"schemaVersion":"promptreceipts-rules/0.1","rules":[],"MARKER_CLI_FIELD":1}`, "unknown field", []string{"MARKER_CLI_FIELD"}},
+		{"unknown type", `{"schemaVersion":"promptreceipts-rules/0.1","rules":[{"id":"acme","pattern":"ACME_[A-Za-z0-9]{16,}","type":"MARKER_CLI_TYPE"}]}`, "unknown placeholder type", []string{"MARKER_CLI_TYPE"}},
+	} {
+		path := writeE2EFile(t, dir, tc.name+".json", tc.body)
+		res := runCmdE2E(t, e2eBinary, dir, env, nil, "rules", "test", path, goodSamples)
+		if res.code != 1 || res.stdout != "" {
+			t.Errorf("%s = code %d stdout %q stderr %q, want exit 1 with empty stdout", tc.name, res.code, res.stdout, res.stderr)
+		}
+		if !strings.Contains(res.stderr, tc.want) {
+			t.Errorf("%s stderr missing %q: %q", tc.name, tc.want, res.stderr)
+		}
+		for _, marker := range tc.forbid {
+			if strings.Contains(res.stderr, marker) || strings.Contains(res.stdout, marker) {
+				t.Errorf("%s leaked untrusted marker %q: stdout %q stderr %q", tc.name, marker, res.stdout, res.stderr)
+			}
+		}
+	}
+
 	// Match-everything rule rejected at rules test (exit 1).
 	matchAll := writeE2EFile(t, dir, "matchall.json", `{"schemaVersion":"promptreceipts-rules/0.1","rules":[{"id":"broad","pattern":".+","type":"token"}]}`)
 	res = runCmdE2E(t, e2eBinary, dir, env, nil, "rules", "test", matchAll, goodSamples)
@@ -167,20 +193,26 @@ func TestE2ERulesTestInvalidInputsExitCodes(t *testing.T) {
 		t.Errorf("match-everything = code %d stderr %q, want exit 1 match-everything error", res.code, res.stderr)
 	}
 
-	// Missing rules file, missing samples file, and empty/blank samples all exit 1.
-	missing := filepath.Join(dir, "missing.json")
+	// Missing rules file (path contains a marker), missing samples file, and
+	// empty/blank samples all exit 1; raw OS/path details are not echoed.
+	missingMarker := "MARKER_MISSING_RULES_PATH"
+	missing := filepath.Join(dir, missingMarker+".json")
 	emptySamples := writeE2EFile(t, dir, "empty.txt", "\r\n\r\n   \n")
 	for _, tc := range []struct {
-		name string
-		args []string
+		name   string
+		args   []string
+		forbid string
 	}{
-		{"missing rules file", []string{"rules", "test", missing, goodSamples}},
-		{"missing samples file", []string{"rules", "test", goodRules, filepath.Join(dir, "no-samples.txt")}},
-		{"empty samples after blank skip", []string{"rules", "test", goodRules, emptySamples}},
+		{"missing rules file", []string{"rules", "test", missing, goodSamples}, missingMarker},
+		{"missing samples file", []string{"rules", "test", goodRules, filepath.Join(dir, "MARKER_MISSING_SAMPLES.txt")}, "MARKER_MISSING_SAMPLES"},
+		{"empty samples after blank skip", []string{"rules", "test", goodRules, emptySamples}, ""},
 	} {
 		res := runCmdE2E(t, e2eBinary, dir, env, nil, tc.args...)
 		if res.code != 1 || res.stdout != "" {
 			t.Errorf("%s = code %d stdout %q stderr %q, want exit 1 with empty stdout", tc.name, res.code, res.stdout, res.stderr)
+		}
+		if tc.forbid != "" && strings.Contains(res.stderr, tc.forbid) {
+			t.Errorf("%s stderr leaked path marker %q: %q", tc.name, tc.forbid, res.stderr)
 		}
 	}
 }

@@ -35,7 +35,8 @@ regexps only):
 ```
 
 - Strict decoding: unknown fields are rejected (catches typos in security
-  rules), the root must be a JSON object, `schemaVersion` must be
+  rules), duplicate JSON object keys at any nesting level are rejected (no
+  last-wins acceptance), the root must be a JSON object, `schemaVersion` must be
   `promptreceipts-rules/0.1`, and `rules` must be a present JSON array (an empty
   array is valid as a no-op; missing or `null` is rejected).
 - Limits: file at most 1 MiB, at most 512 rules, rule `id` 1–128 characters
@@ -45,8 +46,9 @@ regexps only):
   stored in log entries, and appears only in validation/advisory diagnostics
   and `rules test` output.
 - `pattern` is a Go RE2 regexp (`regexp.Compile`). Invalid syntax and patterns
-  that can match the empty string (`.*`, `a*`, pure zero-width assertions) are
-  rejected because a zero-length match cannot redact anything.
+  that can match the empty string (`.*`, `a*`, pure zero-width assertions such
+  as `\b`, `\B`, `^`, `$`) are rejected because a zero-length match cannot
+  redact anything.
 - `type` must be in the controlled placeholder vocabulary
   (`redaction.KnownTypes()` / `IsKnownType`), including the generic `secret`.
   Unknown or custom type labels are rejected; the placeholder emitted is still
@@ -57,7 +59,9 @@ regexps only):
   rule matching **no** probe is a **match-nothing advisory warning** (the file
   still loads; verify intent with `promptreceipts rules test`).
 - Validation/error/warning messages are value-free: they name a rule id and a
-  reason category, never the rule pattern text or any credential.
+  reason category, never the rule pattern text, untrusted `type`/field values,
+  raw decoder output or raw OS/path error lines; paths are preserved only where
+  safe and expected.
 
 Custom matches never span into or mangle an existing `[REDACTED:<type>]`
 placeholder: placeholder tokens are treated as atomic and any custom match
@@ -113,8 +117,10 @@ All four fields are required non-empty strings:
   SSH SCP-like `git@host:path` source, or a local path. **Credentials must
   never be embedded in `source`:** `https://user:pass@...` and token-only
   userinfo (`https://token@...`, `ssh://token@...`, `token@host:path`) are
-  rejected so secrets cannot be committed in config. Git remote-helper
-  specifications (`ext::...`) and leading-dash values are rejected too.
+  rejected so secrets cannot be committed in config. Query strings and
+  fragments are rejected outright too (no `?token=...` or `#...` source), and
+  git remote-helper specifications (`ext::...`) and leading-dash values are
+  rejected.
 - `path` — repository-relative forward-slash path to the rules file. Absolute
   paths, backslashes, `:`, empty/`.`/`..` segments and directory paths are
   rejected.
@@ -123,7 +129,8 @@ All four fields are required non-empty strings:
 - `sha256` — `sha256:<64 lowercase hex>` of the exact rules file bytes; verified
   on fetch and again against the cache at runtime.
 
-A malformed `orgRules` pointer (shape/type/format/credential-in-source) fails
+A malformed `orgRules` pointer (shape/type/format/unknown field/duplicate JSON
+object key/embedded credential/userinfo or query/fragment in `source`) fails
 `init` like other committed-config validation.
 
 ### Credentials for fetching
@@ -132,9 +139,20 @@ A malformed `orgRules` pointer (shape/type/format/credential-in-source) fails
 developer already has configured for git — the existing git credential helper,
 SSH agent/keys, or CI `GIT_ASKPASS` / a narrowly-scoped token supplied through
 the credential helper or environment for the rules repository. Do not put a
-token or password in `source` or anywhere in committed config. Fetch invocations
-use an argument slice (no shell), `GIT_TERMINAL_PROMPT=0` to avoid interactive
-hangs, and a bounded ~30 second timeout.
+token or password in `source`, query parameters/fragments or anywhere in
+committed config. Fetch invocations use an argument slice (no shell),
+`GIT_TERMINAL_PROMPT=0` to avoid interactive HTTPS prompts, and a bounded ~30
+second timeout; a bounded wait timer (`WaitDelay`) also prevents a killed git
+child process holding stdout/stderr pipes (for example a remote helper) from
+hanging the init run.
+
+SSH fetches must be non-interactive: use an SSH agent/key (or configure
+`BatchMode=yes` for the host, for example via ssh config or
+`GIT_SSH_COMMAND="ssh -o BatchMode=yes"`) so SSH cannot prompt for a passphrase
+or host-key confirmation; `GIT_TERMINAL_PROMPT=0` covers HTTPS terminal prompts
+but does not make `ssh` itself batch mode. If SSH cannot authenticate
+non-interactively, the fetch fails and the loud warning below reports that org
+rules are not in force.
 
 ### Fetch, pin and cache behavior
 
@@ -152,7 +170,8 @@ Normal `init`:
 
    - `<git-common-dir>/promptreceipts/org-rules.json` (rules bytes, 0o600)
    - `<git-common-dir>/promptreceipts/org-rules.meta.json` (meta JSON storing
-     `source`, `path`, `commit`, `sha256`)
+     `source`, `path`, `commit`, `sha256`; strict duplicate-key/unknown-field
+     validation)
 
 If an already-valid cache matches the pointer, `init` needs no fetch (idempotent
 rerun). `--dry-run` does not fetch or write the cache; it plans the org
@@ -170,8 +189,10 @@ ORG REDACTION RULES ARE NOT IN FORCE: org rules source "..." path "rules.json" c
 Failure modes covered: network/auth/fetch error, pinned commit missing, rules
 path missing, sha256 digest mismatch/stale pin, invalid rules file. On failure
 no cache is installed; any stale cache is removed. Warnings name only source,
-path, commit and a reason category — never credentials, raw git stderr or rule
-pattern text.
+path, commit and a reason category — never credentials, query/fragment tokens,
+raw git stderr, rule pattern text, untrusted field values or raw OS/path error
+lines. Source is validated to have no embedded userinfo/query/fragment before
+it can appear in a banner or init action.
 
 At runtime (every hook/redaction invocation), if `.promptreceipts.json` has
 `orgRules` but the cache/meta is missing, stale (meta does not match the

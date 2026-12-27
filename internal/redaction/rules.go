@@ -2,13 +2,13 @@ package redaction
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"regexp"
 	"strings"
+
+	"github.com/Spoonsk/promptreceipts/internal/strictjson"
 )
 
 // Custom redaction rules (issue #14) are a declarative, additive layer on top
@@ -130,15 +130,9 @@ func ParseRulesBytes(data []byte) (*RuleSet, error) {
 	if trimmed[0] != '{' {
 		return nil, errors.New("rules file must be a JSON object")
 	}
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	dec.DisallowUnknownFields()
 	var doc rulesDocument
-	if err := dec.Decode(&doc); err != nil {
+	if err := strictjson.Decode(trimmed, &doc); err != nil {
 		return nil, fmt.Errorf("rules file is not valid strict JSON: %v", err)
-	}
-	var trailing json.RawMessage
-	if err := dec.Decode(&trailing); err != io.EOF {
-		return nil, errors.New("rules file has unexpected trailing data after its JSON object")
 	}
 	if doc.SchemaVersion != RulesSchemaVersion {
 		return nil, fmt.Errorf("rules file schemaVersion must be %q", RulesSchemaVersion)
@@ -157,16 +151,16 @@ func ParseRulesBytes(data []byte) (*RuleSet, error) {
 	}
 	seenIDs := make(map[string]struct{}, len(rules))
 	for i, r := range rules {
-		label := ruleLabel(i, r.ID)
 		if r.ID == "" {
-			return nil, fmt.Errorf("%s: id is required and must be non-empty", label)
+			return nil, fmt.Errorf("rules[%d]: id is required and must be non-empty", i)
 		}
 		if len(r.ID) > MaxRuleIDLength {
-			return nil, fmt.Errorf("%s: id exceeds the maximum length of %d characters", label, MaxRuleIDLength)
+			return nil, fmt.Errorf("rules[%d]: id exceeds the maximum length of %d characters", i, MaxRuleIDLength)
 		}
 		if !reRuleID.MatchString(r.ID) {
-			return nil, fmt.Errorf("%s: id must match [A-Za-z0-9][A-Za-z0-9_.-]*", label)
+			return nil, fmt.Errorf("rules[%d]: id must match [A-Za-z0-9][A-Za-z0-9_.-]*", i)
 		}
+		label := ruleLabel(i, r.ID)
 		if _, dup := seenIDs[r.ID]; dup {
 			return nil, fmt.Errorf("%s: duplicate rule id", label)
 		}
@@ -192,7 +186,9 @@ func ParseRulesBytes(data []byte) (*RuleSet, error) {
 			return nil, fmt.Errorf("%s: type is required and must be a known placeholder type", label)
 		}
 		if !IsKnownType(r.Type) {
-			return nil, fmt.Errorf("%s: unknown placeholder type %q (must be one of %s)", label, r.Type, knownTypesList())
+			// Do not echo the untrusted type value: it is a free-form JSON
+			// field value and errors/warnings are value-free.
+			return nil, fmt.Errorf("%s: unknown placeholder type (must be one of %s)", label, knownTypesList())
 		}
 
 		probeMatches := 0
@@ -220,7 +216,7 @@ func ParseRulesBytes(data []byte) (*RuleSet, error) {
 }
 
 func ruleLabel(index int, id string) string {
-	if id != "" {
+	if id != "" && len(id) <= MaxRuleIDLength && reRuleID.MatchString(id) {
 		return fmt.Sprintf("rules[%d] (id %q)", index, id)
 	}
 	return fmt.Sprintf("rules[%d]", index)
@@ -252,11 +248,15 @@ func matchesZeroLength(re *regexp.Regexp) bool {
 }
 
 // LoadRulesFile reads, size-checks, parses and validates one rules file. File
-// errors and validation errors are value-free (never echo a rule pattern).
+// errors and validation errors are value-free: they never echo a rule pattern,
+// untrusted field values or raw OS/path error lines.
 func LoadRulesFile(path string) (*RuleSet, error) {
 	info, err := os.Stat(path)
 	if err != nil {
-		return nil, fmt.Errorf("rules file could not be read: %v", err)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, errors.New("rules file could not be read (file not found)")
+		}
+		return nil, errors.New("rules file could not be read (inaccessible)")
 	}
 	if info.IsDir() {
 		return nil, errors.New("rules file path is a directory")
@@ -266,7 +266,7 @@ func LoadRulesFile(path string) (*RuleSet, error) {
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("rules file could not be read: %v", err)
+		return nil, errors.New("rules file could not be read")
 	}
 	if len(data) > MaxRulesFileBytes {
 		return nil, fmt.Errorf("rules file exceeds the maximum size of %d bytes", MaxRulesFileBytes)

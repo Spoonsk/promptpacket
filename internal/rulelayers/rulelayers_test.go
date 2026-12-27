@@ -7,8 +7,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Spoonsk/promptreceipts/internal/redaction"
 )
@@ -55,7 +57,12 @@ func TestParseOrgRulesPointerValidation(t *testing.T) {
 	}{
 		{"non-object", `[]`, "JSON object"},
 		{"null", `null`, "JSON object"},
-		{"unknown field", `{"source":"https://github.com/acme/rules.git","path":"rules.json","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `","extra":true}`, "unknown field"},
+		{"unknown field marker", `{"source":"https://github.com/acme/rules.git","path":"rules.json","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `","MARKER_UNKNOWN_FIELD":true}`, "unknown field"},
+		{"duplicate source key", `{"source":"https://github.com/acme/rules.git","source":"https://github.com/acme/other.git","path":"rules.json","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `"}`, "duplicate JSON object key"},
+		{"duplicate commit key", `{"source":"https://github.com/acme/rules.git","path":"rules.json","commit":"` + valid.Commit + `","commit":"` + strings.Repeat("b", 40) + `","sha256":"` + valid.SHA256 + `"}`, "duplicate JSON object key"},
+		{"duplicate marker key", `{"source":"https://github.com/acme/rules.git","path":"rules.json","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `","MARKER_DUP_KEY":1,"MARKER_DUP_KEY":2}`, "duplicate JSON object key"},
+		{"query credential source", `{"source":"https://github.com/acme/rules.git?token=MARKER_QUERY_TOKEN","path":"rules.json","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `"}`, "query string or fragment"},
+		{"fragment credential source", `{"source":"https://github.com/acme/rules.git#MARKER_FRAGMENT_TOKEN","path":"rules.json","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `"}`, "query string or fragment"},
 		{"missing source", `{"path":"rules.json","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `"}`, "source is required"},
 		{"missing path", `{"source":"https://github.com/acme/rules.git","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `"}`, "path is required"},
 		{"missing commit", `{"source":"https://github.com/acme/rules.git","path":"rules.json","sha256":"` + valid.SHA256 + `"}`, "commit must be"},
@@ -90,9 +97,9 @@ func TestParseOrgRulesPointerValidation(t *testing.T) {
 			if !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("error = %q, want %q", err.Error(), tc.want)
 			}
-			for _, secret := range []string{"user:pass", "SECRETTOKEN", "ext::"} {
+			for _, secret := range []string{"user:pass", "SECRETTOKEN", "ext::", "MARKER_"} {
 				if strings.Contains(err.Error(), secret) {
-					t.Errorf("error echoed sensitive pointer value %q: %q", secret, err.Error())
+					t.Errorf("error echoed sensitive/untrusted pointer value %q: %q", secret, err.Error())
 				}
 			}
 		})
@@ -114,6 +121,17 @@ func TestOrgCacheWriteVerifyAndFailureReasons(t *testing.T) {
 		t.Fatalf("WriteOrgCache: %v", err)
 	}
 	rulesPath, metaPath := CachePaths(common)
+	if runtime.GOOS != "windows" {
+		for _, p := range []string{rulesPath, metaPath} {
+			info, statErr := os.Stat(p)
+			if statErr != nil {
+				t.Fatalf("stat cache file %s: %v", p, statErr)
+			}
+			if perm := info.Mode().Perm(); perm != 0o600 {
+				t.Errorf("cache file %s mode = %o, want 600", filepath.Base(p), perm)
+			}
+		}
+	}
 	if !strings.HasPrefix(rulesPath, filepath.Join(common, "promptreceipts")) {
 		t.Errorf("cache path not under common git dir promptreceipts/: %s", rulesPath)
 	}
@@ -162,6 +180,12 @@ func TestOrgCacheWriteVerifyAndFailureReasons(t *testing.T) {
 	}
 	if _, _, reason := CheckOrgCache(pointer, common); reason != OrgCacheReasonMetaInvalid {
 		t.Errorf("meta unknown-field reason = %q, want %q", reason, OrgCacheReasonMetaInvalid)
+	}
+	if err := writeFileAtomic(metaPath, []byte(`{"source":"x","source":"y","path":"y","commit":"z","sha256":"w"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, reason := CheckOrgCache(pointer, common); reason != OrgCacheReasonMetaInvalid {
+		t.Errorf("meta duplicate-key reason = %q, want %q", reason, OrgCacheReasonMetaInvalid)
 	}
 
 	// Invalid cached rules content with matching meta/digest is refused.
@@ -277,11 +301,15 @@ func TestLoadLayersRepoEnvOrgWarningsAndAdditive(t *testing.T) {
 	}
 
 	// Invalid/missing env path warns loudly and does not skip silently.
-	t.Setenv(EnvRulesFile, filepath.Join(t.TempDir(), "does-not-exist.json"))
+	envPathMarker := "MARKER_ENV_MISSING_PATH"
+	t.Setenv(EnvRulesFile, filepath.Join(t.TempDir(), envPathMarker+".json"))
 	loadedMissingEnv := Load(envRoot, envCommon)
 	joined := strings.Join(loadedMissingEnv.Warnings, "\n")
 	if !strings.Contains(joined, "LOCAL REDACTION RULES ARE NOT IN FORCE") || !strings.Contains(joined, "PROMPTRECEIPTS_RULES_FILE") {
 		t.Errorf("missing env override warning missing: %v", loadedMissingEnv.Warnings)
+	}
+	if strings.Contains(joined, envPathMarker) {
+		t.Errorf("env warning leaked raw path marker: %v", loadedMissingEnv.Warnings)
 	}
 	if len(loadedMissingEnv.RuleSets) != 1 {
 		t.Errorf("missing env override dropped repo layer: sets=%d", len(loadedMissingEnv.RuleSets))
@@ -462,6 +490,128 @@ func TestLoadOrgMatchNothingAdvisory(t *testing.T) {
 	}
 	if strings.Contains(joined, neverPattern) {
 		t.Errorf("org advisory leaked rule pattern: %v", loaded.Warnings)
+	}
+}
+
+func TestLoadRuntimeWarningsNeverEchoUntrustedMarkers(t *testing.T) {
+	t.Setenv(EnvRulesFile, "")
+
+	// Repo rules with unknown field / unknown type markers: loud warning but no marker echo.
+	repoMarkers := []string{
+		`{"schemaVersion":"` + redaction.RulesSchemaVersion + `","rules":[],"MARKER_REPO_ROOT_FIELD":1}`,
+		`{"schemaVersion":"` + redaction.RulesSchemaVersion + `","rules":[{"id":"acme","pattern":"ACME_[A-Za-z0-9]{16,}","type":"MARKER_REPO_TYPE"}]}`,
+	}
+	for _, body := range repoMarkers {
+		root := t.TempDir()
+		writeRepoFile(t, root, RepoRulesFile, body)
+		loaded := Load(root, t.TempDir())
+		joined := strings.Join(loaded.Warnings, "\n")
+		if !strings.Contains(joined, "REPO REDACTION RULES ARE NOT IN FORCE") {
+			t.Errorf("repo invalid marker warning missing: %v", loaded.Warnings)
+		}
+		if strings.Contains(joined, "MARKER_") {
+			t.Errorf("repo warning echoed untrusted marker: %v", loaded.Warnings)
+		}
+	}
+
+	// Env override with unknown type marker: loud warning, no marker echo.
+	envRoot := t.TempDir()
+	envPath := writeRepoFile(t, t.TempDir(), "env-bad.json",
+		`{"schemaVersion":"`+redaction.RulesSchemaVersion+`","rules":[{"id":"local","pattern":"ACME_[A-Za-z0-9]{16,}","type":"MARKER_ENV_TYPE"}]}`)
+	t.Setenv(EnvRulesFile, envPath)
+	loadedEnv := Load(envRoot, t.TempDir())
+	envJoined := strings.Join(loadedEnv.Warnings, "\n")
+	if !strings.Contains(envJoined, "LOCAL REDACTION RULES ARE NOT IN FORCE") {
+		t.Errorf("env invalid marker warning missing: %v", loadedEnv.Warnings)
+	}
+	if strings.Contains(envJoined, "MARKER_") {
+		t.Errorf("env warning echoed untrusted marker: %v", loadedEnv.Warnings)
+	}
+	t.Setenv(EnvRulesFile, "")
+
+	// Org pointer unknown field / query-credential markers: loud warning, no marker echo.
+	orgPointerMarkers := []string{
+		`{"orgRules":{"source":"https://github.com/acme/rules.git","path":"rules.json","commit":"` + strings.Repeat("a", 40) + `","sha256":"sha256:` + strings.Repeat("b", 64) + `","MARKER_ORG_FIELD":1}}`,
+		`{"orgRules":{"source":"https://github.com/acme/rules.git?token=MARKER_ORG_QUERY","path":"rules.json","commit":"` + strings.Repeat("a", 40) + `","sha256":"sha256:` + strings.Repeat("b", 64) + `"}}`,
+		`{"orgRules":{"source":"https://github.com/acme/rules.git#MARKER_ORG_FRAGMENT","path":"rules.json","commit":"` + strings.Repeat("a", 40) + `","sha256":"sha256:` + strings.Repeat("b", 64) + `"}}`,
+	}
+	for _, cfgBody := range orgPointerMarkers {
+		root := t.TempDir()
+		writeRepoFile(t, root, repoConfigFile, cfgBody)
+		loaded := Load(root, t.TempDir())
+		joined := strings.Join(loaded.Warnings, "\n")
+		if !strings.Contains(joined, "ORG REDACTION RULES ARE NOT IN FORCE") {
+			t.Errorf("org malformed pointer warning missing: %v", loaded.Warnings)
+		}
+		if strings.Contains(joined, "MARKER_") {
+			t.Errorf("org pointer warning echoed untrusted marker: %v", loaded.Warnings)
+		}
+	}
+}
+
+func TestStubGitHelperForFetchTimeout(t *testing.T) {
+	if os.Getenv("PROMPTRECEIPTS_STUB_GIT") == "" {
+		return
+	}
+	if os.Getenv("PROMPTRECEIPTS_STUB_GIT_CHILD") != "" {
+		time.Sleep(1800 * time.Millisecond)
+		os.Exit(0)
+	}
+	args := make([]string, 0, len(os.Args))
+	for _, a := range os.Args[1:] {
+		if strings.HasPrefix(a, "-test.") {
+			continue
+		}
+		args = append(args, a)
+	}
+	if len(args) == 0 {
+		os.Exit(2)
+	}
+	switch args[0] {
+	case "init":
+		os.Exit(0)
+	case "fetch":
+		child := exec.Command(os.Args[0], "-test.run=TestStubGitHelperForFetchTimeout", "child-sleep")
+		child.Env = append(os.Environ(), "PROMPTRECEIPTS_STUB_GIT_CHILD=1")
+		child.Stdout = os.Stdout
+		child.Stderr = os.Stderr
+		_ = child.Start()
+		time.Sleep(10 * time.Second)
+		os.Exit(0)
+	default:
+		os.Exit(3)
+	}
+}
+
+func TestFetchOrgRulesTimeoutIsBoundedWithPipeHoldingChild(t *testing.T) {
+	oldTimeout := orgFetchTimeout
+	oldWait := orgFetchWaitDelay
+	oldExe := orgGitExecutable
+	oldPrefix := orgGitPrefixArgs
+	t.Cleanup(func() {
+		orgFetchTimeout = oldTimeout
+		orgFetchWaitDelay = oldWait
+		orgGitExecutable = oldExe
+		orgGitPrefixArgs = oldPrefix
+	})
+	orgFetchTimeout = 1 * time.Second
+	orgFetchWaitDelay = 100 * time.Millisecond
+	orgGitExecutable = os.Args[0]
+	orgGitPrefixArgs = []string{"-test.run=TestStubGitHelperForFetchTimeout"}
+	t.Setenv("PROMPTRECEIPTS_STUB_GIT", "1")
+
+	pointer := validPointer(t, validRulesBytes(t))
+	start := time.Now()
+	_, err := FetchOrgRules(pointer)
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("hanging stub git fetch succeeded")
+	}
+	if !strings.Contains(err.Error(), "timed out") || !strings.Contains(err.Error(), "download failed") {
+		t.Errorf("timeout error = %q, want bounded download failure/timed out", err.Error())
+	}
+	if elapsed > 1600*time.Millisecond {
+		t.Errorf("timeout not bounded with pipe-holding child: elapsed %s", elapsed)
 	}
 }
 

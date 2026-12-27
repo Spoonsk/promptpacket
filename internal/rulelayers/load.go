@@ -2,12 +2,14 @@ package rulelayers
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 
 	"github.com/Spoonsk/promptreceipts/internal/gitutil"
 	"github.com/Spoonsk/promptreceipts/internal/redaction"
+	"github.com/Spoonsk/promptreceipts/internal/strictjson"
 )
 
 const (
@@ -93,7 +95,7 @@ func LoadRepoRules(repoRoot string) (set *redaction.RuleSet, found bool, err err
 		if os.IsNotExist(statErr) {
 			return nil, false, nil
 		}
-		return nil, false, fmt.Errorf("could not access %s: %v", RepoRulesFile, statErr)
+		return nil, false, errors.New("committed repository rules file could not be accessed")
 	}
 	set, err = redaction.LoadRulesFile(path)
 	if err != nil {
@@ -112,6 +114,9 @@ func loadOrgPointer(repoRoot string) (*OrgRulesPointer, string) {
 		return nil, OrgConfigUnreadableNotInForce()
 	}
 	var raw map[string]json.RawMessage
+	if err := strictjson.ValidateObject(data); err != nil {
+		return nil, OrgConfigUnreadableNotInForce()
+	}
 	if err := json.Unmarshal(data, &raw); err != nil || raw == nil {
 		return nil, OrgConfigUnreadableNotInForce()
 	}

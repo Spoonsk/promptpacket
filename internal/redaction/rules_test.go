@@ -3,6 +3,8 @@ package redaction
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -61,36 +63,48 @@ func TestParseRulesStrictRejections(t *testing.T) {
 	huge := `{"schemaVersion":"` + RulesSchemaVersion + `","rules":[],"pad":"` + strings.Repeat("x", MaxRulesFileBytes) + `"}`
 	badRegexPattern := "SYNTHETIC_SECRET_PATTERN_XYZ_["
 	cases := []struct {
-		name string
-		body string
-		want string
+		name   string
+		body   string
+		want   string
+		forbid []string
 	}{
-		{"empty file", "", "empty"},
-		{"non-object array", "[]", "JSON object"},
-		{"non-object null", "null", "JSON object"},
-		{"missing schemaVersion", `{"rules":[]}`, "schemaVersion"},
-		{"wrong schemaVersion", `{"schemaVersion":"promptreceipts-rules/9.9","rules":[]}`, "schemaVersion"},
-		{"missing rules", `{"schemaVersion":"` + RulesSchemaVersion + `"}`, "rules field is required"},
-		{"null rules", `{"schemaVersion":"` + RulesSchemaVersion + `","rules":null}`, "rules field is required"},
-		{"rules wrong type", `{"schemaVersion":"` + RulesSchemaVersion + `","rules":{}}`, "JSON"},
-		{"unknown root field", `{"schemaVersion":"` + RulesSchemaVersion + `","rules":[],"extra":true}`, "unknown field"},
-		{"unknown rule field", rulesJSON(`[{"id":"acme","pattern":"ACME_[A-Za-z0-9]{16,}","type":"token","extra":1}]`), "unknown field"},
-		{"trailing data", rulesJSON(`[`+validRule+`]`) + ` {}`, "trailing data"},
-		{"duplicate id", rulesJSON(`[` + validRule + `,{"id":"acme","pattern":"token-probe-[A-Za-z0-9-]+","type":"token"}]`), "duplicate rule id"},
-		{"missing id", rulesJSON(`[{"pattern":"ACME_[A-Za-z0-9]{16,}","type":"token"}]`), "id is required"},
-		{"bad id space", rulesJSON(`[{"id":"bad id","pattern":"ACME_[A-Za-z0-9]{16,}","type":"token"}]`), "id must match"},
-		{"bad id leading dash", rulesJSON(`[{"id":"-bad","pattern":"ACME_[A-Za-z0-9]{16,}","type":"token"}]`), "id must match"},
-		{"id too long", rulesJSON(`[{"id":"` + tooLongID + `","pattern":"ACME_[A-Za-z0-9]{16,}","type":"token"}]`), "maximum length"},
-		{"missing pattern", rulesJSON(`[{"id":"acme","type":"token"}]`), "pattern is required"},
-		{"pattern too long", rulesJSON(`[{"id":"acme","pattern":"` + tooLongPattern + `","type":"token"}]`), "maximum length"},
-		{"invalid regexp", rulesJSON(`[{"id":"acme","pattern":"` + badRegexPattern + `","type":"token"}]`), "invalid regular expression syntax"},
-		{"matches empty", rulesJSON(`[{"id":"acme","pattern":"a*","type":"token"}]`), "empty string"},
-		{"matches everything dot", rulesJSON(`[{"id":"acme","pattern":".+","type":"token"}]`), "match-everything"},
-		{"matches everything class", rulesJSON(`[{"id":"acme","pattern":"[A-Za-z0-9._-]+","type":"token"}]`), "match-everything"},
-		{"missing type", rulesJSON(`[{"id":"acme","pattern":"ACME_[A-Za-z0-9]{16,}"}]`), "type is required"},
-		{"unknown type", rulesJSON(`[{"id":"acme","pattern":"ACME_[A-Za-z0-9]{16,}","type":"customer-label"}]`), "unknown placeholder type"},
-		{"too many rules", manyRules(MaxCustomRules + 1), "maximum is"},
-		{"too large file", huge, "maximum size"},
+		{"empty file", "", "empty", nil},
+		{"non-object array", "[]", "JSON object", nil},
+		{"non-object null", "null", "JSON object", nil},
+		{"missing schemaVersion", `{"rules":[]}`, "schemaVersion", nil},
+		{"wrong schemaVersion", `{"schemaVersion":"promptreceipts-rules/9.9","rules":[]}`, "schemaVersion", nil},
+		{"missing rules", `{"schemaVersion":"` + RulesSchemaVersion + `"}`, "rules field is required", nil},
+		{"null rules", `{"schemaVersion":"` + RulesSchemaVersion + `","rules":null}`, "rules field is required", nil},
+		{"rules wrong type", `{"schemaVersion":"` + RulesSchemaVersion + `","rules":{}}`, "JSON", nil},
+		{"rules wrong type marker", `{"schemaVersion":"` + RulesSchemaVersion + `","rules":"MARKER_WRONG_RULES_TYPE"}`, "JSON", []string{"MARKER_WRONG_RULES_TYPE"}},
+		{"unknown root field", `{"schemaVersion":"` + RulesSchemaVersion + `","rules":[],"extra":true}`, "unknown field", nil},
+		{"unknown root field marker", `{"schemaVersion":"` + RulesSchemaVersion + `","rules":[],"MARKER_UNKNOWN_ROOT_FIELD":1}`, "unknown field", []string{"MARKER_UNKNOWN_ROOT_FIELD"}},
+		{"unknown rule field", rulesJSON(`[{"id":"acme","pattern":"ACME_[A-Za-z0-9]{16,}","type":"token","extra":1}]`), "unknown field", nil},
+		{"unknown rule field marker", rulesJSON(`[{"id":"acme","pattern":"ACME_[A-Za-z0-9]{16,}","type":"token","MARKER_UNKNOWN_RULE_FIELD":1}]`), "unknown field", []string{"MARKER_UNKNOWN_RULE_FIELD"}},
+		{"trailing data", rulesJSON(`[`+validRule+`]`) + ` {}`, "trailing data", nil},
+		{"duplicate root schemaVersion key", `{"schemaVersion":"` + RulesSchemaVersion + `","schemaVersion":"` + RulesSchemaVersion + `","rules":[]}`, "duplicate JSON object key", nil},
+		{"duplicate root rules key", `{"schemaVersion":"` + RulesSchemaVersion + `","rules":[],"rules":[` + validRule + `]}`, "duplicate JSON object key", nil},
+		{"duplicate rule id field", rulesJSON(`[{"id":"acme","id":"other","pattern":"ACME_[A-Za-z0-9]{16,}","type":"token"}]`), "duplicate JSON object key", nil},
+		{"duplicate rule pattern field", rulesJSON(`[{"id":"acme","pattern":"ACME_[A-Za-z0-9]{16,}","pattern":"token-probe-[A-Za-z0-9-]+","type":"token"}]`), "duplicate JSON object key", nil},
+		{"duplicate rule type field", rulesJSON(`[{"id":"acme","pattern":"ACME_[A-Za-z0-9]{16,}","type":"token","type":"secret"}]`), "duplicate JSON object key", nil},
+		{"duplicate marker key", rulesJSON(`[{"id":"acme","pattern":"ACME_[A-Za-z0-9]{16,}","type":"token","MARKER_DUP_KEY":1,"MARKER_DUP_KEY":2}]`), "duplicate JSON object key", []string{"MARKER_DUP_KEY"}},
+		{"duplicate id", rulesJSON(`[` + validRule + `,{"id":"acme","pattern":"token-probe-[A-Za-z0-9-]+","type":"token"}]`), "duplicate rule id", nil},
+		{"missing id", rulesJSON(`[{"pattern":"ACME_[A-Za-z0-9]{16,}","type":"token"}]`), "id is required", nil},
+		{"bad id space", rulesJSON(`[{"id":"bad id","pattern":"ACME_[A-Za-z0-9]{16,}","type":"token"}]`), "id must match", nil},
+		{"bad id leading dash", rulesJSON(`[{"id":"-bad","pattern":"ACME_[A-Za-z0-9]{16,}","type":"token"}]`), "id must match", nil},
+		{"bad id marker value not echoed", rulesJSON(`[{"id":"MARKER BAD ID","pattern":"ACME_[A-Za-z0-9]{16,}","type":"token"}]`), "id must match", []string{"MARKER BAD ID"}},
+		{"id too long", rulesJSON(`[{"id":"` + tooLongID + `","pattern":"ACME_[A-Za-z0-9]{16,}","type":"token"}]`), "maximum length", nil},
+		{"missing pattern", rulesJSON(`[{"id":"acme","type":"token"}]`), "pattern is required", nil},
+		{"pattern too long", rulesJSON(`[{"id":"acme","pattern":"` + tooLongPattern + `","type":"token"}]`), "maximum length", nil},
+		{"invalid regexp", rulesJSON(`[{"id":"acme","pattern":"` + badRegexPattern + `","type":"token"}]`), "invalid regular expression syntax", []string{badRegexPattern}},
+		{"matches empty", rulesJSON(`[{"id":"acme","pattern":"a*","type":"token"}]`), "empty string", nil},
+		{"matches everything dot", rulesJSON(`[{"id":"acme","pattern":".+","type":"token"}]`), "match-everything", nil},
+		{"matches everything class", rulesJSON(`[{"id":"acme","pattern":"[A-Za-z0-9._-]+","type":"token"}]`), "match-everything", nil},
+		{"missing type", rulesJSON(`[{"id":"acme","pattern":"ACME_[A-Za-z0-9]{16,}"}]`), "type is required", nil},
+		{"unknown type", rulesJSON(`[{"id":"acme","pattern":"ACME_[A-Za-z0-9]{16,}","type":"customer-label"}]`), "unknown placeholder type", nil},
+		{"unknown type marker", rulesJSON(`[{"id":"acme","pattern":"ACME_[A-Za-z0-9]{16,}","type":"MARKER_UNTRUSTED_TYPE"}]`), "unknown placeholder type", []string{"MARKER_UNTRUSTED_TYPE"}},
+		{"too many rules", manyRules(MaxCustomRules + 1), "maximum is", nil},
+		{"too large file", huge, "maximum size", nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -104,10 +118,73 @@ func TestParseRulesStrictRejections(t *testing.T) {
 			if strings.Contains(err.Error(), badRegexPattern) {
 				t.Errorf("error leaked raw pattern text: %q", err.Error())
 			}
+			for _, marker := range tc.forbid {
+				if strings.Contains(err.Error(), marker) {
+					t.Errorf("error echoed untrusted marker %q: %q", marker, err.Error())
+				}
+			}
 		})
 	}
 	if _, err := ParseRulesBytes([]byte(manyRules(MaxCustomRules))); err != nil {
 		t.Errorf("max rules count rejected: %v", err)
+	}
+}
+
+func TestParseRulesZeroWidthAssertionPatterns(t *testing.T) {
+	// Pure zero-width assertion patterns cannot redact (zero-length matches)
+	// and are rejected as empty-string matches; a pattern using a boundary plus
+	// a real literal (which matches probe #2) remains valid.
+	rejected := []string{`\\b`, `\\B`, `^`, `$`, `(?m)^`, `(?m)$`, `foo|`, `a?`, `(?i)`}
+	for _, pat := range rejected {
+		t.Run(pat, func(t *testing.T) {
+			body := `{"schemaVersion":"` + RulesSchemaVersion + `","rules":[{"id":"zero","pattern":"` + pat + `","type":"token"}]}`
+			if _, err := ParseRulesBytes([]byte(body)); err == nil {
+				t.Fatalf("zero-width/empty-match pattern %q accepted", pat)
+			} else if !strings.Contains(err.Error(), "empty string") {
+				t.Errorf("pattern %q error = %q, want empty-string rejection", pat, err.Error())
+			}
+		})
+	}
+	if _, err := ParseRulesBytes([]byte(`{"schemaVersion":"` + RulesSchemaVersion + `","rules":[{"id":"anchored","pattern":"\\bACME","type":"token"}]}`)); err != nil {
+		t.Errorf("pattern with zero-width assertion plus literal rejected: %v", err)
+	}
+}
+
+func TestLoadRulesFileErrorsAreValueFree(t *testing.T) {
+	marker := "MARKER_UNTRUSTED_PATH_123"
+	missing := filepath.Join(t.TempDir(), marker+".json")
+	if _, err := LoadRulesFile(missing); err == nil {
+		t.Fatal("missing rules file accepted")
+	} else {
+		if !strings.Contains(err.Error(), "could not be read") {
+			t.Errorf("missing file error = %q, want fixed reason category", err.Error())
+		}
+		if strings.Contains(err.Error(), marker) || strings.Contains(err.Error(), filepath.Dir(missing)) {
+			t.Errorf("missing file error leaked raw path/OS detail: %q", err.Error())
+		}
+	}
+	dir := filepath.Join(t.TempDir(), marker)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadRulesFile(dir); err == nil {
+		t.Fatal("directory rules path accepted")
+	} else if strings.Contains(err.Error(), marker) {
+		t.Errorf("directory error leaked path: %q", err.Error())
+	}
+	invalidBody := `{"schemaVersion":"` + RulesSchemaVersion + `","rules":[{"id":"acme","pattern":"ACME_[A-Za-z0-9]{16,}","type":"MARKER_FILE_TYPE"}]}`
+	invalidPath := filepath.Join(t.TempDir(), marker+"-invalid.json")
+	if err := os.WriteFile(invalidPath, []byte(invalidBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadRulesFile(invalidPath); err == nil {
+		t.Fatal("invalid rules file accepted")
+	} else {
+		for _, forbid := range []string{marker, "MARKER_FILE_TYPE"} {
+			if strings.Contains(err.Error(), forbid) {
+				t.Errorf("invalid rules error leaked marker %q: %q", forbid, err.Error())
+			}
+		}
 	}
 }
 
