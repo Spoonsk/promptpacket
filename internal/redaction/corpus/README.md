@@ -109,6 +109,28 @@ counts and the count of synthetic literals that survived (never the literals).
 Extra placeholder types or counts beyond the expectation do not fail a case:
 aggressive redaction is allowed to mangle more.
 
+### Idempotence contract
+
+`Redact` is idempotent: `Redact(Redact(x)) == Redact(x)` and a second pass
+inserts zero placeholders (the corpus test verifies this across every case,
+and `FuzzRedactIdempotent` checks it). Recall-first applies at the placeholder
+boundary:
+
+- a standalone high-entropy opaque token adjacent to an existing placeholder
+  (space, newline, quote, `=`, angle-bracket, or immediate) is always redacted,
+  never exempted;
+- an ambiguous opaque assignment-key prefix immediately before `=` plus an
+  existing placeholder is redacted as `[REDACTED:secret]` in the same pass as
+  its value, so no later pass re-redacts a raw key prefix;
+- clean structured sensitive keys (`APP_DB_PASSWORD_PROD_2026_R8K4M2=`,
+  `DB-PASSWORD-2026-X9K4=`, `_API_KEY_2026_R8K4M2=`,
+  `longNumberedPassword2026=`, lowercase concatenated keyword+suffix keys,
+  etc.) are exempted from second-pass key-prefix redaction and stay unchanged.
+
+No idempotence exception is needed: where a raw key prefix and a standalone
+opaque token are indistinguishable, redaction happens on the first pass
+(over-redaction is acceptable) rather than leaving a raw high-entropy token.
+
 ### Near-miss acceptable-loss semantics
 
 A near-miss case has `acceptableLoss: true` and a `near-misses/<shape>`
@@ -179,13 +201,15 @@ Secret-bearing categories (catch rates are reported per exact category):
   `DBPASSWORD`, `DBHOST`, `SECRETKEY`, `CLIENTSECRET`), long numbered key
   idempotence (`env-dump/long-numbered`), key-style idempotence
   (`env-dump/key-style`: uppercase/mixed hyphenated, leading underscore,
-  camelCase/mixed-case)
+  camelCase/mixed-case, lowercase concatenated/keyword-embedded keys with
+  numeric/letter suffixes)
 - `tool-output/env` — `printenv`, `docker inspect`, `curl -v` headers, npmrc
   auth token, `npm config set ...:_authToken`
 - `base64/opaque` — standalone base64, hex blob, base64 in JSON, data URI,
   opaque tokens adjacent to existing placeholders (space/newline/quote/`=`/
-  angle), including keyword-containing or `KEY`-ending opaque tokens that must
-  still redact
+  angle), including keyword-containing or `KEY`-ending opaque tokens and opaque
+  tokens ending sensitive keywords (`password`, `secret`, etc.) before
+  `=[placeholder]` that must still redact
 - `context-keyword` — natural phrases, query parameters, raw auth headers
 - `context-keyword/hyphenated-phrase` — hyphenated natural-language phrases
   (`db-password is …`, `x-api-key is …`, `service-secret/username/host is …`)
@@ -195,7 +219,9 @@ Secret-bearing categories (catch rates are reported per exact category):
   `: is`, `for <label> is`, `to <label> is`, `for <label>:`) and
   parenthesized/quoted/curly-quoted parenthetical values across keyword types;
   unquoted multi-word passphrase values are redacted through the end of the
-  clause/line (recall-first); when existing placeholders appear on the line,
+  clause/line (recall-first); phrase values starting with `#` or `# ` after a
+  colon connector are redacted (assignment-style `KEY: # comment` still keeps
+  comment + next-line behavior); when existing placeholders appear on the line,
   raw text before and after them is redacted while the placeholders stay
   intact (idempotent)
 - `context-keyword/assignment` — sensitive assignments on the same line after

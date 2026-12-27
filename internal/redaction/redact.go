@@ -32,8 +32,13 @@ type span struct {
 // input alongside an error: on error Result is zero (empty Text) and the
 // caller must not store input (warn loudly, attach nothing).
 //
-// Redact is deterministic and stateless; calling it on already-redacted text
-// is a no-op.
+// Redact is deterministic and stateless. It is idempotent:
+// Redact(Redact(x)) == Redact(x), with a second pass inserting zero
+// placeholders. Recall-first applies at the placeholder boundary: a
+// high-entropy opaque token immediately before an existing placeholder is
+// always redacted, and an ambiguous opaque assignment-key prefix is redacted
+// in the same first pass as its value so the output is stable rather than
+// exempted; clean structured sensitive keys remain no-op on later passes.
 func Redact(input string) (Result, error) {
 	return safeRedact(redactText, input)
 }

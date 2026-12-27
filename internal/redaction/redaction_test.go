@@ -1327,6 +1327,182 @@ func TestClassifyKeyConcatenatedAndAuthorization(t *testing.T) {
 	}
 }
 
+func TestRedactReviewCycleFiveShapes(t *testing.T) {
+	tests := []struct {
+		name       string
+		in         string
+		want       string
+		wantCounts map[Type]int
+	}{
+		{
+			name:       "phrase-hash-value-after-colon-connector",
+			in:         "The password is: #syntheticpass1",
+			want:       "The password is: [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "phrase-hash-space-value-after-colon-connector",
+			in:         "The password is: # synthetic pass2",
+			want:       "The password is: [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "phrase-spaced-colon-hash-value",
+			in:         "the password is : # synthetic pass3.",
+			want:       "the password is : [REDACTED:password].",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "hyphenated-phrase-hash-value-after-colon",
+			in:         "x-api-key is: #syntheticapikey1",
+			want:       "x-api-key is: [REDACTED:api-key]",
+			wantCounts: map[Type]int{TypeAPIKey: 1},
+		},
+		{
+			name:       "opaque-uppercase-token-ending-password-before-placeholder",
+			in:         "ABCDEF0123456789PASSWORD=[REDACTED:password]",
+			want:       "[REDACTED:secret][REDACTED:password]",
+			wantCounts: map[Type]int{TypeSecret: 1},
+		},
+		{
+			name:       "opaque-dashed-token-ending-secret-before-placeholder",
+			in:         "abc-def-123456-secret=[REDACTED:password]",
+			want:       "[REDACTED:secret][REDACTED:password]",
+			wantCounts: map[Type]int{TypeSecret: 1},
+		},
+		{
+			name:       "opaque-mixed-token-ending-password-before-placeholder",
+			in:         "Xk9Qm2Vr7pT4Lw8Zb3Nc6Hd1Password=[REDACTED:password]",
+			want:       "[REDACTED:secret][REDACTED:password]",
+			wantCounts: map[Type]int{TypeSecret: 1},
+		},
+		{
+			name:       "clean-realistic-key-assignment-stays-noop",
+			in:         "APP_DB_PASSWORD_PROD=[REDACTED:password]",
+			want:       "APP_DB_PASSWORD_PROD=[REDACTED:password]",
+			wantCounts: map[Type]int{},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Redact(tt.in)
+			if err != nil {
+				t.Fatalf("Redact(%q) error = %v", tt.in, err)
+			}
+			if got.Text != tt.want {
+				t.Fatalf("Redact(%q)\n got: %q\nwant: %q", tt.in, got.Text, tt.want)
+			}
+			if !reflect.DeepEqual(got.Counts, tt.wantCounts) {
+				t.Fatalf("Counts = %v, want %v", got.Counts, tt.wantCounts)
+			}
+			again, err := Redact(got.Text)
+			if err != nil {
+				t.Fatalf("Redact(redacted) error = %v", err)
+			}
+			if again.Text != got.Text || again.Total() != 0 {
+				t.Fatalf("not idempotent:\n first: %q\nsecond: %q counts=%v", got.Text, again.Text, again.Counts)
+			}
+		})
+	}
+}
+
+func TestRedactOpaqueSensitiveKeyAssignmentIdempotent(t *testing.T) {
+	// Ambiguous opaque token standing where a sensitive assignment key could
+	// be: recall-first redacts the key prefix in the same pass as its value,
+	// so a second pass is still a no-op.
+	in := "ABCDEF0123456789PASSWORD=synthvalue1"
+	first, err := Redact(in)
+	if err != nil {
+		t.Fatalf("Redact error = %v", err)
+	}
+	want := "[REDACTED:secret][REDACTED:password]"
+	if first.Text != want {
+		t.Fatalf("first pass = %q, want %q", first.Text, want)
+	}
+	if !reflect.DeepEqual(first.Counts, map[Type]int{TypeSecret: 1, TypePassword: 1}) {
+		t.Fatalf("first Counts = %v, want secret=1 password=1", first.Counts)
+	}
+	second, err := Redact(first.Text)
+	if err != nil {
+		t.Fatalf("second Redact error = %v", err)
+	}
+	if second.Text != first.Text || second.Total() != 0 {
+		t.Fatalf("not idempotent:\n first: %q\nsecond: %q counts=%v", first.Text, second.Text, second.Counts)
+	}
+}
+
+func TestRedactOpaqueNonSensitiveKeyAssignmentIdempotent(t *testing.T) {
+	in := "A00178B002CX9YZ=001780029ABCXYZa"
+	first, err := Redact(in)
+	if err != nil {
+		t.Fatalf("Redact error = %v", err)
+	}
+	want := "[REDACTED:secret][REDACTED:secret]"
+	if first.Text != want {
+		t.Fatalf("first pass = %q, want %q", first.Text, want)
+	}
+	if !reflect.DeepEqual(first.Counts, map[Type]int{TypeSecret: 2}) {
+		t.Fatalf("first Counts = %v, want secret=2", first.Counts)
+	}
+	second, err := Redact(first.Text)
+	if err != nil {
+		t.Fatalf("second Redact error = %v", err)
+	}
+	if second.Text != first.Text || second.Total() != 0 {
+		t.Fatalf("not idempotent:\n first: %q\nsecond: %q counts=%v", first.Text, second.Text, second.Counts)
+	}
+}
+
+func TestRedactClassifierAlignedKeyStylesIdempotent(t *testing.T) {
+	keys := []string{
+		"password2026x9k4=",
+		"dbpassword2026x9k4=",
+		"mypassword2026x9k4=",
+		"supersecret2026x9k4=",
+		"secret2026x9k4zz=",
+		"token2026x9k4abcdef=",
+		"hostname2026x9k4=",
+		"credential2026x9k4=",
+		"username2026x9k4=",
+		"apikey2026x9k4zz=",
+		"auth2026x9k4abcdef=",
+		"session2026x9k4abcdef=",
+	}
+	for _, key := range keys {
+		if !isOpaqueSecret(key) {
+			t.Fatalf("test setup: %q does not clear entropy thresholds", key)
+		}
+		in := key + "[REDACTED:password]"
+		got, err := Redact(in)
+		if err != nil {
+			t.Fatalf("Redact(%q) error = %v", in, err)
+		}
+		if got.Text != in || got.Total() != 0 {
+			t.Fatalf("idempotence guard failed for %q:\n got: %q counts=%v want unchanged", in, got.Text, got.Counts)
+		}
+		// First pass on a raw assignment must leave the realistic key prefix in
+		// place and a second pass must be a no-op.
+		keyNoDelim := strings.TrimSuffix(key, "=")
+		first, err := Redact(keyNoDelim + "=synthvalue1")
+		if err != nil {
+			t.Fatalf("Redact assignment error = %v", err)
+		}
+		if !strings.HasPrefix(first.Text, keyNoDelim+"=") {
+			t.Fatalf("first pass over-redacted realistic key %q: %q", key, first.Text)
+		}
+		if containsPlaceholder(first.Text[:len(keyNoDelim)+1]) {
+			t.Fatalf("first pass key span contains placeholder: %q", first.Text)
+		}
+		second, err := Redact(first.Text)
+		if err != nil {
+			t.Fatalf("second Redact error = %v", err)
+		}
+		if second.Text != first.Text || second.Total() != 0 {
+			t.Fatalf("not idempotent for key %q:\n first: %q\nsecond: %q counts=%v", key, first.Text, second.Text, second.Counts)
+		}
+	}
+}
+
 func FuzzRedactIdempotent(f *testing.F) {
 	seeds := []string{
 		"the password is: alpha beta [REDACTED:password] gamma",

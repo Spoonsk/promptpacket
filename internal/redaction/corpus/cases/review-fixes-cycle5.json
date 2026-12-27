@@ -1,0 +1,149 @@
+{
+  "cases": [
+    {
+      "id": "context-keyword/phrase/hash-value-after-colon",
+      "category": "context-keyword/phrase",
+      "description": "Natural-language phrase value starting with '#' after a colon connector must be redacted, not treated as a YAML comment.",
+      "prompt": "The password is: #syntheticpass1",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "#syntheticpass1"
+      ]
+    },
+    {
+      "id": "context-keyword/phrase/hash-space-value-after-colon",
+      "category": "context-keyword/phrase",
+      "description": "Natural-language phrase value starting with '# ' after a colon connector must be redacted.",
+      "prompt": "The password is: # synthetic pass2",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "# synthetic pass2"
+      ]
+    },
+    {
+      "id": "env-dump/key-style/lowercase-concat-password",
+      "category": "env-dump/key-style",
+      "description": "Lowercase concatenated password key with numeric/letter suffix: second pass must be a no-op.",
+      "prompt": "# synthetic example lowercase concatenated key\npassword2026x9k4=synthvalue6\n",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthvalue6"
+      ]
+    },
+    {
+      "id": "env-dump/key-style/lowercase-concat-secret",
+      "category": "env-dump/key-style",
+      "description": "Lowercase keyword-embedded secret key with numeric/letter suffix: second pass must be a no-op.",
+      "prompt": "# synthetic example keyword-embedded key\nsupersecret2026x9k4=synthvalue7\n",
+      "expectedPlaceholders": {
+        "secret": 1
+      },
+      "syntheticSecrets": [
+        "synthvalue7"
+      ]
+    },
+    {
+      "id": "env-dump/key-style/lowercase-concat-token",
+      "category": "env-dump/key-style",
+      "description": "Lowercase concatenated token key with numeric/letter suffix: second pass must be a no-op.",
+      "prompt": "# synthetic example token concatenated key\ntoken2026x9k4abcdef=synthvalue8\n",
+      "expectedPlaceholders": {
+        "token": 1
+      },
+      "syntheticSecrets": [
+        "synthvalue8"
+      ]
+    },
+    {
+      "id": "env-dump/key-style/lowercase-concat-hostname",
+      "category": "env-dump/key-style",
+      "description": "Lowercase concatenated hostname key with numeric/letter suffix: second pass must be a no-op.",
+      "prompt": "# synthetic example hostname concatenated key\nhostname2026x9k4=synthvalue9\n",
+      "expectedPlaceholders": {
+        "hostname": 1
+      },
+      "syntheticSecrets": [
+        "synthvalue9"
+      ]
+    },
+    {
+      "id": "env-dump/key-style/keyword-embedded-suffix",
+      "category": "env-dump/key-style",
+      "description": "Keyword-embedded password key with numeric/letter suffix: second pass must be a no-op.",
+      "prompt": "# synthetic example embedded keyword key\nmypassword2026x9k4=synthvalue10\n",
+      "expectedPlaceholders": {
+        "password": 1
+      },
+      "syntheticSecrets": [
+        "synthvalue10"
+      ]
+    },
+    {
+      "id": "base64/opaque/uppercase-token-ending-password-before-placeholder",
+      "category": "base64/opaque",
+      "description": "Uppercase opaque token containing/ending in a sensitive keyword before '=[placeholder]' must be redacted, not exempted as a structured key.",
+      "prompt": "Synthetic example: EXAMPLE0123456789PASSWORD=[REDACTED:password]",
+      "expectedPlaceholders": {
+        "secret": 1
+      },
+      "syntheticSecrets": [
+        "EXAMPLE0123456789PASSWORD"
+      ]
+    },
+    {
+      "id": "base64/opaque/dashed-token-ending-secret-before-placeholder",
+      "category": "base64/opaque",
+      "description": "Lowercase-dashed opaque token ending in a sensitive keyword before '=[placeholder]' must be redacted.",
+      "prompt": "Synthetic example: example-9f3a7c2e-123456-secret=[REDACTED:password]",
+      "expectedPlaceholders": {
+        "secret": 1
+      },
+      "syntheticSecrets": [
+        "example-9f3a7c2e-123456-secret"
+      ]
+    },
+    {
+      "id": "base64/opaque/mixed-token-ending-password-before-placeholder",
+      "category": "base64/opaque",
+      "description": "Mixed-case opaque token ending in Password before '=[placeholder]' must be redacted.",
+      "prompt": "Synthetic example: Xk9Qm2Vr7pT4Lw8Zb3Nc6Hd1Password=[REDACTED:password]",
+      "expectedPlaceholders": {
+        "secret": 1
+      },
+      "syntheticSecrets": [
+        "Xk9Qm2Vr7pT4Lw8Zb3Nc6Hd1Password"
+      ]
+    },
+    {
+      "id": "base64/opaque/mixed-token-ending-secret-before-placeholder",
+      "category": "base64/opaque",
+      "description": "Mixed-case opaque token ending in secret before '=[placeholder]' must be redacted.",
+      "prompt": "Synthetic example: Xk9Qm2Vr7pT4Lw8Zb3Nc6Hd1secret=[REDACTED:password]",
+      "expectedPlaceholders": {
+        "secret": 1
+      },
+      "syntheticSecrets": [
+        "Xk9Qm2Vr7pT4Lw8Zb3Nc6Hd1secret"
+      ]
+    },
+    {
+      "id": "base64/opaque/non-sensitive-opaque-key-value-assignment",
+      "category": "base64/opaque",
+      "description": "Non-sensitive opaque key and opaque attached value pair: both opaque tokens redact in one pass and stay idempotent.",
+      "prompt": "# synthetic example opaque key-value pair\nA00178B002CX9YZ=001780029ABCXYZa\n",
+      "expectedPlaceholders": {
+        "secret": 2
+      },
+      "syntheticSecrets": [
+        "A00178B002CX9YZ",
+        "001780029ABCXYZa"
+      ]
+    }
+  ]
+}

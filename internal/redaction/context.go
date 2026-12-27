@@ -166,7 +166,7 @@ func collectContextKeywords(text string, out *[]span) {
 		*out = append(*out, span{start, end, TypePassword, tierContext, prioSQL})
 	}
 	for _, loc := range reSQLIdentifiedByPrefix.FindAllStringIndex(text, -1) {
-		start, end, _, ok := scanPhraseValue(text, loc[1], false)
+		start, end, _, ok := scanPhraseValue(text, loc[1], false, true)
 		if !ok || end <= start || containsPlaceholder(text[start:end]) {
 			continue
 		}
@@ -209,6 +209,8 @@ func phraseTypeAllowsMultiWord(typ Type) bool {
 func addPhraseMatches(text string, re *regexp.Regexp, typ Type, out *[]span) {
 	multiWord := phraseTypeAllowsMultiWord(typ)
 	for _, loc := range re.FindAllStringIndex(text, -1) {
+		matched := text[loc[0]:loc[1]]
+		naturalPhrase := reNaturalPhraseConnector.FindStringIndex(matched) != nil
 		// Skip compound identifier/header segments such as "X-API-Key:" or
 		// "DB_Password:" (connector colon/equals without a natural-language
 		// connector word), but still redact natural hyphenated phrases like
@@ -216,12 +218,12 @@ func addPhraseMatches(text string, re *regexp.Regexp, typ Type, out *[]span) {
 		if loc[0] > 0 {
 			prev := text[loc[0]-1]
 			if prev == '-' || prev == '_' || isWordByte(prev) {
-				if reNaturalPhraseConnector.FindStringIndex(text[loc[0]:loc[1]]) == nil {
+				if !naturalPhrase {
 					continue
 				}
 			}
 		}
-		start, end, _, ok := scanPhraseValue(text, loc[1], multiWord)
+		start, end, _, ok := scanPhraseValue(text, loc[1], multiWord, naturalPhrase)
 		if !ok {
 			continue
 		}
@@ -381,18 +383,41 @@ func collectAssignments(text string, out *[]span) {
 			break
 		}
 		matchStart := base + loc[0]
-		key := text[base+loc[2] : base+loc[3]]
-		delim := text[base+loc[4] : base+loc[5]]
+		keyStart := base + loc[2]
+		keyEnd := base + loc[3]
+		delimStart := base + loc[4]
+		delimEnd := base + loc[5]
+		key := text[keyStart:keyEnd]
+		delim := text[delimStart:delimEnd]
 		headEnd := base + loc[1]
 		envStyle := isEnvStyleKey(key)
+		contiguousEquals := keyEnd == delimStart && delim != "" && strings.Trim(delim, "=") == ""
 
 		typ, sensitive := classifyKey(key, envStyle)
+		keyPrefixSpan := span{keyStart, delimEnd, genericType, tierContext, prioAssignment}
+		keyIsOpaquePrefix := contiguousEquals && isOpaqueTokenCandidate(text[keyStart:delimEnd])
 		if !sensitive {
+			// Recall-first: an opaque high-entropy token immediately before an
+			// '=' assignment delimiter is redacted even when the key name is not
+			// classifier-sensitive, so a later pass cannot re-redact the raw
+			// key prefix next to an existing placeholder.
+			if keyIsOpaquePrefix {
+				*out = append(*out, keyPrefixSpan)
+				if valueSpan, ok := opaqueAttachedValueSpan(text, keyStart, delimEnd); ok {
+					*out = append(*out, valueSpan)
+				}
+			}
 			pos = headEnd
 			if pos <= matchStart {
 				pos = matchStart + 1
 			}
 			continue
+		}
+		if keyIsOpaquePrefix && !isStructuredSensitiveKey(key) {
+			*out = append(*out, keyPrefixSpan)
+			if valueSpan, ok := opaqueAttachedValueSpan(text, keyStart, delimEnd); ok {
+				*out = append(*out, valueSpan)
+			}
 		}
 		// Unquoted colon headers are owned by the header rule (which keeps
 		// scheme words like Bearer/Basic/token intact); assignment parsing is
@@ -608,19 +633,21 @@ func scanNextLineValue(text string, pos int) (start, end, next int, ok bool) {
 	return lineStart, end, lineEnd, true
 }
 
-func scanPhraseValue(text string, pos int, multiWord bool) (start, end, next int, ok bool) {
+func scanPhraseValue(text string, pos int, multiWord, naturalPhrase bool) (start, end, next int, ok bool) {
 	pos = skipHSpace(text, pos)
 	if pos >= len(text) || text[pos] == '\r' || text[pos] == '\n' {
 		return 0, 0, 0, false
 	}
 	lineEnd := lineEndIndex(text, pos)
-	// YAML block scalars and comments are not phrase values. A YAML comment
-	// needs whitespace before '#' after an assignment delimiter; prose values
-	// such as "the password is #secret" are not treated as comments.
+	// YAML block scalars are not phrase values.
 	if isBlockScalarLine(text[pos:lineEnd]) {
 		return 0, 0, 0, false
 	}
-	if text[pos] == '#' && isYAMLCommentAfterDelimiter(text, pos) {
+	// Assignment-style YAML comments ("KEY: # comment") are left to the
+	// assignment rules; natural-language phrase values starting with '#' after
+	// a connector (for example "the password is: #secret" or "the password is
+	// : # secret") are phrase values and must be redacted.
+	if !naturalPhrase && text[pos] == '#' && isYAMLCommentAfterDelimiter(text, pos) {
 		return 0, 0, 0, false
 	}
 	if s, e, n, ok := scanCurlyQuoted(text, pos, lineEnd); ok {

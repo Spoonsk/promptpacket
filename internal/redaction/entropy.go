@@ -76,29 +76,15 @@ func isIdentifierKey(key string) bool {
 	return true
 }
 
-// structuredSensitiveTokenBases are keyword tokens that identify a sensitive
-// assignment key. Trailing digits on a token are ignored (password2026 ->
-// password). Random opaque suffixes (token1234567890abcdef) do not match.
-var structuredSensitiveTokenBases = map[string]struct{}{
-	"password": {}, "passwd": {}, "passphrase": {}, "pass": {}, "pwd": {},
-	"apikey": {}, "accesskey": {}, "privatekey": {}, "dbpassword": {}, "pgpassword": {},
-	"secret": {}, "secrets": {}, "clientsecret": {}, "secretkey": {},
-	"credential": {}, "credentials": {},
-	"token": {}, "tokens": {}, "session": {}, "cookie": {}, "auth": {}, "authorization": {}, "authorisation": {},
-	"username": {}, "user": {}, "users": {}, "login": {}, "pguser": {}, "dbuser": {},
-	"hostname": {}, "host": {}, "hosts": {}, "dbhost": {},
+var structuredSingleKeywords = []string{
+	"authorization", "authorisation", "passphrase", "hostname", "privatekey", "clientsecret", "accesskey", "secretkey",
+	"credentials", "credential", "password", "username", "apikey", "passwd",
+	"secrets", "secret", "tokens", "token", "session", "cookie", "auth",
+	"users", "user", "login", "hosts", "host", "pass", "pwd",
 }
 
-var structuredSensitiveTokenPairs = [][2]string{
+var structuredKeywordPairs = [][2]string{
 	{"api", "key"}, {"access", "key"}, {"private", "key"}, {"user", "name"},
-}
-
-func stripTrailingDigits(s string) string {
-	i := len(s)
-	for i > 0 && s[i-1] >= '0' && s[i-1] <= '9' {
-		i--
-	}
-	return s[:i]
 }
 
 // structuredKeyTokens tokenises a key for structured-key recognition, also
@@ -133,35 +119,122 @@ func structuredKeyTokens(key string) []string {
 	return tokens
 }
 
-// isStructuredSensitiveKey reports whether key has an identifier/word structure
-// that reads as a sensitive assignment key (env-style, hyphen/underscore
-// separated, camelCase, leading underscore), rather than a random opaque
-// token that merely happens to contain a keyword substring.
+// isStructuredSensitiveKey aligns the idempotence guard with classifyKey:
+// realistic sensitive key assignments (separators, camelCase, env-style,
+// concatenated keyword + numeric/letter suffix, leading underscore) are
+// recognised, while opaque random tokens that merely contain or end in a
+// sensitive keyword are not exempted (recall-first over-redaction).
 func isStructuredSensitiveKey(key string) bool {
-	if isEnvStyleKey(strings.TrimLeft(key, "_")) {
-		return true
-	}
 	tokens := structuredKeyTokens(key)
-	bases := make([]string, len(tokens))
-	hit := false
+	if len(tokens) == 0 {
+		return false
+	}
+	prefixTokens := ""
 	for i, tok := range tokens {
-		base := stripTrailingDigits(tok)
-		bases[i] = base
-		if _, ok := structuredSensitiveTokenBases[base]; ok {
-			hit = true
-		}
-	}
-	if hit {
-		return true
-	}
-	for i := 0; i+1 < len(bases); i++ {
-		for _, pair := range structuredSensitiveTokenPairs {
-			if bases[i] == pair[0] && bases[i+1] == pair[1] {
+		suffixTokens := strings.Join(tokens[i+1:], "")
+		for idx := 0; idx < len(tok); idx++ {
+			best := ""
+			for _, kw := range structuredSingleKeywords {
+				if idx+len(kw) <= len(tok) && tok[idx:idx+len(kw)] == kw && len(kw) > len(best) {
+					best = kw
+				}
+			}
+			if best == "" {
+				continue
+			}
+			suffix := tok[idx+len(best):] + suffixTokens
+			prefix := prefixTokens + tok[:idx]
+			if structuredOccurrenceIsKey(prefix, suffix) {
 				return true
 			}
 		}
+		for _, pair := range structuredKeywordPairs {
+			if tok != pair[0] || i+1 >= len(tokens) {
+				continue
+			}
+			next := tokens[i+1]
+			if !strings.HasPrefix(next, pair[1]) {
+				continue
+			}
+			suffix := next[len(pair[1]):] + strings.Join(tokens[i+2:], "")
+			if structuredOccurrenceIsKey(prefixTokens, suffix) {
+				return true
+			}
+		}
+		prefixTokens += tok
 	}
 	return false
+}
+
+// structuredOccurrenceIsKey accepts a sensitive keyword occurrence when it has
+// a key-like suffix (keyword + numeric/letter suffix such as password2026x9k4)
+// and neither side looks like random opaque filler. A keyword at the very end
+// of the key with no suffix is treated as opaque (recall-first redaction).
+func structuredOccurrenceIsKey(prefix, suffix string) bool {
+	if suffix == "" {
+		return false
+	}
+	if looksOpaqueKeywordPrefix(prefix) || looksOpaqueKeywordSuffix(suffix) {
+		return false
+	}
+	return true
+}
+
+func looksOpaqueKeywordPrefix(s string) bool {
+	if len(s) >= 16 && isOpaqueSecret(s) {
+		return true
+	}
+	return len(s) >= 6 && hasLetterDigitMix(s)
+}
+
+func looksOpaqueKeywordSuffix(s string) bool {
+	return len(s) >= opaqueMinLen && isOpaqueSecret(s)
+}
+
+func hasLetterDigitMix(s string) bool {
+	hasLetter, hasDigit := false, false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= '0' && c <= '9':
+			hasDigit = true
+		case (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'):
+			hasLetter = true
+		}
+	}
+	return hasLetter && hasDigit
+}
+
+// isOpaqueTokenCandidate reports whether s is exactly one high-entropy opaque
+// token as the entropy tier sees it (including '=' assignment delimiters).
+func isOpaqueTokenCandidate(s string) bool {
+	loc := reOpaqueToken.FindStringIndex(s)
+	return loc != nil && loc[0] == 0 && loc[1] == len(s) && isOpaqueSecret(s)
+}
+
+func isOpaqueTokenChar(c byte) bool {
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+		c == '+' || c == '/' || c == '=' || c == '_' || c == '-'
+}
+
+// opaqueAttachedValueSpan returns an entropy-tier span for an attached value
+// token when the combined key=value token (starting at keyStart, ending at the
+// end of the contiguous value token) is itself a high-entropy opaque token.
+// This preserves the entropy tier's whole-token redaction when an opaque key
+// prefix span has already been emitted on the first pass. Typed value spans
+// (tier 1/2) overlap this tier-3 span and win precedence.
+func opaqueAttachedValueSpan(text string, keyStart, delimEnd int) (span, bool) {
+	i := delimEnd
+	for i < len(text) && isOpaqueTokenChar(text[i]) {
+		i++
+	}
+	if i <= delimEnd {
+		return span{}, false
+	}
+	if !isOpaqueTokenCandidate(text[keyStart:i]) {
+		return span{}, false
+	}
+	return span{delimEnd, i, genericType, tierEntropy, 10}, true
 }
 
 func isOpaqueSecret(token string) bool {
