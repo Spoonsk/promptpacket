@@ -167,7 +167,9 @@ a live GitHub Actions or Azure DevOps pipeline.
    organization/project/repo with a Build validation branch policy and the
    project Build Service granted contribute-to-pull-requests permission (using
    a self-hosted agent because the test project had no Microsoft-hosted parallel
-   job). If your project has no hosted parallel job, adapt `pool` and provision a
-   binary for that agent's OS; otherwise provision `promptreceipts` on the
-   hosted Ubuntu agent or set the `PROMPTRECEIPTS_BIN` pipeline variable.
+   job): the marked table comment, in-place update on a new commit (same thread,
+   no duplicate marker), and the explicit **No prompt log attached** notice were
+   verified. If your project has no hosted parallel job, adapt `pool` and
+   provision a binary for that agent's OS; otherwise provision `promptreceipts`
+   on the hosted Ubuntu agent or set the `PROMPTRECEIPTS_BIN` pipeline variable.
    Confirm the workflow on your test PR before relying on it.
