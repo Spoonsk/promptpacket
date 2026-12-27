@@ -1012,6 +1012,163 @@ func TestRedactIdempotentLongNumberedSensitiveKey(t *testing.T) {
 	}
 }
 
+func TestRedactPhraseValueBeforeExistingPlaceholder(t *testing.T) {
+	tests := []struct {
+		name       string
+		in         string
+		want       string
+		wantCounts map[Type]int
+	}{
+		{
+			name:       "password-multiword-before-placeholder",
+			in:         "The password is: corpuspassalpha corpuspassbeta [REDACTED:password]",
+			want:       "The password is: [REDACTED:password] [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "password-multiword-before-placeholder-preserves-trailing-prose",
+			in:         "The password is: corpuspassalpha corpuspassbeta [REDACTED:password] for the synthetic test.",
+			want:       "The password is: [REDACTED:password] [REDACTED:password] for the synthetic test.",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "token-multiword-before-placeholder",
+			in:         "The token is: corpustokalpha corpustokbeta [REDACTED:token]",
+			want:       "The token is: [REDACTED:token] [REDACTED:token]",
+			wantCounts: map[Type]int{TypeToken: 1},
+		},
+		{
+			name:       "quoted-value-before-placeholder",
+			in:         "The password is: \"rawsecret [REDACTED:password]\" for the synthetic test.",
+			want:       "The password is: \"[REDACTED:password] [REDACTED:password]\" for the synthetic test.",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "existing-placeholder-only-value-stays-untouched",
+			in:         "The password is: [REDACTED:password]",
+			want:       "The password is: [REDACTED:password]",
+			wantCounts: map[Type]int{},
+		},
+		{
+			name:       "existing-placeholder-then-prose-stays-untouched",
+			in:         "The password is: [REDACTED:password] and more synthetic context.",
+			want:       "The password is: [REDACTED:password] and more synthetic context.",
+			wantCounts: map[Type]int{},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Redact(tt.in)
+			if err != nil {
+				t.Fatalf("Redact(%q) error = %v", tt.in, err)
+			}
+			if got.Text != tt.want {
+				t.Fatalf("Redact(%q)\n got: %q\nwant: %q", tt.in, got.Text, tt.want)
+			}
+			if !reflect.DeepEqual(got.Counts, tt.wantCounts) {
+				t.Fatalf("Counts = %v, want %v", got.Counts, tt.wantCounts)
+			}
+			again, err := Redact(got.Text)
+			if err != nil {
+				t.Fatalf("Redact(redacted) error = %v", err)
+			}
+			if again.Text != got.Text || again.Total() != 0 {
+				t.Fatalf("not idempotent:\n first: %q\nsecond: %q counts=%v", got.Text, again.Text, again.Counts)
+			}
+		})
+	}
+}
+
+func TestRedactOpaqueTokenBeforeExistingPlaceholder(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "space-before-placeholder",
+			in:   "Xk9Qm2Vr7pT4Lw8Zb3Nc6Hd1 [REDACTED:password]",
+			want: "[REDACTED:secret] [REDACTED:password]",
+		},
+		{
+			name: "newline-before-placeholder",
+			in:   "Xk9Qm2Vr7pT4Lw8Zb3Nc6Hd1\n[REDACTED:password]",
+			want: "[REDACTED:secret]\n[REDACTED:password]",
+		},
+		{
+			name: "quote-before-placeholder",
+			in:   "\"Xk9Qm2Vr7pT4Lw8Zb3Nc6Hd1\" [REDACTED:password]",
+			want: "\"[REDACTED:secret]\" [REDACTED:password]",
+		},
+		{
+			name: "equals-before-placeholder",
+			in:   "Xk9Qm2Vr7pT4Lw8Zb3Nc6Hd1=[REDACTED:password]",
+			want: "[REDACTED:secret][REDACTED:password]",
+		},
+		{
+			name: "angle-before-placeholder",
+			in:   "<Xk9Qm2Vr7pT4Lw8Zb3Nc6Hd1> [REDACTED:password]",
+			want: "<[REDACTED:secret]> [REDACTED:password]",
+		},
+		{
+			name: "keyword-containing-opaque-token-before-equals-placeholder",
+			in:   "CORPUSopaqueToken1234567890abcdef=[REDACTED:password]",
+			want: "[REDACTED:secret][REDACTED:password]",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Redact(tt.in)
+			if err != nil {
+				t.Fatalf("Redact(%q) error = %v", tt.in, err)
+			}
+			if got.Text != tt.want {
+				t.Fatalf("Redact(%q)\n got: %q\nwant: %q", tt.in, got.Text, tt.want)
+			}
+			if !reflect.DeepEqual(got.Counts, map[Type]int{TypeSecret: 1}) {
+				t.Fatalf("Counts = %v, want secret=1", got.Counts)
+			}
+			again, err := Redact(got.Text)
+			if err != nil {
+				t.Fatalf("Redact(redacted) error = %v", err)
+			}
+			if again.Text != got.Text || again.Total() != 0 {
+				t.Fatalf("not idempotent:\n first: %q\nsecond: %q counts=%v", got.Text, again.Text, again.Counts)
+			}
+		})
+	}
+}
+
+func TestRedactPreservesLongSensitiveKeyBeforePlaceholder(t *testing.T) {
+	for _, key := range []string{
+		"APP_DB_PASSWORD_PROD_2026_R8K4M2=",
+		"LONGSENSITIVEKEY_2026=",
+		"long_numbered_password_2026_x9k4=",
+	} {
+		if !isOpaqueSecret(key) {
+			t.Fatalf("test setup: %q does not clear entropy thresholds", key)
+		}
+		in := key + "[REDACTED:password]"
+		got, err := Redact(in)
+		if err != nil {
+			t.Fatalf("Redact(%q) error = %v", in, err)
+		}
+		if got.Text != in || got.Total() != 0 {
+			t.Fatalf("idempotence guard failed for %q:\n got: %q counts=%v want unchanged", in, got.Text, got.Counts)
+		}
+	}
+	// Literal example shape from the review: no-op even if not an entropy
+	// candidate, the key-context guard must still leave it alone.
+	const text = "LONGSENSITIVEKEY=[REDACTED:password]"
+	got, err := Redact(text)
+	if err != nil {
+		t.Fatalf("Redact error = %v", err)
+	}
+	if got.Text != text || got.Total() != 0 {
+		t.Fatalf("Redact(%q) = %q counts=%v, want unchanged", text, got.Text, got.Counts)
+	}
+}
+
 func TestClassifyKeyConcatenatedAndAuthorization(t *testing.T) {
 	tests := []struct {
 		key         string

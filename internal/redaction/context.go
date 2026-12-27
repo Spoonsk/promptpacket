@@ -207,19 +207,62 @@ func phraseTypeAllowsMultiWord(typ Type) bool {
 func addPhraseMatches(text string, re *regexp.Regexp, typ Type, out *[]span) {
 	multiWord := phraseTypeAllowsMultiWord(typ)
 	for _, loc := range re.FindAllStringIndex(text, -1) {
+		// Do not treat a compound identifier/header segment such as
+		// "X-API-Key:" or "DB_Password:" as a natural-language phrase.
+		if loc[0] > 0 {
+			prev := text[loc[0]-1]
+			if prev == '-' || prev == '_' || isWordByte(prev) {
+				continue
+			}
+		}
 		start, end, _, ok := scanPhraseValue(text, loc[1], multiWord)
 		if !ok {
 			continue
 		}
-		value := text[start:end]
-		if strings.TrimSpace(value) == "" || containsPlaceholder(value) {
-			continue
-		}
-		if typ == TypeHostname && !looksLikeHostnameValue(value) {
-			continue
-		}
-		*out = append(*out, span{start, end, typ, tierContext, prioPhrase})
+		emitPhraseValueSpans(text, start, end, typ, out)
 	}
+}
+
+// emitPhraseValueSpans redacts a phrase value while preserving an existing
+// placeholder inside it. An unquoted multi-word phrase value can run to the
+// end of the line and encounter an existing [REDACTED:...] token later on the
+// same line; the raw prefix before that placeholder must still be redacted,
+// while the placeholder and anything after it survive untouched (and stay
+// idempotent: a later pass sees the value starting at the placeholder and
+// emits nothing).
+func emitPhraseValueSpans(text string, start, end int, typ Type, out *[]span) {
+	if start >= end {
+		return
+	}
+	if rel := strings.Index(text[start:end], "[REDACTED:"); rel >= 0 {
+		end = start + rel
+	}
+	if strings.TrimSpace(text[start:end]) == "" {
+		return
+	}
+	if typ == TypeHostname && !looksLikeHostnameValue(text[start:end]) {
+		return
+	}
+	emitPhraseSegment(text, start, end, typ, out)
+}
+
+func emitPhraseSegment(text string, start, end int, typ Type, out *[]span) {
+	for start < end && (text[start] == ' ' || text[start] == '\t') {
+		start++
+	}
+	for end > start && strings.ContainsRune(" \t.,;:!?", rune(text[end-1])) {
+		end--
+	}
+	if end <= start {
+		return
+	}
+	if containsPlaceholder(text[start:end]) {
+		return
+	}
+	if typ == TypeHostname && !looksLikeHostnameValue(text[start:end]) {
+		return
+	}
+	*out = append(*out, span{start, end, typ, tierContext, prioPhrase})
 }
 
 func addFlagMatches(text string, re *regexp.Regexp, typ Type, allowLeadingHyphen bool, out *[]span) {

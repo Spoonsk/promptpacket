@@ -22,7 +22,7 @@ const (
 
 func collectEntropy(text string, out *[]span) {
 	for _, m := range reOpaqueToken.FindAllStringIndex(text, -1) {
-		if followedByPlaceholderContext(text, m[1]) {
+		if isSensitiveAssignmentKeyBeforePlaceholder(text, m[0], m[1]) {
 			continue
 		}
 		token := text[m[0]:m[1]]
@@ -32,28 +32,40 @@ func collectEntropy(text string, out *[]span) {
 	}
 }
 
-// followedByPlaceholderContext reports whether a token ends immediately before
-// an existing placeholder, allowing assignment-ish separators in between
-// (KEY=[REDACTED:password], KEY: "[REDACTED]", KEY -> ...). Such a token is an
-// assignment key/prefix, not an opaque secret; skipping it keeps Redact
-// idempotent on already-redacted output.
-func followedByPlaceholderContext(text string, pos int) bool {
-	i := pos
-	for i < len(text) {
-		c := text[i]
-		if c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '"' || c == '\'' || c == '`' ||
-			c == ':' || c == '=' || c == '-' || c == '<' || c == '>' {
-			i++
-			continue
-		}
-		if strings.HasPrefix(text[i:], "\u201c") || strings.HasPrefix(text[i:], "\u201d") ||
-			strings.HasPrefix(text[i:], "\u2018") || strings.HasPrefix(text[i:], "\u2019") {
-			i += len("\u201c")
-			continue
-		}
-		break
+// isSensitiveAssignmentKeyBeforePlaceholder is the narrow idempotence guard
+// for already-redacted output: a token ending in '=' immediately before a
+// placeholder, whose identifier-shaped key part looks like a sensitive key
+// assignment (for example APP_DB_PASSWORD_PROD_2026_R8K4M2=[REDACTED:password]).
+// Standalone opaque tokens merely adjacent to a placeholder are NOT skipped;
+// they must still be redacted.
+func isSensitiveAssignmentKeyBeforePlaceholder(text string, start, end int) bool {
+	token := text[start:end]
+	if !strings.HasSuffix(token, "=") || end >= len(text) || text[end] != '[' {
+		return false
 	}
-	return strings.HasPrefix(text[i:], "[REDACTED:")
+	key := strings.TrimRight(token, "=")
+	if key == "" {
+		return false
+	}
+	for i := 0; i < len(key); i++ {
+		c := key[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+			(c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-' {
+			continue
+		}
+		return false
+	}
+	envStyle := isEnvStyleKey(key)
+	lowerKey := strings.ToLower(key)
+	lowerSegmented := lowerKey == key && strings.ContainsAny(key, "_.-")
+	if !envStyle && !lowerSegmented {
+		return false
+	}
+	if _, sensitive := classifyKey(key, envStyle); sensitive {
+		return true
+	}
+	upper := strings.ToUpper(key)
+	return strings.Contains(upper, "KEY") || strings.Contains(upper, "SENSITIVE")
 }
 
 func isOpaqueSecret(token string) bool {

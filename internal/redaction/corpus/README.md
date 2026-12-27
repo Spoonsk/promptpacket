@@ -186,7 +186,9 @@ Secret-bearing categories (catch rates are reported per exact category):
   `: is`, `for <label> is`, `to <label> is`, `for <label>:`) and
   parenthesized/quoted/curly-quoted parenthetical values across keyword types;
   unquoted multi-word passphrase values are redacted through the end of the
-  clause/line (recall-first)
+  clause/line (recall-first); when an existing placeholder appears later on the
+  line, the raw prefix is redacted and the placeholder plus trailing text stay
+  intact (idempotent)
 - `context-keyword/assignment` — sensitive assignments on the same line after
   a non-sensitive key (`config: password = ...`, `note: token=...`)
 - `context-keyword/delimiters` — Go `:=`, arrow `->`/`=>`
