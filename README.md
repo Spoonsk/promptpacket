@@ -215,9 +215,11 @@ per-clone fetch refspec, rewrite configuration and warn-only hooks (details in
   rejected with a warning and attach nothing. A valid zero-entry container
   (`{"entries":[]}`) or blank spool is warned (if no trailer) and drained
   rather than left stale. Automatic merge commits and automatic
-  cherry-pick/revert commits skip attach with a count-only warning and keep
-  pending entries for the next ordinary commit; a warn-only spanning-switch
-  banner fires once in post-commit when pending entries span a branch switch or
+  cherry-pick/revert/rebase-pick commits skip attach with a count-only warning
+  (accurate conditional copied/maybe-copied trailer/note wording; Git-native
+  cherry-pick/revert note copying is version/config dependent) and keep pending
+  entries for the next ordinary commit; a warn-only spanning-switch banner
+  fires once in post-commit when pending entries span a branch switch or
   include off-branch entries. Capture-time branch stamping (`branchBasis:
   "capture"`) is a deferred capture-time obligation; no split/hold of
   off-branch entries exists yet (they attach, no prompts dropped). See
@@ -235,10 +237,11 @@ per-clone fetch refspec, rewrite configuration and warn-only hooks (details in
   a local squash concatenates the squashed commits' note containers on the
   new commit. Multiple containers in one note are parsed and deduplicated by
   the readers. Server-side squash merge leaves no note on the merge commit
-  (accepted v1); automatic merge commits and automatic cherry-pick/revert
-  commits skip attach and keep pending entries for the next ordinary commit;
-  cherry-pick/revert note copying remains open; orphaned-note pruning is
-  ignored in v1.
+  (accepted v1); automatic merge commits and automatic
+  cherry-pick/revert/rebase-pick commits skip attach and keep pending entries for
+  the next ordinary commit; Git-native cherry-pick/revert note copying is
+  version/config dependent and remains open (no custom wiring); orphaned-note
+  pruning is ignored in v1.
 - **Extractor:** `promptreceipts extract <range>` (for example
   `promptreceipts extract main..HEAD` or a single commit like `HEAD`) prints
   deterministic JSON for review tooling and pipelines. `state` explicitly

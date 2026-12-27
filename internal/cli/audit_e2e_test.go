@@ -636,8 +636,10 @@ func TestE2ECherryPickConflictResolutionCommitAttachesNormally(t *testing.T) {
 }
 
 // Vector 10 (revert): like automatic cherry-pick, an automatic `git revert`
-// runs post-commit without commit-msg; REVERT_HEAD triggers the same skip and
-// spool preservation guard.
+// runs post-commit without commit-msg; the guard skips attach and keeps the
+// spool. Newer Git may copy the source note (version/config dependent); the
+// fixture accepts either final note presence and checks only source note/absence
+// of pending entries.
 func TestE2ERevertSkipsAttachAndKeepsSpool(t *testing.T) {
 	env := newE2EEnv(t)
 	r := newTestRepo(t, env)
@@ -659,19 +661,50 @@ func TestE2ERevertSkipsAttachAndKeepsSpool(t *testing.T) {
 		t.Fatalf("git revert failed (code %d): %s", revert.code, revert.stderr)
 	}
 	revertSHA := strings.TrimSpace(r.git("rev-parse", "HEAD"))
-	if _, ok := r.note(revertSHA); ok {
-		t.Errorf("revert commit unexpectedly got a note")
+	revertNote, revertHasNote := r.note(revertSHA)
+	if revertHasNote {
+		// Version-dependent Git note copy from the source commit; the hook
+		// must not have attached pending entries.
+		entries, err := logschema.ParseStream([]byte(revertNote))
+		if err != nil || len(entries) != 1 || entries[0].EntryID != "revert-target" {
+			t.Errorf("revert copied note entries = %+v, err=%v, want only revert-target", entries, err)
+		}
 	}
 	if !r.pendingExists() {
 		t.Errorf("revert consumed pending spool; guard must keep it for the next ordinary commit")
 	}
-	for _, want := range []string{"revert commit", "pending prompt entries were not attached"} {
+	if ids := pendingEntryIDs(t, r); len(ids) != 1 || ids[0] != "revert-pending" {
+		t.Errorf("pending spool after revert = %v, want revert-pending", ids)
+	}
+	for _, want := range []string{"automatic revert commit", "pending prompt entries were not attached"} {
 		if !strings.Contains(revert.stderr, want) {
 			t.Errorf("revert skip warning missing %q:\n%s", want, revert.stderr)
 		}
 	}
-	if strings.Contains(revert.stderr, sentinel) {
-		t.Errorf("revert warning leaked prompt text:\n%s", revert.stderr)
+	if strings.Contains(revert.stderr, sentinel) || strings.Contains(revert.stderr, "revert-pending") {
+		t.Errorf("revert warning leaked prompt/source:\n%s", revert.stderr)
+	}
+	if strings.Contains(revert.stderr, "does not match") {
+		t.Errorf("revert guard should skip before trailer mismatch check:\n%s", revert.stderr)
+	}
+
+	ext := r.cli("extract", revertSHA)
+	if ext.code != 0 {
+		t.Fatalf("extract revert commit failed: %d %s", ext.code, ext.stderr)
+	}
+	var extracted struct {
+		State   string            `json:"state"`
+		Entries []logschema.Entry `json:"entries"`
+	}
+	if err := json.Unmarshal([]byte(ext.stdout), &extracted); err != nil {
+		t.Fatalf("extract JSON: %v\n%s", err, ext.stdout)
+	}
+	if revertHasNote {
+		if extracted.State != "present" || len(extracted.Entries) != 1 || extracted.Entries[0].EntryID != "revert-target" {
+			t.Errorf("revert extract = state %q entries %+v, want present with only revert-target", extracted.State, extracted.Entries)
+		}
+	} else if extracted.State != "missing" {
+		t.Errorf("revert extract state = %q, want missing when Git did not copy the source note", extracted.State)
 	}
 
 	nextSHA, nextRes := r.commitRes("Next ordinary commit after revert", map[string]string{"after.txt": "a\n"})
@@ -688,11 +721,13 @@ func TestE2ERevertSkipsAttachAndKeepsSpool(t *testing.T) {
 }
 
 // Vector 10 (cherry-pick): Git runs post-commit but not commit-msg for an
-// automatic cherry-pick, and copies the source commit message (including any
-// promptreceipts trailer) without copying the git note. The guard skips attach
-// on the cherry-picked commit, warns, and leaves pending entries for the next
-// ordinary commit; note copying remains an accepted open v1 limitation.
-func TestE2ECherryPickSkipsAttachAndWarnsOnCopiedTrailer(t *testing.T) {
+// automatic cherry-pick and copies the source commit message (including any
+// promptreceipts trailer). Git version/config dependent note copying: newer
+// Git copies the source note with notes.rewriteRef; older Git does not. The
+// guard skips pending-entry attach either way, warns accurately about
+// copied/maybe-copied note/trailer state, keeps the pending spool, and does not
+// create duplicate containers.
+func TestE2ECherryPickSkipsAttachAndHandlesCopiedNoteVersionDependently(t *testing.T) {
 	env := newE2EEnv(t)
 	r := newTestRepo(t, env)
 	r.addBareRemote("origin")
@@ -716,16 +751,24 @@ func TestE2ECherryPickSkipsAttachAndWarnsOnCopiedTrailer(t *testing.T) {
 		t.Fatalf("git cherry-pick failed (code %d): %s", cherry.code, cherry.stderr)
 	}
 	pickedSHA := strings.TrimSpace(r.git("rev-parse", "HEAD"))
-	if _, ok := r.note(pickedSHA); ok {
-		t.Errorf("cherry-picked commit unexpectedly got a note (note copying open; pending attach must skip)")
-	}
-	// The source commit message (with its promptreceipts trailer) travels with
-	// the cherry-pick, but the note does not.
+	pickedNote, pickedHasNote := r.note(pickedSHA)
 	if !strings.Contains(r.commitMessage(pickedSHA), "Promptreceipts-") {
 		t.Errorf("expected copied source trailer in cherry-pick commit message, got %q", r.commitMessage(pickedSHA))
 	}
 	if sideNote == "" {
 		t.Errorf("side note unexpectedly empty")
+	}
+	if pickedHasNote {
+		// Newer Git copied the source note via notes.rewriteRef; the hook must
+		// not have attached pending entries or duplicated the container.
+		entries, err := logschema.ParseStream([]byte(pickedNote))
+		if err != nil || len(entries) != 1 || entries[0].EntryID != "side-cherry" {
+			t.Errorf("cherry-pick copied note entries = %+v, err=%v, want only side-cherry", entries, err)
+		}
+		trailers := transport.ParseTrailers(r.commitMessage(pickedSHA))
+		if got := trailers[transport.TrailerHash]; len(got) != 1 || got[0] != logschema.HashNoteBody([]byte(pickedNote)) {
+			t.Errorf("copied cherry-pick trailer hash = %v, want copied note hash", got)
+		}
 	}
 	if !r.pendingExists() {
 		t.Errorf("cherry-pick consumed pending spool; guard must leave it for the next ordinary commit")
@@ -734,12 +777,17 @@ func TestE2ECherryPickSkipsAttachAndWarnsOnCopiedTrailer(t *testing.T) {
 		t.Errorf("pending spool after cherry-pick = %v, want cherry-pending", ids)
 	}
 	for _, want := range []string{
-		"pending prompt entries were not attached to this cherry-pick commit",
-		"carries a promptreceipts trailer copied from its source commit message",
-		"notes are not copied by cherry-pick",
+		"pending prompt entries were not attached to this automatic cherry-pick commit",
+		"this cherry-pick commit carries a promptreceipts trailer",
+		"no new note or pending entries",
 	} {
 		if !strings.Contains(cherry.stderr, want) {
 			t.Errorf("cherry-pick warning missing %q:\n%s", want, cherry.stderr)
+		}
+	}
+	for _, forbidden := range []string{"notes are not copied", "no prompt log is attached to this commit"} {
+		if strings.Contains(cherry.stderr, forbidden) {
+			t.Errorf("cherry-pick warning made absolute false claim %q:\n%s", forbidden, cherry.stderr)
 		}
 	}
 	if strings.Contains(cherry.stderr, sentinel) {
@@ -753,13 +801,20 @@ func TestE2ECherryPickSkipsAttachAndWarnsOnCopiedTrailer(t *testing.T) {
 		t.Fatalf("extract cherry-picked commit failed: %d %s", ext.code, ext.stderr)
 	}
 	var extracted struct {
-		State string `json:"state"`
+		State   string            `json:"state"`
+		Entries []logschema.Entry `json:"entries"`
 	}
 	if err := json.Unmarshal([]byte(ext.stdout), &extracted); err != nil {
 		t.Fatalf("extract JSON: %v\n%s", err, ext.stdout)
 	}
-	if extracted.State != "missing" {
-		t.Errorf("cherry-picked commit extract state = %q, want missing (note not copied)", extracted.State)
+	if pickedHasNote {
+		if extracted.State != "present" || len(extracted.Entries) != 1 || extracted.Entries[0].EntryID != "side-cherry" {
+			t.Errorf("cherry-picked extract = state %q entries %+v, want present with only copied source entry", extracted.State, extracted.Entries)
+		}
+	} else {
+		if extracted.State != "missing" || len(extracted.Entries) != 0 {
+			t.Errorf("cherry-picked extract = state %q entries %d, want missing when Git did not copy the note", extracted.State, len(extracted.Entries))
+		}
 	}
 
 	nextSHA, nextRes := r.commitRes("Next ordinary commit after cherry-pick", map[string]string{"after.txt": "a\n"})
@@ -777,5 +832,146 @@ func TestE2ECherryPickSkipsAttachAndWarnsOnCopiedTrailer(t *testing.T) {
 	}
 	if strings.Contains(nextRes.stderr, "does not match") {
 		t.Errorf("false trailer mismatch after cherry-pick skip:\n%s", nextRes.stderr)
+	}
+}
+
+// Vector 10 (rebase picks): Git runs post-commit without commit-msg for
+// automatic rebase picks; pending entries stay in the spool for the next
+// ordinary commit, rebased source notes/trailers are rewritten intact, and the
+// warning names rebase (not cherry-pick) accurately.
+func TestE2ERebasePickWithPendingKeepsSpoolAndRewritesNotes(t *testing.T) {
+	env := newE2EEnv(t)
+	r := newTestRepo(t, env)
+	r.addBareRemote("origin")
+	r.initWired()
+	r.commit("Base", map[string]string{"base.txt": "base\n"})
+
+	r.git("checkout", "-q", "-b", "topic")
+	r.writePending(branchEntry("rebase-topic-one", "opencode", "ses_rebase_topic", 1,
+		"Synthetic rebase topic prompt one", auditTimestamp(-time.Hour)))
+	topic1 := r.commit("Topic one", map[string]string{"topic.txt": "t1\n"})
+	r.writePending(branchEntry("rebase-topic-two", "opencode", "ses_rebase_topic", 2,
+		"Synthetic rebase topic prompt two", auditTimestamp(-time.Hour)))
+	topic2 := r.commit("Topic two", map[string]string{"topic.txt": "t2\n"})
+
+	r.git("checkout", "-q", "main")
+	r.commit("Main moves", map[string]string{"main.txt": "m\n"})
+	r.git("checkout", "-q", "topic")
+
+	const sentinel = "Synthetic rebase pending prompt SENTINEL-REBASE"
+	r.writePending(branchEntry("rebase-pending", "opencode", "ses_rebase_pending", 1, sentinel, auditTimestamp(-time.Hour)))
+	reb := r.gitRes("rebase", "main")
+	if reb.code != 0 {
+		t.Fatalf("rebase failed (code %d): %s", reb.code, reb.stderr)
+	}
+	newTopic1 := strings.TrimSpace(r.git("rev-parse", "topic~1"))
+	newTopic2 := strings.TrimSpace(r.git("rev-parse", "topic"))
+	if newTopic1 == topic1 || newTopic2 == topic2 {
+		t.Fatalf("rebase did not rewrite topic commits")
+	}
+	for _, tc := range []struct {
+		commit string
+		entry  string
+	}{
+		{newTopic1, "rebase-topic-one"},
+		{newTopic2, "rebase-topic-two"},
+	} {
+		entries := parseNoteEntries(t, r, tc.commit)
+		if len(entries) != 1 || entries[0].EntryID != tc.entry {
+			t.Errorf("rebased commit %s note entries = %+v, want only %s", tc.commit, entries, tc.entry)
+		}
+		for _, e := range entries {
+			if e.EntryID == "rebase-pending" {
+				t.Errorf("pending entry wrongly attached to rebased commit %s", tc.commit)
+			}
+		}
+	}
+	if !r.pendingExists() {
+		t.Errorf("rebase pick consumed pending spool; guard must keep it for the next ordinary commit")
+	}
+	if ids := pendingEntryIDs(t, r); len(ids) != 1 || ids[0] != "rebase-pending" {
+		t.Errorf("pending spool after rebase = %v, want rebase-pending", ids)
+	}
+	if !strings.Contains(reb.stderr, "automatic rebase commit") {
+		t.Errorf("rebase warning missing rebase label:\n%s", reb.stderr)
+	}
+	if strings.Contains(reb.stderr, "cherry-pick") {
+		t.Errorf("rebase warning mislabeled as cherry-pick:\n%s", reb.stderr)
+	}
+	if !strings.Contains(reb.stderr, "this rebase commit carries a promptreceipts trailer") {
+		t.Errorf("rebase warning missing accurate copied trailer/note wording:\n%s", reb.stderr)
+	}
+	if strings.Contains(reb.stderr, sentinel) || strings.Contains(reb.stderr, "rebase-pending") {
+		t.Errorf("rebase warning leaked prompt/source:\n%s", reb.stderr)
+	}
+	if strings.Contains(reb.stderr, "does not match") {
+		t.Errorf("false trailer mismatch during rebase picks:\n%s", reb.stderr)
+	}
+
+	nextSHA, nextRes := r.commitRes("Next ordinary commit after rebase", map[string]string{"after.txt": "a\n"})
+	if nextRes.code != 0 {
+		t.Fatalf("next commit failed: %s", nextRes.stderr)
+	}
+	nextEntries := parseNoteEntries(t, r, nextSHA)
+	if len(nextEntries) != 1 || nextEntries[0].EntryID != "rebase-pending" {
+		t.Errorf("next commit note entries = %+v, want rebase-pending", nextEntries)
+	}
+	nextBody, _ := r.note(nextSHA)
+	trailers := transport.ParseTrailers(r.commitMessage(nextSHA))
+	if got := trailers[transport.TrailerHash]; len(got) != 1 || got[0] != logschema.HashNoteBody([]byte(nextBody)) {
+		t.Errorf("next commit trailer hash mismatch after rebase skip")
+	}
+	if strings.Contains(nextRes.stderr, "does not match") {
+		t.Errorf("false trailer mismatch after rebase skip:\n%s", nextRes.stderr)
+	}
+}
+
+// Vector 10 (rebase conflict manual resolution): a manual `git commit` while
+// rebase state exists writes a `commit...:` reflog action and runs commit-msg,
+// so it must attach pending entries normally rather than being treated as an
+// automatic rebase pick.
+func TestE2ERebaseConflictManualCommitAttachesNormally(t *testing.T) {
+	env := newE2EEnv(t)
+	r := newTestRepo(t, env)
+	r.addBareRemote("origin")
+	r.initWired()
+	r.commit("Base conflict", map[string]string{"conflict.txt": "base\n"})
+
+	r.git("checkout", "-q", "-b", "topic")
+	r.commit("Topic conflict", map[string]string{"conflict.txt": "topic\n"})
+	r.git("checkout", "-q", "main")
+	r.commit("Main conflict", map[string]string{"conflict.txt": "main\n"})
+	r.git("checkout", "-q", "topic")
+
+	r.writePending(branchEntry("rebase-conflict", "opencode", "ses_rebase_conflict", 1,
+		"Synthetic rebase conflict resolution prompt", auditTimestamp(-time.Hour)))
+	conflict := r.gitRes("rebase", "main")
+	if conflict.code == 0 {
+		t.Fatalf("expected rebase conflict")
+	}
+	r.writeFile("conflict.txt", "resolved\n")
+	r.git("add", "-A")
+	commitRes := r.gitRes("commit", "-m", "Resolved rebase conflict")
+	if commitRes.code != 0 {
+		t.Fatalf("manual commit during rebase conflict failed: %s", commitRes.stderr)
+	}
+	sha := strings.TrimSpace(r.git("rev-parse", "HEAD"))
+	entries := parseNoteEntries(t, r, sha)
+	if len(entries) != 1 || entries[0].EntryID != "rebase-conflict" {
+		t.Errorf("rebase conflict-resolution commit note entries = %+v, want rebase-conflict", entries)
+	}
+	noteBody, _ := r.note(sha)
+	trailers := transport.ParseTrailers(r.commitMessage(sha))
+	if got := trailers[transport.TrailerHash]; len(got) != 1 || got[0] != logschema.HashNoteBody([]byte(noteBody)) {
+		t.Errorf("rebase conflict-resolution trailer hash = %v, want note hash", got)
+	}
+	if strings.Contains(commitRes.stderr, "does not match") {
+		t.Errorf("false trailer mismatch on rebase conflict resolution:\n%s", commitRes.stderr)
+	}
+	if strings.Contains(commitRes.stderr, "pending prompt entries were not attached") {
+		t.Errorf("manual rebase conflict-resolution commit was mistakenly treated as an automatic rebase pick:\n%s", commitRes.stderr)
+	}
+	if r.pendingExists() {
+		t.Errorf("pending spool not consumed by rebase conflict-resolution attach")
 	}
 }

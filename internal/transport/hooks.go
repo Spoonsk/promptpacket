@@ -168,11 +168,38 @@ func HookPostCommitWithOptions(r gitutil.Repo, stderr io.Writer, opts HookOption
 		warn(stderr, "pending prompt log spool is invalid or unreadable; no prompt log attached to this commit (commit succeeded)")
 		return nil
 	}
+	trailerPresent := HasPromptreceiptsTrailer(message)
 	sequenceKind := automatedNoteCopyKind(r)
+	var commit string
+	var isMerge bool
+	if sequenceKind != "" || len(entries) > 0 {
+		commit, isMerge, err = headCommitAndMerge(r)
+		if err != nil {
+			return err
+		}
+	}
 	if len(entries) == 0 {
-		if sequenceKind != "" && HasPromptreceiptsTrailer(message) {
-			warn(stderr, "%s", sequenceCopiedTrailerWarning(sequenceKind))
-		} else if !HasPromptreceiptsTrailer(message) {
+		if sequenceKind == "rebase" {
+			// Git's rebase note rewrite copies source notes after the hook, so
+			// a copied trailer without a note already present at hook time is
+			// normal; only flag a genuinely missing copied log/trailer pairing.
+			hasNote := headNotePresent(r, commit)
+			if !trailerPresent && !hasNote {
+				warn(stderr, "no prompt log attached to this commit: no pending entries were captured and no promptreceipts trailer is present (capture/redaction missing or not running; commit succeeded; PR will show no prompt log attached)")
+			} else if !trailerPresent && hasNote {
+				warn(stderr, "%s", sequenceCopiedStateWarning(sequenceKind, false, true))
+			}
+		} else if sequenceKind != "" {
+			hasNote := headNotePresent(r, commit)
+			switch {
+			case trailerPresent && !hasNote:
+				warn(stderr, "%s", sequenceCopiedStateWarning(sequenceKind, true, false))
+			case !trailerPresent && hasNote:
+				warn(stderr, "%s", sequenceCopiedStateWarning(sequenceKind, false, true))
+			case !trailerPresent && !hasNote:
+				warn(stderr, "no prompt log attached to this commit: no pending entries were captured and no promptreceipts trailer is present (capture/redaction missing or not running; commit succeeded; PR will show no prompt log attached)")
+			}
+		} else if !trailerPresent {
 			warn(stderr, "no prompt log attached to this commit: no pending entries were captured and no promptreceipts trailer is present (capture/redaction missing or not running; commit succeeded; PR will show no prompt log attached)")
 		}
 		// A valid zero-entry spool (`{"entries":[]}` or blank) is drained so a
@@ -185,21 +212,19 @@ func HookPostCommitWithOptions(r gitutil.Repo, stderr io.Writer, opts HookOption
 		return nil
 	}
 	if sequenceKind != "" {
-		// Git runs post-commit but not commit-msg for an automatic cherry-pick
-		// or revert commit: attaching pending entries here would misattribute
-		// them (and clash with any trailer copied from the source message).
-		// Skip attach and keep the spool pending for the next ordinary commit.
+		// Git runs post-commit but not commit-msg for an automatic cherry-pick,
+		// revert or rebase-pick commit: attaching pending entries here would
+		// misattribute them (and clash with any trailer/note carried or
+		// rewritten from the source commit). Skip attach and keep the spool
+		// pending for the next ordinary commit.
 		warn(stderr, "%s", sequencePendingWarning(sequenceKind, len(entries)))
-		if HasPromptreceiptsTrailer(message) {
-			warn(stderr, "%s", sequenceCopiedTrailerWarning(sequenceKind))
+		hasNote := headNotePresent(r, commit)
+		if w := sequenceCopiedStateWarning(sequenceKind, trailerPresent, hasNote); w != "" {
+			warn(stderr, "%s", w)
 		}
 		return nil
 	}
-	commit, isMerge, err := headCommitAndMerge(r)
-	if err != nil {
-		return err
-	}
-	if isMerge && !HasPromptreceiptsTrailer(message) {
+	if isMerge && !trailerPresent {
 		// Merge commit created after a conflict resolution (`git commit` runs
 		// commit-msg and post-commit, unlike automatic `git merge` which runs
 		// commit-msg only). commit-msg skipped the trailer; skip the note too
@@ -318,14 +343,26 @@ func mergeCommitPendingWarning(count int) string {
 }
 
 // automatedNoteCopyKind reports whether post-commit is running for an
-// automatic cherry-pick or revert commit created by Git without commit-msg.
-// Git writes the automatic action to this worktree's HEAD reflog
-// (`cherry-pick: ...` / `revert: ...`); a conflict-resolution `git commit`
-// writes a `commit (...):` action, so it attaches normally. CHERRY_PICK_HEAD /
-// REVERT_HEAD state files are kept as a fallback for hook timing variations.
+// automatic cherry-pick, revert or rebase-pick commit created by Git without
+// commit-msg. Git writes the automatic action to this worktree's HEAD reflog
+// (`cherry-pick: ...`, `revert: ...`, `rebase (pick): ...` / `rebase
+// (continue): ...`); a manual `git commit` (including conflict resolution)
+// writes a `commit...:` action, so it returns "" and attaches normally. State
+// files/directories are a fallback for hook timing variations or missing reflog.
 func automatedNoteCopyKind(r gitutil.Repo) string {
-	if kind := latestReflogAutomaticAction(r); kind != "" {
-		return kind
+	action := latestReflogAction(r)
+	switch {
+	case strings.HasPrefix(action, "cherry-pick:"):
+		return "cherry-pick"
+	case strings.HasPrefix(action, "revert:"):
+		return "revert"
+	case strings.HasPrefix(action, "rebase"):
+		return "rebase"
+	case strings.HasPrefix(action, "commit"):
+		return ""
+	}
+	if rebaseInProgress(r) {
+		return "rebase"
 	}
 	if _, err := os.Stat(filepath.Join(r.GitDir, "CHERRY_PICK_HEAD")); err == nil {
 		return "cherry-pick"
@@ -336,7 +373,7 @@ func automatedNoteCopyKind(r gitutil.Repo) string {
 	return ""
 }
 
-func latestReflogAutomaticAction(r gitutil.Repo) string {
+func latestReflogAction(r gitutil.Repo) string {
 	data, err := os.ReadFile(filepath.Join(r.GitDir, "logs", "HEAD"))
 	if err != nil {
 		return ""
@@ -351,23 +388,52 @@ func latestReflogAutomaticAction(r gitutil.Repo) string {
 		if !ok {
 			return ""
 		}
-		switch {
-		case strings.HasPrefix(action, "cherry-pick:"):
-			return "cherry-pick"
-		case strings.HasPrefix(action, "revert:"):
-			return "revert"
-		}
-		return ""
+		return action
 	}
 	return ""
 }
 
-func sequencePendingWarning(kind string, count int) string {
-	return fmt.Sprintf("%d pending prompt entries were not attached to this %s commit; git runs post-commit without commit-msg for an automatic %s, so the spool remains pending for the next ordinary commit (commit succeeded)", count, kind, kind)
+func rebaseInProgress(r gitutil.Repo) bool {
+	for _, dir := range []string{"rebase-merge", "rebase-apply"} {
+		if info, err := os.Stat(filepath.Join(r.GitDir, dir)); err == nil && info.IsDir() {
+			return true
+		}
+	}
+	_, err := os.Stat(filepath.Join(r.GitDir, "REBASE_HEAD"))
+	return err == nil
 }
 
-func sequenceCopiedTrailerWarning(kind string) string {
-	return fmt.Sprintf("this %s commit carries a promptreceipts trailer copied from its source commit message, but git notes are not copied by %s; no prompt log is attached to this commit (commit succeeded)", kind, kind)
+func headNotePresent(r gitutil.Repo, commit string) bool {
+	if commit == "" {
+		return false
+	}
+	_, exists, err := r.ReadNote(logschema.NoteRef, commit)
+	if err != nil {
+		return false
+	}
+	return exists
+}
+
+func sequencePendingWarning(kind string, count int) string {
+	return fmt.Sprintf("%d pending prompt entries were not attached to this automatic %s commit; git runs post-commit without commit-msg for automatic %s commits, so the spool remains pending for the next ordinary commit (commit succeeded)", count, kind, kind)
+}
+
+// sequenceCopiedStateWarning is conditional on what is actually present on the
+// commit at hook time. Git versions differ on whether cherry-pick/revert copies
+// notes with notes.rewriteRef (and note copying may land after this hook), so
+// the wording never claims a note is absent for certain or that notes are never
+// copied.
+func sequenceCopiedStateWarning(kind string, hasTrailer, hasNote bool) string {
+	switch {
+	case hasTrailer && hasNote:
+		return fmt.Sprintf("this %s commit carries a promptreceipts trailer and note copied from its source commit by Git's rewrite (version-dependent); the hook attached no new note or pending entries (commit succeeded)", kind)
+	case hasTrailer && !hasNote:
+		return fmt.Sprintf("this %s commit carries a promptreceipts trailer copied from its source commit message; any matching note comes from Git's rewrite (version/notes.rewriteRef dependent) and may appear after this hook, and the hook attached no new note or pending entries (commit succeeded)", kind)
+	case !hasTrailer && hasNote:
+		return fmt.Sprintf("this %s commit carries a promptreceipts note copied from its source commit by Git's rewrite (version-dependent) without a matching promptreceipts trailer in the commit message; the hook attached no new note or pending entries (commit succeeded)", kind)
+	default:
+		return ""
+	}
 }
 
 // prePushActiveEnv guards the nested notes push inside pre-push so it cannot
