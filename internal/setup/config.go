@@ -9,6 +9,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/Spoonsk/promptreceipts/internal/rulelayers"
+	"github.com/Spoonsk/promptreceipts/internal/strictjson"
 )
 
 const (
@@ -30,6 +33,7 @@ type repoConfig struct {
 	reviewSkill        bool
 	reviewSkillPresent bool
 	ack                *publicRepoAcknowledgment
+	orgRules           *rulelayers.OrgRulesPointer
 }
 
 func parsePublicRepoAcknowledgment(raw json.RawMessage) (*publicRepoAcknowledgment, error) {
@@ -83,15 +87,18 @@ func loadRepoConfig(root string) (repoConfig, error) {
 		if errors.Is(err, os.ErrNotExist) {
 			return cfg, nil
 		}
-		return repoConfig{}, fmt.Errorf("reading %s: %w", repoConfigFile, err)
+		return repoConfig{}, fmt.Errorf("reading %s: file could not be read (inaccessible)", repoConfigFile)
 	}
 	cfg.exists = true
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return repoConfig{}, fmt.Errorf("%s must be a JSON object", repoConfigFile)
 	}
+	if err := strictjson.ValidateObject(data); err != nil {
+		return repoConfig{}, fmt.Errorf("%s is not valid JSON: %v", repoConfigFile, err)
+	}
 	if err := json.Unmarshal(data, &cfg.raw); err != nil {
-		return repoConfig{}, fmt.Errorf("%s is not valid JSON: %w", repoConfigFile, err)
+		return repoConfig{}, fmt.Errorf("%s is not valid JSON", repoConfigFile)
 	}
 	if cfg.raw == nil {
 		cfg.raw = make(map[string]json.RawMessage)
@@ -110,6 +117,13 @@ func loadRepoConfig(root string) (repoConfig, error) {
 			return repoConfig{}, fmt.Errorf("%s: %s: %w", repoConfigFile, publicRepoAckField, err)
 		}
 		cfg.ack = ack
+	}
+	if orgRaw, ok := cfg.raw["orgRules"]; ok {
+		pointer, err := rulelayers.ParseOrgRulesPointer(orgRaw)
+		if err != nil {
+			return repoConfig{}, fmt.Errorf("%s: orgRules: %w", repoConfigFile, err)
+		}
+		cfg.orgRules = pointer
 	}
 	return cfg, nil
 }

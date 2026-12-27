@@ -169,3 +169,21 @@ func (r Repo) ConfigGet(key string) string {
 	}
 	return strings.TrimRight(string(out), "\r\n")
 }
+
+// CommonGitDir resolves the shared repository git dir so linked worktrees read
+// and write the same per-clone caches. Falls back to the per-worktree GitDir
+// when git cannot report a common dir.
+func (r Repo) CommonGitDir() string {
+	if out, err := r.RunString("rev-parse", "--path-format=absolute", "--git-common-dir"); err == nil && out != "" {
+		return filepath.Clean(out)
+	}
+	out, err := r.RunString("rev-parse", "--git-common-dir")
+	if err != nil || strings.TrimSpace(out) == "" {
+		return r.GitDir
+	}
+	p := filepath.Clean(out)
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(r.Root, p)
+	}
+	return filepath.Clean(p)
+}

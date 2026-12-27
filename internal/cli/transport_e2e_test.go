@@ -87,7 +87,7 @@ func newE2EEnv(t *testing.T) []string {
 			key = kv[:idx]
 		}
 		upper := strings.ToUpper(key)
-		if strings.HasPrefix(upper, "GIT_") || upper == "PROMPTRECEIPTS_PRE_PUSH_ACTIVE" || upper == "GIT_TERMINAL_PROMPT" {
+		if strings.HasPrefix(upper, "GIT_") || upper == "PROMPTRECEIPTS_PRE_PUSH_ACTIVE" || upper == "GIT_TERMINAL_PROMPT" || upper == "PROMPTRECEIPTS_RULES_FILE" {
 			continue
 		}
 		env = append(env, kv)

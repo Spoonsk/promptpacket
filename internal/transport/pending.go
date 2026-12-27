@@ -51,16 +51,30 @@ func ConsumePending(r gitutil.Repo) error {
 // redacted; this guarantees unredacted text is never stored even if a capture
 // bug slips through), deduplicates on the (conversation.source,
 // conversation.id, entryId) triple and returns the entries plus a value-free
-// redaction summary when the defensive pass replaced anything.
+// redaction summary when the defensive pass replaced anything. Built-in rules
+// only; use NormalizeEntriesWithRules to add custom rule layers.
 func NormalizeEntries(raw []logschema.Entry) (entries []logschema.Entry, redactionSummary string, err error) {
+	return NormalizeEntriesWithRules(raw)
+}
+
+// NormalizeEntriesWithRules is NormalizeEntries with additive custom rule sets
+// (repo/org/local layers) applied alongside the built-in rules. Built-ins
+// always run and win overlaps; custom rules only add redaction.
+func NormalizeEntriesWithRules(raw []logschema.Entry, sets ...*redaction.RuleSet) (entries []logschema.Entry, redactionSummary string, err error) {
 	out := make([]logschema.Entry, 0, len(raw))
 	seen := make(map[string]bool, len(raw))
 	totals := map[redaction.Type]int{}
+	redact := func(input string) (redaction.Result, error) {
+		if len(sets) == 0 {
+			return redaction.Redact(input)
+		}
+		return redaction.RedactWithRules(input, sets...)
+	}
 	for i, e := range raw {
 		if err := logschema.ValidateEntry(e); err != nil {
 			return nil, "", fmt.Errorf("entry %d: %w", i+1, err)
 		}
-		res, rerr := redaction.Redact(e.Prompt)
+		res, rerr := redact(e.Prompt)
 		if rerr != nil {
 			return nil, "", fmt.Errorf("entry %d: redaction failed; entry not attached", i+1)
 		}
@@ -69,7 +83,7 @@ func NormalizeEntries(raw []logschema.Entry) (entries []logschema.Entry, redacti
 			totals[typ] += n
 		}
 		if e.ReasoningTail != "" {
-			rt, rerr := redaction.Redact(e.ReasoningTail)
+			rt, rerr := redact(e.ReasoningTail)
 			if rerr != nil {
 				return nil, "", fmt.Errorf("entry %d: redaction failed; entry not attached", i+1)
 			}

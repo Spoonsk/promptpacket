@@ -94,10 +94,16 @@ are accepted, and its notes push is a real nested `git push`:
   succeeds, and the pending spool is left for the author to fix.
 - **Redaction safety net:** entries are assumed already redacted by capture.
   Transport still runs the redaction engine over `prompt` and `reasoningTail`
-  before writing; if it replaces anything it prints a value-free summary
-  (placeholder types/counts only) and stores the redacted text. If redaction
-  cannot run at all, entries are not attached and a warning is printed — raw
-  prompt data is never stored.
+  before writing (built-in rules plus any additive repo rules, valid org rules
+  cache and local `PROMPTRECEIPTS_RULES_FILE` debug override loaded for the
+  repository); if it replaces anything it prints a value-free summary
+  (placeholder types/counts only) and stores the redacted text. Rules-layer
+  problems warn loudly on stderr (`REPO REDACTION RULES ARE NOT IN FORCE` /
+  `ORG REDACTION RULES ARE NOT IN FORCE` / `LOCAL REDACTION RULES ARE NOT IN
+  FORCE`) and never block the commit; built-in rules always still run. If
+  redaction cannot run at all, entries are not attached and a warning is
+  printed — raw prompt data is never stored. See
+  [redaction-rules.md](redaction-rules.md).
 - **Trailer mismatch:** if a note was attached but the commit message lacks a
   matching `Promptreceipts-Hash` (for example the `commit-msg` hook is
   missing), post-commit warns that the `commit-msg` hook may not be installed.

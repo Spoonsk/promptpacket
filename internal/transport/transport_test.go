@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/Spoonsk/promptreceipts/internal/logschema"
+	"github.com/Spoonsk/promptreceipts/internal/redaction"
 )
 
 func testEntry(id, source, session string, seq int) logschema.Entry {
@@ -56,6 +57,41 @@ func TestNormalizeEntriesValidatesRedactsAndDedupes(t *testing.T) {
 	}
 	if summary2 != "" {
 		t.Errorf("already-redacted entry reported redaction %q", summary2)
+	}
+}
+
+func TestNormalizeEntriesWithRulesAppliesLayersAndKeepsBuiltins(t *testing.T) {
+	set, err := redaction.ParseRulesBytes([]byte(`{"schemaVersion":"` + redaction.RulesSchemaVersion + `","rules":[{"id":"acme-internal-token","pattern":"ACME_[A-Za-z0-9]{16,}","type":"token"}]}`))
+	if err != nil {
+		t.Fatalf("ParseRulesBytes: %v", err)
+	}
+	e := testEntry("e1", "opencode", "ses_rules", 1)
+	e.Prompt = "Use ACME_FAKEFAKEFAKEFAKEFAKE and sk-CORPUSfakekey000000000000000000000000"
+	out, summary, err := NormalizeEntriesWithRules([]logschema.Entry{e}, set)
+	if err != nil {
+		t.Fatalf("NormalizeEntriesWithRules: %v", err)
+	}
+	if len(out) != 1 {
+		t.Fatalf("out len = %d", len(out))
+	}
+	if strings.Contains(out[0].Prompt, "ACME_FAKEFAKEFAKEFAKEFAKE") || strings.Contains(out[0].Prompt, "sk-CORPUSfakekey") {
+		t.Errorf("raw synthetic values survived: %q", out[0].Prompt)
+	}
+	if !strings.Contains(out[0].Prompt, "[REDACTED:token]") || !strings.Contains(out[0].Prompt, "[REDACTED:api-key]") {
+		t.Errorf("custom/builtin placeholders missing: %q", out[0].Prompt)
+	}
+	if summary == "" || strings.Contains(summary, "CORPUS") || strings.Contains(summary, "ACME") {
+		t.Errorf("summary missing or leaks value: %q", summary)
+	}
+	// Already-redacted output is idempotent through the layered path.
+	e2 := testEntry("e2", "opencode", "ses_rules", 2)
+	e2.Prompt = out[0].Prompt
+	out2, summary2, err := NormalizeEntriesWithRules([]logschema.Entry{e2}, set)
+	if err != nil {
+		t.Fatalf("second NormalizeEntriesWithRules: %v", err)
+	}
+	if out2[0].Prompt != out[0].Prompt || summary2 != "" {
+		t.Errorf("layered normalize not idempotent: %q (summary %q)", out2[0].Prompt, summary2)
 	}
 }
 

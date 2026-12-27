@@ -10,6 +10,8 @@ import (
 
 	"github.com/Spoonsk/promptreceipts/internal/gitutil"
 	"github.com/Spoonsk/promptreceipts/internal/logschema"
+	"github.com/Spoonsk/promptreceipts/internal/redaction"
+	"github.com/Spoonsk/promptreceipts/internal/rulelayers"
 )
 
 func warn(w io.Writer, format string, args ...any) {
@@ -17,6 +19,17 @@ func warn(w io.Writer, format string, args ...any) {
 		return
 	}
 	fmt.Fprintf(w, "promptreceipts: warning: "+format+"\n", args...)
+}
+
+// loadRuleLayers loads repo/org/local custom rules for the transport defensive
+// redaction pass and surfaces every layer warning loudly on stderr. Failures
+// are warn-only: built-in rules still run and commits are never blocked.
+func loadRuleLayers(r gitutil.Repo, stderr io.Writer) []*redaction.RuleSet {
+	loaded := rulelayers.LoadForRepo(r)
+	for _, w := range loaded.Warnings {
+		warn(stderr, "%s", w)
+	}
+	return loaded.RuleSets
 }
 
 func shortSHA(sha string) string {
@@ -51,6 +64,7 @@ func commentPrefixOf(r gitutil.Repo) string {
 // post-commit. Everything is warn-only and non-blocking; failures leave the
 // message untouched.
 func HookCommitMsg(r gitutil.Repo, msgFile string, stderr io.Writer) error {
+	rules := loadRuleLayers(r, stderr)
 	entries, _, err := ReadPending(r)
 	if err != nil {
 		return nil // post-commit reports spool problems (single banner)
@@ -58,7 +72,7 @@ func HookCommitMsg(r gitutil.Repo, msgFile string, stderr io.Writer) error {
 	if len(entries) == 0 {
 		return nil
 	}
-	normalized, _, err := NormalizeEntries(entries)
+	normalized, _, err := NormalizeEntriesWithRules(entries, rules...)
 	if err != nil {
 		return nil // post-commit warns rejected entries
 	}
@@ -117,6 +131,7 @@ func HookCommitMsg(r gitutil.Repo, msgFile string, stderr io.Writer) error {
 // spool after success, and prints a terminal banner when capture/redaction is
 // missing or entries are rejected. It never fails a commit.
 func HookPostCommit(r gitutil.Repo, stderr io.Writer) error {
+	rules := loadRuleLayers(r, stderr)
 	message, err := r.RunString("log", "-1", "--format=%B", "HEAD")
 	if err != nil {
 		return err
@@ -139,7 +154,7 @@ func HookPostCommit(r gitutil.Repo, stderr io.Writer) error {
 		}
 		return nil
 	}
-	normalized, redactionSummary, err := NormalizeEntries(entries)
+	normalized, redactionSummary, err := NormalizeEntriesWithRules(entries, rules...)
 	if err != nil {
 		warn(stderr, "pending prompt log entries were rejected; no prompt log attached to this commit: %v (commit succeeded)", err)
 		return nil

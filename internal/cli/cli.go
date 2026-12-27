@@ -13,11 +13,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strings"
 
 	"github.com/Spoonsk/promptreceipts/internal/extract"
 	"github.com/Spoonsk/promptreceipts/internal/gitutil"
+	"github.com/Spoonsk/promptreceipts/internal/redaction"
 	"github.com/Spoonsk/promptreceipts/internal/reviewtable"
+	"github.com/Spoonsk/promptreceipts/internal/rulelayers"
 	"github.com/Spoonsk/promptreceipts/internal/setup"
 	"github.com/Spoonsk/promptreceipts/internal/transport"
 	"github.com/Spoonsk/promptreceipts/internal/version"
@@ -40,7 +43,7 @@ var commands = []command{
 		summary:     "Wire git hooks, git-notes config, public-repo lock, reviewSkill config and install the review skill",
 		docs:        "docs/init-design.md",
 		implemented: true,
-		help: `promptreceipts init — wire per-clone git hooks/git-notes config, check public-repo lock and install the review skill
+		help: `promptreceipts init — wire per-clone git hooks/git-notes config, check public-repo lock, validate redaction layers/org rules and install the review skill
 
 Usage:
   promptreceipts init [--dry-run] [--remote <name>] [--accept-public-repo <name>] [--no-review-skill | --review-skill]
@@ -51,6 +54,24 @@ and pre-push hook shims, preserving existing user hooks. Writes/updates
 .promptreceipts.json reviewSkill and installs the embedded review skill for
 OpenCode, Claude Code and VS Code/Copilot stamped with the binary's version.
 Idempotent and safe to re-run.
+
+Custom redaction layers (docs/redaction-rules.md): validates committed repo
+rules in .promptreceipts-rules.json strictly before applying changes (an
+invalid file fails init with exit 1; match-nothing rules print a warning),
+validates the optional orgRules include (source, path, pinned full commit SHA,
+sha256 digest; credentials/userinfo and query/fragment tokens are rejected in
+source) in .promptreceipts.json, and fetches/pins the org rules file via
+the local git executable and existing git credentials into the per-clone
+common git dir cache (promptreceipts/org-rules.json + org-rules.meta.json; not
+committed). Org fetch/verify/validation failures print a loud
+"ORG REDACTION RULES ARE NOT IN FORCE" warning and init stays warn-only; they
+never silently weaken redaction. --dry-run plans the org fetch/cache action and
+validates local rules without fetching or writing the cache. Built-in rules
+always run and cannot be disabled by any config. Repo rules are visible in
+review and travel with clones; rules files can reveal internal formats, so
+keep org rules in a private repository and treat patterns as sensitive.
+A local PROMPTRECEIPTS_RULES_FILE env override is applied additively for local
+debugging only (never the load-bearing mechanism; never disables built-ins).
 
 Public-repository lock: before applying any changes init best-effort checks the
 selected remote's visibility (GitHub and Azure DevOps API when possible; short
@@ -67,9 +88,9 @@ re-running init there is no background or periodic visibility detection yet.
 Risk: This is a public repository (or its visibility could not be determined): anyone who can read this repository can read the redacted prompts stored in its git notes. Redaction reduces the risk of leaking secrets, but it does not eliminate it.
 
 Status: partial implementation — hooks, git-notes wiring, public-repo lock,
-reviewSkill config and review-skill installation are implemented;
-wrapper/version pin installation and the --ecosystem override are not
-implemented yet (see docs/init-design.md).
+reviewSkill config, review-skill installation and custom redaction layer
+validation/org-rules caching are implemented; wrapper/version pin installation
+and the --ecosystem override are not implemented yet (see docs/init-design.md).
 
 Flags:
   --dry-run                        Print planned git config changes, writes and hook installs without applying them
@@ -80,6 +101,7 @@ Flags:
   -h, --help                       Show this help
 
 Review skill and table: docs/review.md
+Redaction layers and rules files: docs/redaction-rules.md
 Transport details: docs/transport.md`,
 	},
 	{
@@ -154,6 +176,44 @@ verdict without externally supplied criteria and a present log.
 Review details: docs/review.md`,
 	},
 	{
+		name:        "rules",
+		summary:     "Validate and test custom redaction rules files against sample prompts",
+		docs:        "docs/redaction-rules.md",
+		implemented: true,
+		help: `promptreceipts rules — validate and test custom redaction rules files
+
+Usage:
+  promptreceipts rules test <rules-file> <samples-file> [--json]
+
+Custom redaction layers are additive on top of the always-on built-in rules
+(docs/redaction-rules.md). A rules file is strict JSON with schemaVersion
+"promptreceipts-rules/0.1" and a rules array of {id, pattern, type} objects
+(JSON only, declarative regexps, no code execution). Rule ids are diagnostic
+only and never rendered into placeholders.
+
+"rules test" parses and validates the supplied rules file, then applies the
+built-in rules plus only that file (repo/org layers and the local
+PROMPTRECEIPTS_RULES_FILE override are not auto-loaded) to each sample prompt.
+The samples file is one prompt per line (CR stripped, blank lines skipped).
+Output is value-free: per-sample placeholder type counts and per-rule matched
+ids/counts, plus flags for rules that matched every sample or no sample. Raw
+sample prompt text is never echoed.
+
+Validation rejects unknown fields, duplicate JSON object keys at any nesting
+level, wrong/missing schemaVersion, missing/null rules array,
+malformed/duplicate rule ids, invalid or empty-string-match/zero-width regexps
+(for example .*, a*, \b, \B, ^, $), unknown placeholder types, over-limit
+files/rules and patterns that match every fixed validation probe
+(match-everything error). Patterns that match no probe are accepted with a
+match-nothing advisory warning.
+
+Exit codes: 0 valid rules and samples evaluated (including match-nothing
+advisory flags), 1 invalid rules file or unreadable/empty sample input, 2
+usage errors.
+
+Rules file format and layering: docs/redaction-rules.md`,
+	},
+	{
 		name:        "hook",
 		summary:     "Internal git hook entry point used by installed hook shims",
 		docs:        "docs/transport.md",
@@ -226,6 +286,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 			return runExtract(args[1:], stdout, stderr)
 		case "review-table":
 			return runReviewTable(args[1:], stdout, stderr)
+		case "rules":
+			return runRules(args[1:], stdout, stderr)
 		case "hook":
 			return runHook(args[1:], stdout, stderr)
 		}
@@ -373,6 +435,22 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "Review skill: enabled (version %s) — target paths: %s\n", res.ReviewSkillVersion, strings.Join(res.ReviewSkillPaths, ", "))
 	} else {
 		fmt.Fprintf(stdout, "Review skill: opted out (.promptreceipts.json reviewSkill=false); existing skill files left untouched\n")
+	}
+	if res.RepoRulesPresent {
+		fmt.Fprintf(stdout, "Redaction rules: committed %s valid (%d rule(s))\n", rulelayers.RepoRulesFile, res.RepoRulesCount)
+	} else {
+		fmt.Fprintf(stdout, "Redaction rules: no committed %s (built-in rules always run; repo layer optional)\n", rulelayers.RepoRulesFile)
+	}
+	if res.OrgRulesConfigured {
+		if res.OrgRulesInForce {
+			fmt.Fprintf(stdout, "Org rules: in force (pinned orgRules cache present under git-common-dir promptreceipts/%s)\n", rulelayers.OrgRulesCacheRulesName)
+		} else if opts.DryRun {
+			fmt.Fprintf(stdout, "Org rules: configured; cache fetch/pin planned (not in force until init writes the cache)\n")
+		} else {
+			fmt.Fprintf(stdout, "Org rules: configured but NOT IN FORCE (see warning above; run promptreceipts init after fixing)\n")
+		}
+	} else {
+		fmt.Fprintf(stdout, "Org rules: not configured (.promptreceipts.json has no orgRules include)\n")
 	}
 	visibilityLabel := string(res.Visibility)
 	if res.Visibility == setup.VisibilityUnknown {
@@ -583,6 +661,214 @@ func runReviewTable(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+func runRules(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		cmd, _ := lookup("rules")
+		printCommandHelp(stdout, cmd)
+		return 0
+	}
+	switch args[0] {
+	case "-h", "--help":
+		cmd, _ := lookup("rules")
+		printCommandHelp(stdout, cmd)
+		return 0
+	case "test":
+		return runRulesTest(args[1:], stdout, stderr)
+	default:
+		if strings.HasPrefix(args[0], "-") {
+			fmt.Fprintf(stderr, "%s rules: unknown flag %q\n", binaryName, args[0])
+		} else {
+			fmt.Fprintf(stderr, "%s rules: unknown subcommand %q\n", binaryName, args[0])
+		}
+		return 2
+	}
+}
+
+type rulesTestSample struct {
+	Sample            int            `json:"sample"`
+	Placeholders      map[string]int `json:"placeholders"`
+	TotalPlaceholders int            `json:"totalPlaceholders"`
+	RuleMatches       map[string]int `json:"ruleMatches"`
+}
+
+type rulesTestReport struct {
+	SchemaVersion        string            `json:"schemaVersion"`
+	Rules                int               `json:"rules"`
+	Samples              int               `json:"samples"`
+	Results              []rulesTestSample `json:"results"`
+	MatchEverythingRules []string          `json:"matchEverythingRules"`
+	MatchNothingRules    []string          `json:"matchNothingRules"`
+	ValidationWarnings   []string          `json:"validationWarnings,omitempty"`
+}
+
+func runRulesTest(args []string, stdout, stderr io.Writer) int {
+	var positional []string
+	jsonOutput := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "-h" || arg == "--help":
+			cmd, _ := lookup("rules")
+			printCommandHelp(stdout, cmd)
+			return 0
+		case arg == "--json":
+			jsonOutput = true
+		case arg == "--":
+			positional = append(positional, args[i+1:]...)
+			i = len(args)
+		case strings.HasPrefix(arg, "-"):
+			fmt.Fprintf(stderr, "%s rules test: unknown flag %q\n", binaryName, arg)
+			return 2
+		default:
+			positional = append(positional, arg)
+		}
+	}
+	if len(positional) < 2 {
+		fmt.Fprintf(stderr, "%s rules test: requires <rules-file> and <samples-file>\nRun %q for usage.\n", binaryName, binaryName+" rules --help")
+		return 2
+	}
+	if len(positional) > 2 {
+		fmt.Fprintf(stderr, "%s rules test: unexpected argument %q\n", binaryName, positional[2])
+		return 2
+	}
+	rulesPath, samplesPath := positional[0], positional[1]
+
+	set, err := redaction.LoadRulesFile(rulesPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "%s rules test: rules file is invalid: %v\n", binaryName, err)
+		return 1
+	}
+	data, err := os.ReadFile(samplesPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "%s rules test: samples file could not be read (missing or inaccessible)\n", binaryName)
+		return 1
+	}
+	samples := parseRuleSamples(data)
+	if len(samples) == 0 {
+		fmt.Fprintf(stderr, "%s rules test: samples file contains no sample prompts (one prompt per line, blank lines skipped)\n", binaryName)
+		return 1
+	}
+
+	ruleIDs := set.RuleIDs()
+	matchedInSamples := make(map[string]int, len(ruleIDs))
+	results := make([]rulesTestSample, 0, len(samples))
+	for i, sample := range samples {
+		res, rerr := redaction.RedactWithRules(sample, set)
+		if rerr != nil {
+			fmt.Fprintf(stderr, "%s rules test: redaction failed on sample %d\n", binaryName, i+1)
+			return 1
+		}
+		placeholders := make(map[string]int, len(res.Counts))
+		for typ, n := range res.Counts {
+			placeholders[string(typ)] = n
+		}
+		ruleMatches := make(map[string]int)
+		counts := set.MatchCounts(sample)
+		for _, id := range ruleIDs {
+			if n := counts[id]; n > 0 {
+				ruleMatches[id] = n
+				matchedInSamples[id]++
+			}
+		}
+		results = append(results, rulesTestSample{
+			Sample:            i + 1,
+			Placeholders:      placeholders,
+			TotalPlaceholders: res.Total(),
+			RuleMatches:       ruleMatches,
+		})
+	}
+	matchEverything := make([]string, 0)
+	matchNothing := make([]string, 0)
+	for _, id := range ruleIDs {
+		if matchedInSamples[id] == len(samples) {
+			matchEverything = append(matchEverything, id)
+		}
+		if matchedInSamples[id] == 0 {
+			matchNothing = append(matchNothing, id)
+		}
+	}
+	report := rulesTestReport{
+		SchemaVersion:        "promptreceipts-rules-test/0.1",
+		Rules:                set.RuleCount(),
+		Samples:              len(samples),
+		Results:              results,
+		MatchEverythingRules: matchEverything,
+		MatchNothingRules:    matchNothing,
+		ValidationWarnings:   set.Warnings,
+	}
+
+	if jsonOutput {
+		enc := json.NewEncoder(stdout)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(report); err != nil {
+			fmt.Fprintf(stderr, "%s rules test: failed to write output: %v\n", binaryName, err)
+			return 1
+		}
+		return 0
+	}
+
+	fmt.Fprintf(stdout, "%s rules test: %d rule(s), %d sample(s)\n", binaryName, report.Rules, report.Samples)
+	for _, r := range results {
+		if r.TotalPlaceholders == 0 {
+			fmt.Fprintf(stdout, "sample %d: 0 placeholder(s)\n", r.Sample)
+		} else {
+			keys := make([]string, 0, len(r.Placeholders))
+			for k := range r.Placeholders {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			parts := make([]string, 0, len(keys))
+			for _, k := range keys {
+				parts = append(parts, k+"="+fmt.Sprintf("%d", r.Placeholders[k]))
+			}
+			fmt.Fprintf(stdout, "sample %d: %d placeholder(s) (%s)\n", r.Sample, r.TotalPlaceholders, strings.Join(parts, ", "))
+		}
+		if len(r.RuleMatches) == 0 {
+			fmt.Fprintf(stdout, "  rules matched: none\n")
+			continue
+		}
+		keys := make([]string, 0, len(r.RuleMatches))
+		for k := range r.RuleMatches {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			fmt.Fprintf(stdout, "  rule %s: matches=%d\n", k, r.RuleMatches[k])
+		}
+	}
+	writeRuleIDList := func(label string, ids []string) {
+		if len(ids) == 0 {
+			fmt.Fprintf(stdout, "%s rules: none\n", label)
+			return
+		}
+		fmt.Fprintf(stdout, "%s rules: %s\n", label, strings.Join(ids, ", "))
+	}
+	writeRuleIDList("match-everything", matchEverything)
+	writeRuleIDList("match-nothing", matchNothing)
+	if len(set.Warnings) > 0 {
+		fmt.Fprintf(stdout, "validation warnings:\n")
+		for _, w := range set.Warnings {
+			fmt.Fprintf(stdout, "  - %s\n", w)
+		}
+	}
+	return 0
+}
+
+func parseRuleSamples(data []byte) []string {
+	normalized := strings.ReplaceAll(string(data), "\r\n", "\n")
+	lines := strings.Split(normalized, "\n")
+	samples := make([]string, 0, len(lines))
+	for _, line := range lines {
+		line = strings.TrimSuffix(line, "\r")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		samples = append(samples, line)
+	}
+	return samples
+}
+
 func runHook(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		cmd, _ := lookup("hook")
@@ -641,7 +927,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintf(w, "\nFlags:\n")
 	fmt.Fprintf(w, "  -h, --help     Show this help\n")
 	fmt.Fprintf(w, "  -v, --version  Print the version\n")
-	fmt.Fprintf(w, "\ninit (git-notes wiring, hooks, public-repo lock, reviewSkill config, review skill), extract, review-table and hook are implemented. capture and redact are still stubs that report their planned purpose and exit without doing work.\n")
+	fmt.Fprintf(w, "\ninit (git-notes wiring, hooks, public-repo lock, reviewSkill config, review skill, redaction layers), rules (rules-file validation/test), extract, review-table and hook are implemented. capture and redact are still stubs that report their planned purpose and exit without doing work.\n")
 }
 
 func printCommandHelp(w io.Writer, cmd command) {
