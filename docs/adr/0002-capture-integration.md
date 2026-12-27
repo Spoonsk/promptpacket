@@ -1,6 +1,6 @@
 # ADR 0002: Borrowed capture layer — SpecStory providers behind one capture integration
 
-Status: Proposed (awaiting maintainer decision; drafted 2026-12-26)
+Status: Accepted (2026-12-26)
 
 ## Context
 
@@ -61,10 +61,14 @@ until that decision is recorded.
 4. **Parse ourselves** — write and maintain native parsers for VS Code
    Copilot, OpenCode and Claude Code.
 
-## Proposed decision (recommendation)
+## Decision (accepted recommendation)
 
-Adopt option 1, with option 2 as the standing fallback for any harness or
-field that fails the pre-implementation field check. Explicitly:
+Adopted option 1, with option 2 as the standing fallback for any harness or
+field that fails the pre-implementation field check. The capture interface
+stays open to other capture tools in the future. Use whatever dependencies
+make sense to integrate the chosen capture tools (for example
+Apache-2.0-licensed providers with attribution/vendoring, and `betterleaks`
+for known-format detection). Explicitly:
 
 - **Capture:** one internal capture interface; inside it, borrowed
   SpecStory providers for `copilotide`, `opencode` and `claudecode`,
@@ -120,8 +124,10 @@ field that fails the pre-implementation field check. Explicitly:
 
 ## Decision record
 
-- Status: **Proposed**, awaiting maintainer decision.
-- Decided: not yet.
-- If accepted (or amended), update the Status line with the date and record
-  the chosen option and any conditions; capture implementation starts only
-  after that entry.
+- Status: **Accepted** (2026-12-26).
+- Decided: adopt option 1 (in-process SpecStory providers behind one capture
+  interface), keeping option 2 as the per-harness fallback. The capture
+  interface remains open to other capture tools in the future; dependency
+  choices that make sense to integrate them are permitted (Apache-2.0
+  attribution/vendoring, `betterleaks`, etc.). Capture implementation begins
+  in later work, not in this evaluation.
