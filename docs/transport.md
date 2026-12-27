@@ -220,6 +220,78 @@ that window small; the README manual push remains the fallback. The rejected
 alternative was adding the notes ref to `remote.<remote>.push` (it changes
 default push ref selection).
 
+## Note size and growth
+
+Capture is not implemented yet, so these are **synthetic representative**
+measurements, not field data. They feed the notes-retention decision; pruning
+or retention limits are not implemented (orphaned notes and rewritten history
+accumulate in `refs/notes/promptreceipts`).
+
+### Method
+
+- **Fixture / inputs (100 commits, git 2.53.0):** a temporary git repository
+  with 100 synthetic commits, each given a pending spool of two prompts with
+  ~200 characters of redacted prompt text per prompt (varied synthetic prose
+  and `[REDACTED:...]` placeholders; varied conversation ids, entry ids and
+  timestamps; core schema fields with a resolved model and an unresolved
+  model). Every commit was attached through the real `promptreceipts hook
+  post-commit` path (which validates, encodes and writes the note with
+  `git notes add`). Two sensitivity fixtures were measured the same way: 1
+  prompt × 120 chars and 2 prompts × 800 chars.
+- **Note content bytes:** `git notes --ref refs/notes/promptreceipts list` and
+  `git cat-file --batch-check=%(objectsize) %(objecttype)` on the note blob
+  object ids (container JSON + trailing newline).
+- **Git object bytes:** all objects reachable from
+  `refs/notes/promptreceipts` via `git rev-list --objects
+  refs/notes/promptreceipts` summed with `git cat-file
+  --batch-check=%(objecttype) %(objectsize)` (note blobs, rewritten notes trees
+  and notes commits).
+- **Compressed estimate:** `git pack-objects --stdout --revs` over
+  `refs/notes/promptreceipts` (notes-only pack size), using the varied-prose
+  fixture so repeating filler does not over-compress. Real clone growth also
+  depends on how the server packs notes with repository objects.
+
+### Measured sizes (per commit)
+
+| Fixture (entries × prompt chars) | Note content per commit | Uncompressed notes-ref objects per commit | Notes-only packed (avg) |
+| --- | --- | --- | --- |
+| 1 × 120 (small) | 408 B | 3.5 KB (note blob 408 B + trees/commits) | not used |
+| 2 × 200 (typical, varied prose) | 949 B (range 947–951 B) | 4.2 KB (note blobs 0.95 KB + trees ~3.0 KB + commits 0.27 KB) | ~0.80 KB (79,964 B / 100) |
+| 2 × 800 (large) | 2,151 B | 5.9 KB (note blobs 2.15 KB + trees/commits) | not used |
+
+- Note content scales roughly linearly with prompt text (about 1 byte per
+  prompt character) plus per-entry schema JSON overhead; optional fields
+  (`reasoningTail`, `filesChanged`, `usage`, etc.) add more per entry.
+- Each attach creates a notes commit and rewrites notes tree objects, so
+  uncompressed object bytes are much larger than the note text (and tree
+  overhead depends on the number of notes/fanout; the 100-note figure is
+  indicative rather than linear). Packed notes-ref growth is the better
+  clone-size proxy.
+- **Per prompt / per PR:** at a 200-character redacted prompt, one entry is
+  ~475 B of note content, so a 5–10 prompt PR stores roughly 2.4–4.8 KB of
+  note content (before notes commit/tree overhead), typically spread across a
+  few commits depending on the prompts-per-commit pattern.
+
+### Expected growth for a busy repository
+
+Projected at ~1 commit attach per commit, 250 working days/year, using the
+typical 2 × 200-character fixture (decimal MB; actuals vary with prompt length
+and count, optional fields and git packing):
+
+| Commits per day | Commits per year | Note content per year | Compressed notes-only estimate per year | Uncompressed notes-ref objects per year (100-note sample rate) |
+| --- | --- | --- | --- | --- |
+| 10 | 2,500 | ~2.4 MB | ~2.0 MB | ~10.6 MB |
+| 50 (busy) | 12,500 | ~11.9 MB | ~10.0 MB | ~53.0 MB |
+| 100 (very busy) | 25,000 | ~23.7 MB | ~20.0 MB | ~106.0 MB |
+
+Caveats: capture sizes are not measured from real sessions yet; real prompts
+can be much longer (the 2 × 800-char fixture stores ~2.3× the note content of
+the typical fixture), optional fields increase entry size, and rewritten
+commits/amends/rebases retain copied or concatenated notes because pruning is
+ignored in v1. Notes are only fetched by clones when the notes fetch refspec
+is configured (`promptreceipts init` adds it), and the compressed figure assumes
+notes compress at the measured ratio.
+
 ## `promptreceipts init` wiring
 
 Implemented by this transport work:

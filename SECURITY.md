@@ -43,6 +43,28 @@ internal format it matches: keep org rules in a private repository and treat
 committed repo rules as sensitive review artifacts. See
 [redaction-rules.md](docs/redaction-rules.md).
 
+## Non-English prompts (known limitation)
+
+The built-in redaction engine has three tiers: known secret formats, context
+keywords, and entropy-only opaque tokens. Known-format and entropy redaction
+do not depend on English words (they match shapes such as connection-string
+URIs, provider API keys, JWTs, private keys, IP addresses and long high-entropy
+ASCII token runs), but the context-keyword tier is English-centric: its
+sensitive labels, connectors and key names are English words and conventions
+(`password`, `passphrase`, `api key` / `api_key`, `token`, `secret`,
+`username`, `hostname`, "the ... is", `PASSWORD=`, "log in as", and similar).
+
+Treat built-in redaction as weaker for prompts written in other languages.
+Other languages rely primarily on the known-format and entropy tiers; a
+low-entropy secret in non-English prose with no recognized format and no
+English-style key/value context may not be redacted. Custom rules
+(`.promptreceipts-rules.json`, org rules, or the local
+`PROMPTRECEIPTS_RULES_FILE` debug override; see
+[redaction-rules.md](docs/redaction-rules.md)) are the mitigation for
+language-specific secret phrasing — add regex rules for those patterns and
+verify them with `promptreceipts rules test` against synthetic samples before
+relying on the tool for those prompts.
+
 ## Public-repository lock
 
 Because a missed secret committed to a public repository can be scraped

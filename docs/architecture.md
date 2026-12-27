@@ -13,6 +13,7 @@ Capture every prompt a human types into a coding agent, redact anything sensitiv
 - **Deterministic where possible.** Capture, redaction, transport, and extraction are scripts and hooks, not agent judgment. The agent only does the review itself.
 - **Transport travels with commits; presentation is optional.** The log lives in git, attached to commits. Rendering it into a PR is a presentation layer that can differ per platform — or be skipped entirely, since the review skill can read the log directly.
 - **Advisory, trust-based.** Authors can edit their own log (useful for self-redaction; you can't fake knowledge the review would catch). No tamper-proofing machinery in v1.
+- **No telemetry; network only for the forge/remote you use.** No analytics, crash reporting or phone-home. The binary's network call sites are the `init` forge visibility check (`internal/setup/visibility.go`), `init`'s pinned org-rules `git fetch` (`internal/rulelayers/org.go`) when configured, and the `pre-push` notes push (`internal/transport/hooks.go`); commit hooks, redaction and extraction run locally. Example pipelines and canary tooling call forge APIs only when run.
 
 ## Architecture
 
