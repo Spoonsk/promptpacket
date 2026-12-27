@@ -1,0 +1,94 @@
+# Live promptreceipts canary — nightly + manual only.
+#
+# This workflow is NOT a required PR check. Layers 1-3 (fixture/golden,
+# ephemeral git, stubbed forge API) are the required PR gate in ci.yml.
+# The live canary only runs on the main repository (same-repo guard) and
+# skips cleanly when its secrets/variables are not configured; it never runs
+# from pull request events or untrusted code.
+
+name: Canary
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: promptreceipts-canary
+  cancel-in-progress: false
+
+jobs:
+  github-canary:
+    name: GitHub canary (skip cleanly without secrets)
+    if: github.repository == 'Spoonsk/promptreceipts'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PROMPTRECEIPTS_BIN: dist/promptreceipts
+      PROMPTRECEIPTS_CANARY_FORGE: github
+      PROMPTRECEIPTS_CANARY_GITHUB_REPOSITORY: Spoonsk/promptreceipts-canary
+      PROMPTRECEIPTS_CANARY_GITHUB_TOKEN: ${{ secrets.PROMPTRECEIPTS_CANARY_GITHUB_TOKEN }}
+      PROMPTRECEIPTS_CANARY_ORG_RULES_REPOSITORY: Spoonsk/promptreceipts-canary-org-rules
+      PROMPTRECEIPTS_CANARY_ORG_RULES_TOKEN: ${{ secrets.PROMPTRECEIPTS_CANARY_GITHUB_TOKEN }}
+      PROMPTRECEIPTS_CANARY_ORG_RULES_PATH: rules.json
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build promptreceipts binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          go build -trimpath -o dist/promptreceipts ./cmd/promptreceipts
+
+      - name: Run GitHub canary
+        timeout-minutes: 20
+        env:
+          PYTHONUNBUFFERED: '1'
+        run: python3 canary/canary.py
+
+  azure-devops-canary:
+    name: Azure DevOps canary (skip cleanly without secrets)
+    if: github.repository == 'Spoonsk/promptreceipts'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PROMPTRECEIPTS_BIN: dist/promptreceipts
+      PROMPTRECEIPTS_CANARY_FORGE: azuredevops
+      PROMPTRECEIPTS_CANARY_ADO_ORGANIZATION: ${{ vars.PROMPTRECEIPTS_CANARY_ADO_ORGANIZATION }}
+      PROMPTRECEIPTS_CANARY_ADO_PROJECT: ${{ vars.PROMPTRECEIPTS_CANARY_ADO_PROJECT }}
+      PROMPTRECEIPTS_CANARY_ADO_REPOSITORY: ${{ vars.PROMPTRECEIPTS_CANARY_ADO_REPOSITORY }}
+      PROMPTRECEIPTS_CANARY_ADO_PAT: ${{ secrets.PROMPTRECEIPTS_CANARY_ADO_PAT }}
+      PROMPTRECEIPTS_CANARY_ORG_RULES_REPOSITORY: Spoonsk/promptreceipts-canary-org-rules
+      PROMPTRECEIPTS_CANARY_ORG_RULES_TOKEN: ${{ secrets.PROMPTRECEIPTS_CANARY_GITHUB_TOKEN }}
+      PROMPTRECEIPTS_CANARY_ORG_RULES_PATH: rules.json
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build promptreceipts binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          go build -trimpath -o dist/promptreceipts ./cmd/promptreceipts
+
+      - name: Run Azure DevOps canary
+        timeout-minutes: 20
+        env:
+          PYTHONUNBUFFERED: '1'
+        run: python3 canary/canary.py

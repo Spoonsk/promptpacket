@@ -1,0 +1,155 @@
+# Integration testing strategy
+
+*Status: layers 1–3 are the required PR gate in CI; layer 4 is an optional,
+secret-gated live canary (issue #11). See [canary.md](canary.md) for the live
+canary variables, credentials and cleanup behaviour.*
+
+## Four layers
+
+| Layer | What it covers | Where it runs | Required on every PR? |
+| --- | --- | --- | --- |
+| 1. Fixture prompts + golden outputs | Synthetic capture fixture entries (fake sessions, fake passwords, connection strings) through schema validation, redaction, canonical note-container encoding and git-notes attachment, compared byte-for-byte with checked-in golden files. | `go test ./...` on Linux and Windows (`.github/workflows/ci.yml`) | **Yes** (including fork PRs) |
+| 2. Ephemeral git repos | Real local temp git repos: init wiring, commits with fixture prompts, amend, rebase, local squash, merge squash and fresh-clone notes fetch. No forge involved. | `go test ./...` on Linux and Windows | **Yes** (including fork PRs) |
+| 3. Stubbed forge API | PR-comment helpers against local HTTP stub servers: exact payload/upsert behaviour, marker matching, pagination and missing/empty-log notices. Never touches GitHub or Azure DevOps. | `go test ./...` on Linux and Windows | **Yes** (including fork PRs) |
+| 4. One live canary | Real throwaway branch + fixture note + PR + comment assertion + cleanup against a dedicated GitHub canary repo and an Azure DevOps test project, plus a private org-rules canary repo. | `.github/workflows/canary.yml` — nightly schedule + manual dispatch only | **No** (not a required PR check; same-repo runs only) |
+
+The four layers are complementary, not redundant: layer 1 catches redaction and
+encoding drift, layers 2–3 can run deterministically on every PR and fork with
+no credentials, and layer 4 catches live forge API/auth/pipeline changes.
+
+## Layer 1 — fixture prompts and golden outputs
+
+- **Redaction corpus.** [`internal/redaction/corpus`](../internal/redaction/corpus/README.md)
+  holds synthetic secret-bearing prompts plus near-misses; the corpus tests run
+  on every PR and `go run ./cmd/redaction-corpus` prints the report in CI.
+- **Capture fixture → golden note.** `TestGoldenCaptureFixtureToNote` in
+  [`internal/transport/golden_test.go`](../internal/transport/golden_test.go)
+  parses the checked-in synthetic schema-shaped capture fixture
+  [`internal/transport/testdata/golden/capture-fixture.json`](../internal/transport/testdata/golden/capture-fixture.json)
+  (fake passwords, connection strings and fake provider keys; every prompt
+  carries `Synthetic`/`fake` marker words), validates the entries, runs the
+  defensive redaction pass and compares exact bytes against checked-in goldens:
+  - [`note-container.golden.json`](../internal/transport/testdata/golden/note-container.golden.json)
+    — canonical `{"entries":[...]}` note container bytes;
+  - [`trailers.golden.txt`](../internal/transport/testdata/golden/trailers.golden.txt)
+    — exact `Promptreceipts-*` trailer lines (including the note-body hash);
+  - [`redaction-summary.golden.txt`](../internal/transport/testdata/golden/redaction-summary.golden.txt)
+    — value-free placeholder type counts.
+
+  The test also writes the container as a real git note and reads it back
+  byte-for-byte, checks idempotence and confirms no raw fake value survives in
+  the golden outputs. `.gitattributes` marks the golden directory `-text` so
+  LF byte comparisons are stable on Windows checkouts.
+- **Capture mapping seam.** The capture integration has not landed yet; the
+  fixture is consumed at the schema-shaped capture output seam (`entries` ready
+  for validation/redaction/encoding). The mapper work will feed this same seam;
+  until then the fixture itself represents synthetic capture output. The
+  fixture/golden test runs in PR CI today via `go test ./...`.
+- **Updating a golden intentionally.** After a reviewed redaction or encoding
+  change, run
+  `PROMPTRECEIPTS_UPDATE_GOLDEN=1 go test ./internal/transport -run TestGoldenCaptureFixtureToNote`
+  locally, inspect the diff for accidental secret retention and commit the
+  updated golden files. Never update goldens automatically in CI.
+
+## Layer 2 — ephemeral git repos
+
+Existing real-git transport tests run on every PR (temp repos, real `git`):
+
+| Behaviour | Test |
+| --- | --- |
+| Init wiring, refspec, hooks, dry-run, idempotence | `TestE2EInitWiringAndHooks`, `TestE2EInitDryRunAndOutsideRepo`, `TestE2EInitFetchRefspecConflictVariants`, `TestE2EInitSentinelStructuralDetection` in [`internal/cli/transport_e2e_test.go`](../internal/cli/transport_e2e_test.go) |
+| Commit attaches note + trailers, spool drain | `TestE2ECommitAttachesNoteAndTrailers`, `TestE2EMissingCaptureWarnsCommitSucceeds`, `TestE2EEmptyPendingContainerDrained`, `TestE2ERedactionAndInvalidPending` |
+| Amend / rebase keep notes | `TestE2EAmendAndRebaseKeepNotes`, `TestE2EAmendWithNewEntriesConcatenates` |
+| Local squash concatenates notes | `TestE2ELocalSquashConcatenatesNotes` |
+| Fresh clone fetches notes ref | `TestE2EFreshCloneFetchesNoteWithInitRefspec` |
+| Merge squash leaves no fabricated note | `TestE2EMergeSquashHasNoNote` |
+| Extractor ranges/states | `TestE2EExtractorRangeMissingVsEmpty` |
+| Pre-push warn-only/recursion guard | `TestE2EPrePushWarnOnlyAndRecursionGuard` |
+| Normalize/validate/redact/trailer units | `internal/transport/transport_test.go` |
+
+These tests build the real `promptreceipts` binary and use isolated git
+configuration; no network or forge access is involved.
+
+## Layer 3 — stubbed forge API
+
+[`examples/examples_test.go`](../examples/examples_test.go) starts local
+`httptest` stub servers for the GitHub and Azure DevOps comment helpers and
+asserts the exact comment payload behaviour on every PR:
+
+- `TestGitHubHelperUpsertIdempotencyAndMissingNotice` and
+  `TestAzureDevOpsHelperUpsertIdempotencyAndMissingNotice` — marker matching,
+  create-then-update in place, unrelated comments untouched, missing/empty-log
+  notices and no token leak in helper output;
+- `TestGitHubHelperFindsMarkerOnLaterPage` and
+  `TestAzureDevOpsHelperFollowsContinuationToken` — pagination;
+- `TestExamplePipelineRenderingWithRealLog` — real local git fixture through
+  `extract` / `review-table` into the stub API comment payload;
+- `TestExampleFilesAndStructure`, `TestYAMLParsesWithPyYAML` and
+  `TestInlineShellSyntax` — example YAML/helper structural and syntax checks.
+
+Recorded API responses are not used; local stub servers give deterministic
+payload assertions without recorded fixtures or network access. If real forge
+payloads change, layer 4 catches it and a stub update documents the new shape.
+
+## Layer 4 — live canary (not a PR gate)
+
+The live canary is an env-driven Python 3 standard-library script
+([`canary/canary.py`](../canary/canary.py)) run by
+[`.github/workflows/canary.yml`](../.github/workflows/canary.yml). It covers
+both forges (`PROMPTRECEIPTS_CANARY_FORGE=github|azuredevops`), opens a
+throwaway PR on a dedicated canary target carrying a synthetic note fixture,
+asserts the example pipeline's single promptreceipts review-table comment, runs
+the org-rules canary scenario, and always cleans up. It skips cleanly with
+`CANARY SKIPPED: ...` and exit 0 when required secrets/variables are absent.
+
+Its script tests live alongside it in [`canary/canary_test.go`](../canary/canary_test.go):
+GitHub and Azure DevOps mock HTTP servers plus local bare git repositories
+cover skip/bad-forge behaviour, success/failure cleanup, PAT-expiry exit code
+3, org-rules success and bad-pin loud warnings, plus workflow and Python
+syntax checks. Those tests run in the normal PR gate (`go test ./...`) and
+never touch the network.
+
+## PR gate vs live canary gating
+
+**Required PR gate — layers 1–3 on every PR, including forks.** `.github/workflows/ci.yml`
+runs `go build ./...`, `go vet ./...`, `go test ./...`, the redaction corpus
+report, `gofmt -l .` (Linux) and cross-compilation; `go test ./...` includes
+layers 1–3 and the canary script's local mock tests. Fork PRs need no secrets
+to run this gate.
+
+**Live canary — not a required PR check.**
+
+- Fork PRs do not receive secrets, so a secret-using canary cannot run there;
+  `pull_request_target` with secrets against untrusted fork code is the way
+  PATs get stolen and is never used for this.
+- Each live run creates a branch/PR (and burns Azure Pipelines minutes on the
+  ADO leg); bogus-PR floods would spam the external test orgs, not the GitHub
+  Actions budget (public-repo Actions minutes are free).
+- An external service as a required check makes forge flakiness merge-blocking
+  for unrelated changes.
+- The nightly/manual workflow uses `schedule` + `workflow_dispatch` only, a
+  same-repo guard (`github.repository == 'Spoonsk/promptreceipts'`), read-only
+  main-repository permissions (`contents: read`), a single-run concurrency
+  group and step timeouts. It reads maintainer secrets/variables via env only
+  (never in `if:` expressions); without them the script skips cleanly with exit
+  0. The target-repo credential is a dedicated canary token, never the main
+  repository's `GITHUB_TOKEN`.
+
+Detailed canary documentation — environment variables, PAT scopes, running
+locally against your own org, cleanup, the private org-rules canary repo,
+secrets/variables table and current limitations/live-pending legs — is in
+[canary.md](canary.md).
+
+## Running the PR gate locally
+
+```bash
+go build ./...
+go vet ./...
+go test ./... -count=1
+go run ./cmd/redaction-corpus
+gofmt -l .
+```
+
+Python 3 is optional for local Go tests (`examples/` and `canary/` Python
+tests skip when no Python 3 is found); CI runners include Python 3 and run
+them.

@@ -49,7 +49,11 @@ review table in [docs/review.md](docs/review.md). For the planned setup flow see
 [docs/init-design.md](docs/init-design.md); for versioning and releases see
 [docs/release-process.md](docs/release-process.md). Copy-and-own example PR
 pipelines for GitHub Actions and Azure DevOps live in
-[`examples/`](examples/README.md).
+[`examples/`](examples/README.md). The four-layer integration testing strategy
+(fixtures + golden outputs, ephemeral git repos, stubbed forge APIs and the
+non-required live canary) is documented in
+[docs/integration-testing.md](docs/integration-testing.md); live canary
+variables, PAT scopes and cleanup are in [docs/canary.md](docs/canary.md).
 
 ## Building from source
 
