@@ -1,6 +1,7 @@
 package reviewtable
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -29,6 +30,92 @@ func presentResult(entries ...logschema.Entry) extract.Result {
 		NotesFound:          1,
 		Warnings:            []string{},
 		Entries:             entries,
+	}
+}
+
+func TestRenderBranchColumnKnownUnknownAndAbsent(t *testing.T) {
+	known := testEntry("opencode", "ses_abcdef123456", "e1", 1, "Fix the login test",
+		logschema.Model{Name: "Claude Sonnet", Version: "4.5", RawID: "claude-sonnet-4-5"})
+	known.Branch = "feature/pipe|branch"
+	known.BranchBasis = logschema.BranchBasisReflog
+	unknown := testEntry("opencode", "ses_abcdef123456", "e2", 2, "Update the dashboard layout",
+		logschema.Model{Name: "GPT-4o", RawID: "gpt-4o"})
+	unknown.BranchBasis = logschema.BranchBasisUnknown
+	legacy := testEntry("opencode", "ses_abcdef123456", "e3", 3, "Legacy entry without attribution",
+		logschema.Model{Name: "GPT-4o", RawID: "gpt-4o"})
+
+	res, err := Render(Input{Range: "main..HEAD", Extract: presentResult(known, unknown, legacy)})
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	md := res.Markdown
+	if !strings.Contains(md, "| Conversation (short) | Branch | Prompt (redacted, quoted data) | Model |") {
+		t.Errorf("branch column header missing:\n%s", md)
+	}
+	if !strings.Contains(md, `| feature/pipe\|branch |`) {
+		t.Errorf("known branch cell missing or unescaped:\n%s", md)
+	}
+	if !strings.Contains(md, "| (unknown) |") {
+		t.Errorf("explicit unknown marker missing:\n%s", md)
+	}
+	if !strings.Contains(md, "| — |") {
+		t.Errorf("absent-attribution marker missing:\n%s", md)
+	}
+	for _, line := range strings.Split(md, "\n") {
+		if !strings.HasPrefix(line, "|") {
+			continue
+		}
+		if got := strings.Count(strings.ReplaceAll(line, `\|`, ""), "|"); got != 5 {
+			t.Errorf("branch table line has %d unescaped pipes, want 5: %q", got, line)
+		}
+	}
+	if res.Report.Rows[0].Branch != "feature/pipe|branch" || res.Report.Rows[0].BranchBasis != logschema.BranchBasisReflog {
+		t.Errorf("known row branch fields = %+v", res.Report.Rows[0])
+	}
+	if res.Report.Rows[1].Branch != "" || res.Report.Rows[1].BranchBasis != logschema.BranchBasisUnknown {
+		t.Errorf("unknown row branch fields = %+v", res.Report.Rows[1])
+	}
+	if res.Report.Rows[2].Branch != "" || res.Report.Rows[2].BranchBasis != "" {
+		t.Errorf("legacy row branch fields = %+v", res.Report.Rows[2])
+	}
+	reportJSON, err := json.Marshal(res.Report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reportText := string(reportJSON)
+	if !strings.Contains(reportText, `"branch":"feature/pipe|branch"`) || !strings.Contains(reportText, `"branchBasis":"reflog"`) {
+		t.Errorf("JSON report known row missing branch fields: %s", reportText)
+	}
+	if !strings.Contains(reportText, `"branchBasis":"unknown"`) {
+		t.Errorf("JSON report unknown row missing branchBasis: %s", reportText)
+	}
+	if strings.Contains(reportText, `"branch":null`) || strings.Contains(reportText, `"branchBasis":null`) {
+		t.Errorf("JSON report emitted null branch fields: %s", reportText)
+	}
+
+	// With a reasoning tail present too, the column order stays deterministic.
+	known.ReasoningTail = "tail [REDACTED:secret]"
+	withTail, err := Render(Input{Range: "main..HEAD", Extract: presentResult(known)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(withTail.Markdown, "| Conversation (short) | Branch | Prompt (redacted, quoted data) | Model | Reasoning tail |") {
+		t.Errorf("branch + tail header order wrong:\n%s", withTail.Markdown)
+	}
+}
+
+func TestRenderOldLogWithoutBranchAttributionOmitsBranchColumn(t *testing.T) {
+	old := testEntry("opencode", "ses_1", "e1", 1, "Old log prompt", logschema.Model{Name: "GPT-4o", RawID: "gpt-4o"})
+	old.SchemaVersion = logschema.LegacySchemaVersion
+	res, err := Render(Input{Range: "HEAD", Extract: presentResult(old)})
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if strings.Contains(res.Markdown, "| Branch |") || strings.Contains(res.Markdown, "(unknown)") {
+		t.Errorf("old log rendered branch column:\n%s", res.Markdown)
+	}
+	if !strings.Contains(res.Markdown, "| Conversation (short) | Prompt (redacted, quoted data) | Model |") {
+		t.Errorf("old header missing:\n%s", res.Markdown)
 	}
 }
 

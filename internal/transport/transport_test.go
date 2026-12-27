@@ -107,6 +107,56 @@ func TestNormalizeEntriesRejectsWrongSchemaVersion(t *testing.T) {
 	}
 }
 
+func TestNormalizeEntriesValidatesBranchAttributionWithoutEchoingValues(t *testing.T) {
+	const sentinel = "SYNTHETIC-BRANCH-VALUE"
+	invalid := []struct {
+		name   string
+		branch string
+		basis  string
+	}{
+		{"branch-without-basis", sentinel + "/x", ""},
+		{"unknown-with-branch", sentinel + "/x", logschema.BranchBasisUnknown},
+		{"reflog-without-branch", "", logschema.BranchBasisReflog},
+		{"bad-basis", sentinel + "/x", "guessed"},
+		{"bad-branch-shape", "feature/..", logschema.BranchBasisReflog},
+	}
+	for _, tt := range invalid {
+		t.Run(tt.name, func(t *testing.T) {
+			e := testEntry("e1", "opencode", "ses_1", 1)
+			e.Branch = tt.branch
+			e.BranchBasis = tt.basis
+			_, _, err := NormalizeEntries([]logschema.Entry{e})
+			if err == nil {
+				t.Fatal("invalid branch attribution accepted")
+			}
+			if strings.Contains(err.Error(), sentinel) {
+				t.Errorf("error echoes branch value: %v", err)
+			}
+			if !strings.Contains(err.Error(), "branch") {
+				t.Errorf("error does not name branch field: %v", err)
+			}
+		})
+	}
+	// Valid known and explicit unknown attributions pass validation.
+	for _, e := range []logschema.Entry{
+		func() logschema.Entry {
+			e := testEntry("e1", "opencode", "ses_1", 1)
+			e.Branch = "feature/valid"
+			e.BranchBasis = logschema.BranchBasisCapture
+			return e
+		}(),
+		func() logschema.Entry {
+			e := testEntry("e2", "opencode", "ses_1", 2)
+			e.BranchBasis = logschema.BranchBasisUnknown
+			return e
+		}(),
+	} {
+		if _, _, err := NormalizeEntries([]logschema.Entry{e}); err != nil {
+			t.Errorf("valid branch attribution rejected: %v", err)
+		}
+	}
+}
+
 func TestTrailerLinesAndParsing(t *testing.T) {
 	e1 := testEntry("e1", "opencode", "ses_1", 1)
 	e2 := testEntry("e2", "copilot", "session-2", 1)

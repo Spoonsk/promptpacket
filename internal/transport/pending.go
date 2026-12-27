@@ -46,7 +46,8 @@ func ConsumePending(r gitutil.Repo) error {
 	return nil
 }
 
-// NormalizeEntries validates each entry against v0.1, runs the redaction
+// NormalizeEntries validates each entry against a supported schema version
+// (current v0.2 or legacy v0.1), runs the redaction
 // engine defensively over prompt/reasoningTail text (entries must already be
 // redacted; this guarantees unredacted text is never stored even if a capture
 // bug slips through), deduplicates on the (conversation.source,

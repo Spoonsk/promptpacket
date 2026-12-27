@@ -79,6 +79,7 @@ func HookCommitMsg(r gitutil.Repo, msgFile string, stderr io.Writer) error {
 	if len(normalized) == 0 {
 		return nil
 	}
+	normalized = AttributeBranches(r, normalized, "")
 	body, err := logschema.EncodeContainer(normalized)
 	if err != nil {
 		return err
@@ -165,14 +166,18 @@ func HookPostCommit(r gitutil.Repo, stderr io.Writer) error {
 		}
 		return nil
 	}
+	commit, err := r.RunString("rev-parse", "HEAD")
+	if err != nil {
+		return err
+	}
+	// Attribution is recomputed here with the post-commit HEAD commit's own
+	// reflog event excluded, so it produces identical fields/note body to what
+	// commit-msg hashed into the trailer.
+	normalized = AttributeBranches(r, normalized, commit)
 	body, err := logschema.EncodeContainer(normalized)
 	if err != nil {
 		warn(stderr, "could not encode prompt log entries; no prompt log attached to this commit: %v (commit succeeded)", err)
 		return nil
-	}
-	commit, err := r.RunString("rev-parse", "HEAD")
-	if err != nil {
-		return err
 	}
 	existing, exists, err := r.ReadNote(logschema.NoteRef, commit)
 	if err != nil {
@@ -197,6 +202,9 @@ func HookPostCommit(r gitutil.Repo, stderr io.Writer) error {
 	}
 	if redactionSummary != "" {
 		warn(stderr, "transport redaction replaced sensitive text in pending entries before storing (%s); capture should have redacted already", redactionSummary)
+	}
+	if branchWarning := branchAttributionWarning(normalized, currentBranchName(r)); branchWarning != "" {
+		warn(stderr, "%s", branchWarning)
 	}
 	trailers := ParseTrailers(message)
 	expectedHash := logschema.HashNoteBody(body)

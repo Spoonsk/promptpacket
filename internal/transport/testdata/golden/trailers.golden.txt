@@ -1,6 +1,6 @@
-Promptreceipts-Log: promptreceipts-log/0.1
+Promptreceipts-Log: promptreceipts-log/0.2
 Promptreceipts-Count: 2
-Promptreceipts-Hash: sha256:3504cb83bf5875b22b46ea75cec2ffd67f8542c9dc36273d5c9661aeaed33473
+Promptreceipts-Hash: sha256:0e74dd3fbe37d76084fa47c470b6fcb13654c6ac37eb9917de5db9a7d2920da8
 Promptreceipts-Session: opencode/ses_golden_synthetic_01
 Promptreceipts-Model: Claude Sonnet 4.5
 Promptreceipts-Session: copilot/session-golden-02

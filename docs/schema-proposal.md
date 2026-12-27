@@ -3,7 +3,10 @@
 *Status: **Proposed schema, decisions recorded** — drafted 2026-12-26. V1
 versioning choices (`promptreceipts-log/0.1`, non-breaking/optional-additive
 bumps minor, generic `[REDACTED:secret]`) were approved 2026-12-26; D1–D12
-decisions were recorded 2026-12-27 (see §7 and §10). Proposal only: no
+decisions were recorded 2026-12-27 (see §7 and §10). Writer schema version is
+now `promptreceipts-log/0.2` (2026-12-27, issue #25): additive optional
+per-entry branch attribution (`branch`, `branchBasis`); readers accept legacy
+`promptreceipts-log/0.1` and `0.2` without warning. Proposal only: no
 implementation code. [ADR 0002](adr/0002-capture-integration.md) was accepted
 2026-12-26; this document derives the schema from the overlaps and disagreements
 between the capture sources surveyed below; where they disagree, the decision is
@@ -20,8 +23,9 @@ rather than silently chosen.*
 - **Optional schema** (absent unless the capture source exposes it cheaply, never
   blocking): reasoning effort, reasoning tail (last ~180 characters, configurable,
   redacted), per-message model sequence (`messageModels`), files changed,
-  token/context metrics, outcomes; plus an optional prompt-origin label for
-  orchestrated work.
+  token/context metrics, outcomes, an optional prompt-origin label for
+  orchestrated work, and optional per-entry branch attribution
+  (`branch`/`branchBasis`).
 - **Entry, not note, is the unit of grouping and versioning.** Every entry is
   self-describing (conversation key, order, timestamp, schema version), so a
   conversation survives being split across commits, branches, worktrees, notes
@@ -32,10 +36,12 @@ rather than silently chosen.*
   reliable link.
 - **Two independent versions:** one product semver (`0.x.y`) for binary +
   wrappers + skill (pinned per repo, release = tag), and a per-entry log-schema
-  version (approved `promptreceipts-log/0.1`) that readers use per entry because
-  notes outlive binaries.
+  version (current writer `promptreceipts-log/0.2`; legacy `0.1` accepted) that
+  readers use per entry because notes outlive binaries.
 - **12 disagreement items** (D1–D12) have recorded decisions (2026-12-27, §7);
-  the V1 versioning choices (identifier `promptreceipts-log/0.1` and the
+  D13 (branch attribution, 2026-12-27, issue #25) adds the optional
+  `branch`/`branchBasis` fields and the 0.2 minor bump; see §7. The V1
+  versioning choices (identifier `promptreceipts-log/0.1` and the
   optional-additive bump rule) were approved 2026-12-26; the 0.x /
   bump-minor-on-breaking rules were already settled.
 
@@ -111,7 +117,7 @@ One **entry** = one prompt event in one conversation (a top-level/human prompt b
 
 | Field | Type | Rule |
 | --- | --- | --- |
-| `schemaVersion` | string | Version of the entry schema, e.g. `promptreceipts-log/0.1` (approved 2026-12-26; see §6 and V1 in §7). Stamped on every entry; readers parse each entry by its own version. |
+| `schemaVersion` | string | Version of the entry schema: current writer stamps `promptreceipts-log/0.2` (2026-12-27, issue #25); legacy `promptreceipts-log/0.1` (approved 2026-12-26) remains accepted without warning; see §6 and V1 in §7. Stamped on every entry; readers parse each entry by its own version. |
 | `entryId` | string | Stable identifier of the prompt entry **within its conversation** (not guaranteed globally unique). Use the source-native prompt/exchange/message id when exposed; otherwise a deterministic id derived from conversation + sequence (e.g. `conversationId#sequence`). The entry identity used for ordering ties and de-duplication is the full triple `(conversation.source, conversation.id, entryId)`, never `entryId` alone. |
 | `conversation` | object | Grouping identity: `source` = harness/provider id (`copilot`, `opencode`, `claude-code`, distribution-qualified if relevant); `id` = native session id; optional `parentId` = native parent conversation id only when the source exposes a reliable link (§5). |
 | `sequence` | integer >= 1 | Normalized 1-based ordinal position of this prompt within its conversation, following the source's authoritative conversation order (no timestamp sorting; contiguous ordinals, not native sparse sequence numbers). Ordering key within a conversation. |
@@ -162,6 +168,8 @@ representation is D8; per-field population rules are below.
 | `outcomes` | array/object of bite-size facts (e.g. tests passed, merged clean, rework) | Only if a source or hook produces it for free; never synthesized from AI summaries or turn-lifecycle status. Decided: absent throughout v1 (D12). | None yet found |
 | `promptOrigin` | string enum, proposed `human` / `orchestrator` | Optional orchestration label: set when the source lets the mapper distinguish a human-typed prompt from an orchestrator/subagent-generated prompt; absent when unknown. Nested/deeper prompts are excluded by default per D10 and only included when configured. | OpenCode child sessions (`parent_id`), Claude Code sidechain/subagent records; absent elsewhere |
 | `timestampBasis` | string enum, proposed `prompt` / `exchange` / `checkpoint` | Optional fidelity marker set when core `timestamp` is not the prompt-submission time but the enclosing exchange or checkpoint time (D7); omitted when the timestamp is the prompt's own. | Entire metadata (checkpoint only) and any source lacking prompt-level times |
+| `branch` | string (short git branch name, e.g. `main`, `feature/x`) | Optional per-entry branch active when the prompt was typed, set only when known. Attach-time correlation from this worktree's HEAD reflog stamps `branchBasis: "reflog"`; future capture-time stamping uses `branchBasis: "capture"`. Omitted when unknown/absent — never `null` (D8). Validation: trimmed, non-empty, no control chars/whitespace, reasonable git branch shape; errors never echo the value. | Reflog correlation at attach time (D13); capture-time watcher is deferred future capture work |
+| `branchBasis` | string enum `reflog` / `capture` / `unknown` | Provenance/marker for `branch`: `reflog` = correlated from this worktree's HEAD reflog at attach time; `capture` = reserved for future capture-time stamping; `unknown` = attribution was attempted and ambiguous/unavailable (first-class value, distinguishable from old logs that omit both). `unknown` requires `branch` absent; `reflog`/`capture` require a valid non-empty `branch`; `branch` without a non-unknown basis is invalid; `branchBasis: "unknown"` alone is valid. Old 0.1 logs omit both fields and parse unchanged. | Issue #25 (D13) |
 
 ### 5.2 Orchestrated workflows: multiple coders, worktrees, branches, stories
 
@@ -212,7 +220,7 @@ Illustrative shape only (not implementation code; field values are placeholders)
 {
   "entries": [
     {
-      "schemaVersion": "promptreceipts-log/0.1",
+      "schemaVersion": "promptreceipts-log/0.2",
       "entryId": "<stable id within conversation>",
       "conversation": {
         "source": "opencode",
@@ -229,7 +237,9 @@ Illustrative shape only (not implementation code; field values are placeholders)
       },
       "promptOrigin": "human",
       "reasoningTail": "…[REDACTED:password]…",
-      "filesChanged": ["src/login.ts"]
+      "filesChanged": ["src/login.ts"],
+      "branch": "feature/login",
+      "branchBasis": "reflog"
     }
   ]
 }
@@ -274,11 +284,18 @@ entry; notes outlive binaries; semver, stay 0.x until the schema settles; releas
    identifier `promptreceipts-log/0.1` (`<name>/<major>.<minor>`; distinct from
    the product version so the two cannot be confused). It advances independently
    of the product release: a release may ship a new schema version, and old notes
-   keep the schema version they were written with forever.
+   keep the schema version they were written with forever. The current writer
+   stamps `promptreceipts-log/0.2` (2026-12-27, issue #25): optional-additive
+   branch attribution fields `branch` and `branchBasis` (§5.1, D13), bumped
+   minor for explicit provenance; `promptreceipts-log/0.1` remains accepted by
+   readers and validation without warning so old logs parse unchanged.
 
 **Rules:**
 
 - The writer stamps the schema version it produces on every entry it writes.
+- Readers accept legacy `promptreceipts-log/0.1` and `promptreceipts-log/0.2`
+  without warning (including extraction and review-table rendering); old 0.1
+  logs carry no branch fields and render no Branch column.
 - Readers read every entry according to that entry's own `schemaVersion`,
   because notes outlive binaries and entries from several binary versions can
   coexist (git history, clones, concatenated notes, teams on different pinned
@@ -304,7 +321,7 @@ release = tag were already settled.
 
 ## 7. Disagreements and decisions requested
 
-Items D1–D12 below record the decisions (2026-12-27); each section keeps its
+Items D1–D13 below record the decisions (2026-12-27); each section keeps its
 source evidence and recommendation, with the resolved decision appended. V1
 versioning choices were approved 2026-12-26 (see §6 and V1 below).
 
@@ -542,6 +559,44 @@ versioning choices were approved 2026-12-26 (see §6 and V1 below).
   later.
 - **Decision (2026-12-27):** approved as recommended. Keep `outcomes` reserved and absent in v1; do not synthesize from AI summaries, turn lifecycle statuses, or tool errors; only factual free outcomes later.
 
+### D13 — Branch attribution (issue #25)
+
+- **Sources:** harness session files (VS Code Copilot, OpenCode, Claude Code)
+  identify the workspace but expose no per-prompt branch field that capture
+  reads; attach takes entries since the author's previous commit, so prompts
+  typed on branch A ride onto a commit made on branch B. Git records checkouts
+  in each worktree's HEAD reflog (timestamps have one-second resolution, expire,
+  and detached/rebase intervals are ambiguous), while capture-time stamping
+  would need a live prompt-time watcher that capture (still a stub) does not
+  have.
+- **Disagreement/gap:** whether branch should be inferred at attach time from
+  the HEAD reflog, stamped at capture time, or omitted; how to represent
+  unknown vs pre-feature absence; and what to do with off-branch entries.
+- **Recommendation:** add optional per-entry `branch` + `branchBasis` under a
+  minor schema bump (`promptreceipts-log/0.2`); correlate each pending entry's
+  timestamp against **this worktree's** HEAD reflog at attach time with
+  conservative unknown outcomes (detached HEAD, missing/expired/unreadable
+  reflog, timestamp before oldest record, same-second transition ambiguity,
+  unsupported/ambiguous transition syntax, a checkout whose destination cannot
+  be confirmed, never guessed); make `branchBasis: "unknown"` a first-class
+  explicit value and omit `branch`, never `null`; keep old 0.1 logs parsing
+  without change; keep attribution deterministic between `commit-msg` and
+  `post-commit` so the trailer hash matches after the new commit's reflog event
+  exists (the post-commit run ignores the commit's own event); warn warn-only
+  when pending entries span a branch switch or include off-branch entries
+  (attributed individually, unknown marked) while attaching all entries — no
+  split/hold/drop in this slice, prompts are never lost; surface an optional
+  Branch column in review-table when known or explicitly unknown. Capture-time
+  stamping (`branchBasis: "capture"`) is deferred because capture is a stub and
+  is recorded as a capture-time obligation: when a prompt-time watcher lands,
+  capture stamps the current branch and basis `capture` (which attach-time
+  attribution preserves instead of overwriting).
+- **Decision (2026-12-27):** accepted as recommended. Schema `0.2` additive
+  fields; attach-time conservative per-worktree HEAD reflog correlation; explicit
+  `unknown`; deterministic shared attribution (trailer hash match); warn-only
+  spanning-switch warning; no split/hold/drop yet; capture-time stamping
+  deferred as a capture obligation for future capture work.
+
 ### V1 — Versioning choices (approved 2026-12-26; not a source disagreement; see §6)
 
 - **Already settled (issue #2 and architecture):** semver, stay 0.x until the
@@ -591,6 +646,10 @@ versioning choices were approved 2026-12-26 (see §6 and V1 below).
 - No raw prompt, no raw reasoning, no raw tool output or full transcripts in the
   log; no binary/image content (mapper drops/rejects non-text fields; the image
   policy is a separate #3 open item).
+- No capture-time branch watcher or prompt-time stamping in issue #25 (capture
+  is still a stub); attach-time reflog correlation only, with `capture` reserved
+  and documented as a capture-time obligation. No split/hold/drop of off-branch
+  entries yet: all pending entries attach and no prompts are dropped.
 - No tamper-proofing; authors may edit their own log (trust-based).
 - No re-opening of settled 2026-12-24/25 decisions or the capture evaluation;
   ADR 0002 is Accepted (2026-12-26); capture implementation is outside this
@@ -601,13 +660,19 @@ versioning choices were approved 2026-12-26 (see §6 and V1 below).
 - Document status: **Proposed schema, decisions recorded** (drafted 2026-12-26).
   V1 versioning choices (`promptreceipts-log/0.1`, non-breaking/optional-additive
   minor bump rule, generic `[REDACTED:secret]`) approved 2026-12-26; D1–D12
-  decisions recorded 2026-12-27 (see §7 resolutions).
+  decisions recorded 2026-12-27 (see §7 resolutions). Current writer schema
+  version `promptreceipts-log/0.2` (2026-12-27, issue #25) adds branch
+  attribution; readers accept `0.1` and `0.2` without warning.
 - Disagreement items D1–D12 are decided (2026-12-27): D1 approved; D2 per-message
   model recording; D3 approved (absent until source); D4 approved; D5 approved;
   D6 approved (cost out v1); D7 approved (sequence primary); D8 approved; D9
   typed only when cheap, generic accepted; D10 top-level/human prompts default,
   configurable deeper levels; D11 user-typed natural-language prompts gold
-  standard; D12 outcomes absent v1. The 0.x, breaking→minor, product semver and
-  release = tag rules are settled.
+  standard; D12 outcomes absent v1. D13 (branch attribution, issue #25) is
+  accepted (2026-12-27): optional `branch`/`branchBasis`, attach-time reflog
+  correlation with conservative explicit unknown, deterministic commit-msg /
+  post-commit attribution, warn-only spanning-switch warning, no split/hold/drop
+  yet, capture-time stamping deferred as a capture obligation. The 0.x,
+  breaking→minor, product semver and release = tag rules are settled.
 - ADR 0002 status: **Accepted** (2026-12-26). No implementation code in issue
   #2; implementation begins in separate work.

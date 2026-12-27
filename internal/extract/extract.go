@@ -95,8 +95,8 @@ func ForRange(r gitutil.Repo, spec string) (Result, error) {
 		}
 		short := shortSHA(commit)
 		for _, e := range entries {
-			if e.SchemaVersion != logschema.SchemaVersion {
-				res.Warnings = append(res.Warnings, fmt.Sprintf("commit %s: entry schemaVersion %q is not %s; rendering recognised fields only", short, e.SchemaVersion, logschema.SchemaVersion))
+			if !logschema.IsSupportedSchemaVersion(e.SchemaVersion) {
+				res.Warnings = append(res.Warnings, fmt.Sprintf("commit %s: entry schemaVersion is not a supported promptreceipts log schema version (%s or %s); rendering recognised fields only", short, logschema.LegacySchemaVersion, logschema.SchemaVersion))
 			}
 			all = append(all, e)
 		}

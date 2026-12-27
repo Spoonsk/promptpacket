@@ -27,8 +27,10 @@ no credentials, and layer 4 catches live forge API/auth/pipeline changes.
   parses the checked-in synthetic schema-shaped capture fixture
   [`internal/transport/testdata/golden/capture-fixture.json`](../internal/transport/testdata/golden/capture-fixture.json)
   (fake passwords, connection strings and fake provider keys; every prompt
-  carries `Synthetic`/`fake` marker words), validates the entries, runs the
-  defensive redaction pass and compares exact bytes against checked-in goldens:
+  carries `Synthetic`/`fake` marker words) in the current v0.2 schema (including
+  a known `branch`/`branchBasis: "reflog"` attribution and an explicit
+  `branchBasis: "unknown"`), validates the entries, runs the defensive
+  redaction pass and compares exact bytes against checked-in goldens:
   - [`note-container.golden.json`](../internal/transport/testdata/golden/note-container.golden.json)
     — canonical `{"entries":[...]}` note container bytes;
   - [`trailers.golden.txt`](../internal/transport/testdata/golden/trailers.golden.txt)
@@ -36,6 +38,11 @@ no credentials, and layer 4 catches live forge API/auth/pipeline changes.
   - [`redaction-summary.golden.txt`](../internal/transport/testdata/golden/redaction-summary.golden.txt)
     — value-free placeholder type counts.
 
+  A separate legacy fixture
+  [`internal/transport/testdata/golden/legacy-0.1-log.json`](../internal/transport/testdata/golden/legacy-0.1-log.json)
+  pins old `promptreceipts-log/0.1` log compatibility: it parses/validates
+  unchanged with no branch fields and no warning (`legacy-0.1-compat` tests in
+  transport and CLI e2e).
   The test also writes the container as a real git note and reads it back
   byte-for-byte, checks idempotence and confirms no raw fake value survives in
   the golden outputs. `.gitattributes` marks the golden directory `-text` so
@@ -65,7 +72,8 @@ Existing real-git transport tests run on every PR (temp repos, real `git`):
 | Merge squash leaves no fabricated note | `TestE2EMergeSquashHasNoNote` |
 | Extractor ranges/states | `TestE2EExtractorRangeMissingVsEmpty` |
 | Pre-push warn-only/recursion guard | `TestE2EPrePushWarnOnlyAndRecursionGuard` |
-| Normalize/validate/redact/trailer units | `internal/transport/transport_test.go` |
+| Normalize/validate/redact/trailer units | `internal/transport/transport_test.go`, `internal/transport/branch_test.go` |
+| Branch attribution: branch switch per-entry attribution + trailer hash match, detached/missing/expired reflog unknown, linked-worktree own reflog, spanning-switch warning, legacy 0.1 pending upgrade, legacy 0.1 note no Branch column/no warning, review-table Branch column/JSON | `internal/cli/branch_e2e_test.go`, `internal/logschema/schema_test.go`, `internal/transport/branch_test.go`, `internal/reviewtable/reviewtable_test.go` |
 
 These tests build the real `promptreceipts` binary and use isolated git
 configuration; no network or forge access is involved.

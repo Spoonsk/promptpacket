@@ -227,4 +227,51 @@ func TestGoldenCaptureFixtureToNote(t *testing.T) {
 	if !bytes.Contains(container, []byte(`"outcomes":{"tests":"passed"}`)) {
 		t.Errorf("optional outcomes field was not preserved in golden container")
 	}
+	// v0.2 branch attribution fields (known and explicit unknown) are encoded
+	// without null values.
+	if !bytes.Contains(container, []byte(`"branch":"feature/golden-synthetic","branchBasis":"reflog"`)) {
+		t.Errorf("known branch attribution missing from golden container")
+	}
+	if !bytes.Contains(container, []byte(`"branchBasis":"unknown"`)) {
+		t.Errorf("explicit unknown branch attribution missing from golden container")
+	}
+	if bytes.Contains(container, []byte(`"branch":null`)) || bytes.Contains(container, []byte(`"branchBasis":null`)) {
+		t.Errorf("golden container emitted null branch fields")
+	}
+}
+
+// TestLegacyV01LogFixtureParsesWithoutBranchFields keeps backward
+// compatibility with old promptreceipts-log/0.1 logs: they parse and validate
+// unchanged, carry no branch fields and gain no warning.
+func TestLegacyV01LogFixtureParsesWithoutBranchFields(t *testing.T) {
+	fixture := goldenRead(t, "internal/transport/testdata/golden/legacy-0.1-log.json")
+	entries, err := logschema.ParseStream(fixture)
+	if err != nil {
+		t.Fatalf("parse legacy 0.1 fixture: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("legacy fixture entries = %d, want 1", len(entries))
+	}
+	e := entries[0]
+	if e.SchemaVersion != logschema.LegacySchemaVersion {
+		t.Errorf("legacy fixture schemaVersion = %q, want %q", e.SchemaVersion, logschema.LegacySchemaVersion)
+	}
+	if err := logschema.ValidateEntry(e); err != nil {
+		t.Errorf("legacy 0.1 entry rejected by validation: %v", err)
+	}
+	if e.Branch != "" || e.BranchBasis != "" {
+		t.Errorf("legacy 0.1 entry unexpectedly has branch fields: %q/%q", e.Branch, e.BranchBasis)
+	}
+	if _, ok := e.Extra["branch"]; ok {
+		t.Errorf("legacy entry stored branch in unknown-field carry-over")
+	}
+	out, err := logschema.EncodeContainer(entries)
+	if err != nil {
+		t.Fatalf("encode legacy fixture: %v", err)
+	}
+	for _, forbidden := range []string{`"branch"`, `"branchBasis"`, `null`} {
+		if strings.Contains(string(out), forbidden) {
+			t.Errorf("legacy 0.1 encoding contains %s: %s", forbidden, out)
+		}
+	}
 }

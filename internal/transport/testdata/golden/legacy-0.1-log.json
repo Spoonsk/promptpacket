@@ -1,0 +1,20 @@
+{
+  "entries": [
+    {
+      "schemaVersion": "promptreceipts-log/0.1",
+      "entryId": "legacy-entry-1",
+      "conversation": {
+        "source": "opencode",
+        "id": "ses_legacy_synthetic_01"
+      },
+      "sequence": 1,
+      "timestamp": "2026-12-26T00:00:00Z",
+      "prompt": "Synthetic legacy 0.1 fixture prompt using [REDACTED:api-key]; old logs carry no branch fields.",
+      "model": {
+        "name": "Claude Sonnet",
+        "version": "4.5",
+        "rawId": "claude-sonnet-4-5-golden"
+      }
+    }
+  ]
+}
