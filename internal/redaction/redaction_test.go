@@ -2088,6 +2088,175 @@ func TestRedactReviewCycleSevenShapes(t *testing.T) {
 	}
 }
 
+func TestRedactReviewCycleEightShapes(t *testing.T) {
+	tests := []struct {
+		name       string
+		in         string
+		want       string
+		wantCounts map[Type]int
+	}{
+		{
+			name:       "assignment-unquoted-multiword-env-password",
+			in:         "PASSWORD=winter meadow lantern",
+			want:       "PASSWORD=[REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "assignment-unquoted-multiword-lower-equals-trailing-period",
+			in:         "password = winter meadow lantern.",
+			want:       "password = [REDACTED:password].",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "assignment-unquoted-multiword-client-secret",
+			in:         "CLIENT_SECRET=winter meadow lantern",
+			want:       "CLIENT_SECRET=[REDACTED:secret]",
+			wantCounts: map[Type]int{TypeSecret: 1},
+		},
+		{
+			name:       "assignment-unquoted-multiword-api-key",
+			in:         "api_key=winter meadow lantern",
+			want:       "api_key=[REDACTED:api-key]",
+			wantCounts: map[Type]int{TypeAPIKey: 1},
+		},
+		{
+			name:       "assignment-unquoted-multiword-access-token",
+			in:         "access_token=winter meadow lantern",
+			want:       "access_token=[REDACTED:token]",
+			wantCounts: map[Type]int{TypeToken: 1},
+		},
+		{
+			name:       "assignment-unquoted-multiword-db-password-hyphen",
+			in:         "db-password=winter meadow lantern",
+			want:       "db-password=[REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "assignment-unquoted-multiword-client-secret-underscore-colon",
+			in:         "client_secret: winter meadow lantern",
+			want:       "client_secret: [REDACTED:secret]",
+			wantCounts: map[Type]int{TypeSecret: 1},
+		},
+		{
+			name:       "assignment-unquoted-multiword-stopwords-in-passphrase",
+			in:         "PASSWORD=the quick brown fox jumps over the lazy",
+			want:       "PASSWORD=[REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "assignment-unquoted-eight-plus-words-one-pass",
+			in:         "password = meadow lantern cascade harbor timber willow granite saffron",
+			want:       "password = [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "assignment-unquoted-clause-separator-preserved",
+			in:         "PASSWORD=wintermeadow && api key is winterapikey",
+			want:       "PASSWORD=[REDACTED:password] && api key is [REDACTED:api-key]",
+			wantCounts: map[Type]int{TypePassword: 1, TypeAPIKey: 1},
+		},
+		{
+			name:       "assignment-placeholder-start-multiword-tail-one-pass",
+			in:         "password: [REDACTED:password] winter meadow lantern",
+			want:       "password: [REDACTED:password] [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "bearer-hyphenated-short-lowercase-token",
+			in:         "Synthetic example: Bearer winter-token",
+			want:       "Synthetic example: Bearer [REDACTED:bearer-token]",
+			wantCounts: map[Type]int{TypeBearerToken: 1},
+		},
+		{
+			name:       "basic-hyphenated-short-lowercase-token",
+			in:         "Synthetic example: Basic winter-token",
+			want:       "Synthetic example: Basic [REDACTED:basic-auth]",
+			wantCounts: map[Type]int{TypeBasicAuth: 1},
+		},
+		{
+			name:       "phrase-square-bracket-label-equals",
+			in:         "the password for [the staging DB] = synthpass9",
+			want:       "the password for [the staging DB] = [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "phrase-square-bracket-label-colon",
+			in:         "the password for [the staging DB]: synthpass9",
+			want:       "the password for [the staging DB]: [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "phrase-square-bracket-label-username",
+			in:         "the username for [prod] = synthuser9",
+			want:       "the username for [prod] = [REDACTED:username]",
+			wantCounts: map[Type]int{TypeUsername: 1},
+		},
+		{
+			name:       "phrase-next-line-password-value",
+			in:         "The password is:\nwinter7",
+			want:       "The password is:\n[REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "phrase-next-line-indented-password-value",
+			in:         "password for prod:\n  winter7",
+			want:       "password for prod:\n  [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "phrase-next-line-username-value",
+			in:         "the username is:\nwinteruser9",
+			want:       "the username is:\n[REDACTED:username]",
+			wantCounts: map[Type]int{TypeUsername: 1},
+		},
+		{
+			name:       "xml-comment-sensitive-element",
+			in:         "Synthetic XML: <!-- <password>winter7</password> -->",
+			want:       "Synthetic XML: <!-- <password>[REDACTED:password]</password> -->",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "xml-multiline-comment-sensitive-element",
+			in:         "Synthetic XML:\n<!--\n  <password>winter7</password>\n-->",
+			want:       "Synthetic XML:\n<!--\n  <password>[REDACTED:password]</password>\n-->",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "hostname-bare-token-after-placeholder",
+			in:         "the host is [REDACTED:hostname] meadow",
+			want:       "the host is [REDACTED:hostname] [REDACTED:hostname]",
+			wantCounts: map[Type]int{TypeHostname: 1},
+		},
+		{
+			name:       "hostname-placeholder-trailing-prose-preserved",
+			in:         "the host is [REDACTED:hostname] for the synthetic test.",
+			want:       "the host is [REDACTED:hostname] for the synthetic test.",
+			wantCounts: map[Type]int{},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Redact(tt.in)
+			if err != nil {
+				t.Fatalf("Redact(%q) error = %v", tt.in, err)
+			}
+			if got.Text != tt.want {
+				t.Fatalf("Redact(%q)\n got: %q\nwant: %q", tt.in, got.Text, tt.want)
+			}
+			if !reflect.DeepEqual(got.Counts, tt.wantCounts) {
+				t.Fatalf("Counts = %v, want %v", got.Counts, tt.wantCounts)
+			}
+			again, err := Redact(got.Text)
+			if err != nil {
+				t.Fatalf("Redact(redacted) error = %v", err)
+			}
+			if again.Text != got.Text || again.Total() != 0 {
+				t.Fatalf("not idempotent:\n first: %q\nsecond: %q counts=%v", got.Text, again.Text, again.Counts)
+			}
+		})
+	}
+}
+
 func FuzzRedactIdempotent(f *testing.F) {
 	seeds := []string{
 		"the password is: alpha beta [REDACTED:password] gamma",
@@ -2112,6 +2281,16 @@ func FuzzRedactIdempotent(f *testing.F) {
 		"the username is [REDACTED:username] rawuser9",
 		"SERVICE2_PASSWORD: [REDACTED:password]",
 		"bearer synthlowtoken",
+		"PASSWORD=winter meadow lantern",
+		"password = meadow lantern cascade harbor timber willow granite saffron",
+		"Bearer winter-token",
+		"Basic winter-token",
+		"the password for [the staging DB] = synthpass9",
+		"The password is:\nwinter7",
+		"<!-- <password>winter7</password> -->",
+		"the host is [REDACTED:hostname] meadow",
+		"password: [REDACTED:password] winter meadow lantern",
+		"api_key=[REDACTED:api-key]&page=2",
 	}
 	for _, seed := range seeds {
 		f.Add(seed)

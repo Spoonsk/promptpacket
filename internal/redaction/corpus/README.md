@@ -138,9 +138,16 @@ placeholder boundary:
 - context rules (headers, XML elements, JSON/quoted values, name/value lists,
   assignments and non-multiword phrases) redact raw text before and after an
   existing placeholder while leaving the placeholder token itself intact;
+  an unquoted assignment value that starts with an existing placeholder still
+  redacts its raw tail in the same pass, stopping at structural JSON/query
+  delimiters (`&`, `,`, `]`, `}`, `)`) so a following field is never swallowed;
 - a sensitive colon assignment with a `#`-leading value redacts that content
   recall-first (and still redacts a following next-line value); YAML comment
-  semantics are preserved for non-sensitive keys and block-scalar indicators.
+  semantics are preserved for non-sensitive keys and block-scalar indicators;
+- a malformed unclosed `[REDACTED:` literal in the input is left untouched
+  (trailing text after the unclosed token is not redacted) so placeholder
+  syntax is never corrupted; the engine never emits such a literal, so this is
+  a negligible accepted edge.
 
 No idempotence exception is needed: where a raw key prefix and a standalone
 opaque token are indistinguishable, redaction happens inside the first `Redact`
@@ -210,8 +217,9 @@ Secret-bearing categories (catch rates are reported per exact category):
   `openrouter`
 - `tokens/bearer`, `tokens/jwt`, `tokens/basic`, `tokens/curl`,
   `tokens/cookie` — bearer/basic also redact short all-lowercase tokens
-  (8-19 letters) unless the word is common auth prose such as
-  `bearer authentication` / `basic authentication`
+  (8-19 letters, including hyphenated tokens such as `winter-token`) unless
+  the word is common auth prose such as `bearer authentication` /
+  `basic authentication`
 - `connection-strings/postgres`, `mysql`, `mongodb`, `redis`, `amqp`, `jdbc`,
   `sqlserver`
 - `urls/credentialed` — user:pass, empty-username `:pass@`, token-only
@@ -223,7 +231,11 @@ Secret-bearing categories (catch rates are reported per exact category):
   (`env-dump/key-style`: uppercase/mixed hyphenated, leading underscore,
   camelCase/mixed-case, lowercase concatenated/keyword-embedded keys with
   numeric/letter suffixes, numbered-prefix env keys like `SERVICE2_PASSWORD`
-  and `POSTGRES15_PASSWORD_HASH`, leading-punctuation clean/opaque keys)
+  and `POSTGRES15_PASSWORD_HASH`, leading-punctuation clean/opaque keys),
+  unquoted multi-word assignment values including stopwords and 8+ word
+  passphrases (`env-dump/multiword-unquoted`: `PASSWORD=...`, spaced equals,
+  uppercase `CLIENT_SECRET`, underscore `api_key`/`access_token`,
+  hyphenated `db-password`)
 - `tool-output/env` — `printenv`, `docker inspect`, `curl -v` headers, npmrc
   auth token, `npm config set ...:_authToken`
 - `base64/opaque` — standalone base64, hex blob, base64 in JSON, data URI,
@@ -241,26 +253,32 @@ Secret-bearing categories (catch rates are reported per exact category):
   `: is`, `for <label> is`, `to <label> is`, `for <label>:`,
   `for/to <label> =`, parenthesised `(for <label>)` / `(to <label>)` labels)
   and parenthesized/quoted/curly-quoted parenthetical values across keyword
-  types; labels are line-bounded with no small fixed length cap, and a label
-  may be an existing placeholder without ever matching the `:` inside
-  `[REDACTED:<type>]`; unquoted multi-word passphrase values are redacted
-  through the end of the line/clause (recall-first; wrapped continuation lines
-  are not joined — each line is handled independently); phrase values starting
-  with `#` or `# ` after any connector form (`is`, `is:`, `:`, `for <label> is/colon/=`,
-  `to <label> is/colon/=`) are redacted; when existing placeholders appear in
-  the value, raw text before and after them is redacted while the placeholders
-  stay intact (idempotent); for non-multiword types a raw token adjacent to an
-  existing placeholder is redacted while ordinary prose after the value is
-  preserved
+  types; labels are line-bounded with no small fixed length cap, square-bracket
+  labels (`[<label>]`) are accepted, and a label may be an existing placeholder
+  without ever matching the `:` inside `[REDACTED:<type>]`; unquoted multi-word
+  passphrase values are redacted through the end of the line/clause
+  (recall-first; a wrapper line break is handled by redacting the value on the
+  next non-empty line, while wrapped multi-line passphrase continuations are
+  still line-scoped — each line is handled independently); phrase values
+  starting with `#` or `# ` after any connector form (`is`, `is:`, `:`,
+  `for <label> is/colon/=`, `to <label> is/colon/=`) are redacted; when
+  existing placeholders appear in the value, raw text before and after them is
+  redacted while the placeholders stay intact (idempotent); for non-multiword
+  types a raw token adjacent to an existing placeholder is redacted while
+  ordinary prose after the value is preserved
 - `context-keyword/placeholder` — raw text before/after an existing
   placeholder is redacted across headers, XML, quoted/JSON values,
   name/value lists, assignments and phrases without corrupting placeholders
 - `context-keyword/assignment` — sensitive assignments on the same line after
-  a non-sensitive key (`config: password = ...`, `note: token=...`); sensitive
-  colon keys with `#`-leading values (short, low-entropy or spaced comment
-  text) redact recall-first, including quoted and hyphenated keys and both the
-  same-line `#` content and a following next-line value; YAML comments stay
-  untouched for non-sensitive keys; raw around existing placeholders redacts
+  a non-sensitive key (`config: password = ...`, `note: token=...`); unquoted
+  sensitive assignment values (including multi-word passphrases with stopwords
+  inside them) are redacted through the end of the clause/line in one pass,
+  preserving clear shell clause separators (`&&`, `||`, spaced `|`) and
+  trailing sentence punctuation; sensitive colon keys with `#`-leading values
+  (short, low-entropy or spaced comment text) redact recall-first, including
+  quoted and hyphenated keys and both the same-line `#` content and a following
+  next-line value; YAML comments stay untouched for non-sensitive keys; raw
+  around existing placeholders redacts
 - `context-keyword/delimiters` — Go `:=`, arrow `->`/`=>`
 - `context-keyword/comparison` — `==`, `===`, `!=`, `!==` with sensitive keys
 - `context-keyword/sql` — SQL `PASSWORD '<value>'` and `IDENTIFIED BY`
@@ -279,11 +297,13 @@ Secret-bearing categories (catch rates are reported per exact category):
   existing placeholders
 - `config/xml` — `<password>`, `<host>` elements including mixed-case tags,
   multi-line element content and CDATA sections (CDATA wrapper preserved),
-  raw text around existing placeholders
+  raw text around existing placeholders, and sensitive elements inside XML
+  comments (commented-out markup is scanned too)
 - `usernames` — natural phrase, `the user is`, `log in as`, env assignment,
   JSON config
 - `internal-hostnames` — internal FQDN, host phrase, env host, URL host,
-  private IPv4, link-local `169.254/16` IPv4
+  private IPv4, link-local `169.254/16` IPv4, bare alphabetic hostname token
+  adjacent to an existing placeholder (recall-first)
 - `near-misses/sha`, `near-misses/uuid`, `near-misses/example-key`,
   `near-misses/public-url`, `near-misses/public-cert`,
   `near-misses/placeholder-text` (acceptable-loss categories)

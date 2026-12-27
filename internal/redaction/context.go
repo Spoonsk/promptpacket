@@ -19,18 +19,21 @@ import (
 //	keyword (for <label>): X / keyword (for <label>) is X / keyword (to <label>) = X
 //
 // Existing placeholders are atomic label atoms so a connector never matches a
-// ':' inside "[REDACTED:<type>]". Labels and values are line-scoped: wrapped
-// continuation lines are handled independently, not joined to the value.
+// ':' inside "[REDACTED:<type>]"; square-bracket labels ("[<label>]") are
+// accepted as labels too. Labels are line-scoped; a connector that ends a line
+// may take its value from the next non-empty line, while wrapped continuation
+// lines beyond that are handled independently, not joined to the value.
 const (
-	phraseIsPart      = `(?:is|was|are)\b[ \t]*(?:[:=][ \t]*){0,2}`
-	phraseColonPart   = `:[ \t]*(?:(?:is|was|are)\b[ \t]*)?(?:[:=][ \t]*){0,2}`
-	phraseEqualsPart  = `=[ \t]*`
-	phrasePlaceholder = `\[REDACTED:[^\]\r\n]+\]`
-	phraseLabelAtom   = `(?:` + phrasePlaceholder + `|[^\[\]\r\n])`
-	phraseLabelPart   = `(?:` + phraseLabelAtom + `)+?`
-	phraseLabelConn   = `(?:[ \t]+` + phraseIsPart + `|[ \t]*` + phraseColonPart + `|[ \t]*` + phraseEqualsPart + `)`
-	phraseParenLabel  = `[ \t]*\([ \t]*(?:for|to)[ \t]+` + phraseLabelPart + `\)` + phraseLabelConn
-	phraseConnector   = `(?:[ \t]*(?:` + phraseIsPart + `|` + phraseColonPart + `)|[ \t]+(?:for|to)[ \t]+` + phraseLabelPart + phraseLabelConn + `|` + phraseParenLabel + `)`
+	phraseIsPart       = `(?:is|was|are)\b[ \t]*(?:[:=][ \t]*){0,2}`
+	phraseColonPart    = `:[ \t]*(?:(?:is|was|are)\b[ \t]*)?(?:[:=][ \t]*){0,2}`
+	phraseEqualsPart   = `=[ \t]*`
+	phrasePlaceholder  = `\[REDACTED:[^\]\r\n]+\]`
+	phraseBracketLabel = `\[[^\[\]\r\n]+\]`
+	phraseLabelAtom    = `(?:` + phrasePlaceholder + `|` + phraseBracketLabel + `|[^\[\]\r\n])`
+	phraseLabelPart    = `(?:` + phraseLabelAtom + `)+?`
+	phraseLabelConn    = `(?:[ \t]+` + phraseIsPart + `|[ \t]*` + phraseColonPart + `|[ \t]*` + phraseEqualsPart + `)`
+	phraseParenLabel   = `[ \t]*\([ \t]*(?:for|to)[ \t]+` + phraseLabelPart + `\)` + phraseLabelConn
+	phraseConnector    = `(?:[ \t]*(?:` + phraseIsPart + `|` + phraseColonPart + `)|[ \t]+(?:for|to)[ \t]+` + phraseLabelPart + phraseLabelConn + `|` + phraseParenLabel + `)`
 )
 
 func phraseRegex(keywords string) *regexp.Regexp {
@@ -232,13 +235,33 @@ func addPhraseMatches(text string, re *regexp.Regexp, typ Type, out *[]span) {
 // survive untouched. After the first pass only placeholders/punctuation/space
 // remain, so a second pass emits nothing (idempotent).
 func emitPhraseValueSpans(text string, start, end int, typ Type, out *[]span) {
+	hasPlaceholder := strings.Contains(text[start:end], "[REDACTED:")
 	validate := func(seg string) bool {
 		if typ == TypeHostname {
-			return looksLikeHostnameValue(seg)
+			if looksLikeHostnameValue(seg) {
+				return true
+			}
+			// Recall-first at the placeholder boundary: a bare alphabetic
+			// token adjacent to an existing placeholder is redacted rather than
+			// exempted just because it has no dot/digit/dash shape.
+			return hasPlaceholder && isBareHostnameToken(seg)
 		}
 		return true
 	}
 	emitPlaceholderAwareSegments(text, start, end, typ, prioPhrase, out, validate)
+}
+
+func isBareHostnameToken(seg string) bool {
+	if seg == "" || isPhraseProseTailStopword(seg) {
+		return false
+	}
+	for i := 0; i < len(seg); i++ {
+		c := seg[i]
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') {
+			return false
+		}
+	}
+	return true
 }
 
 // emitPlaceholderAwareSegments redacts raw text in text[start:end] while
@@ -641,30 +664,81 @@ func scanSameLineValue(text string, pos int) (start, end, next int, ok bool) {
 		return 0, 0, pos, false
 	}
 
-	i := pos
-	for i < lineEnd {
-		b := text[i]
-		if b == ' ' || b == '\t' || b == '"' || b == '\'' || b == '`' {
-			break
-		}
-		i++
-	}
-	start, end = pos, i
-	if pEnd, ok := placeholderEndWithin(text, start, i); ok {
-		// An unquoted value that starts with an existing placeholder covers
-		// the placeholder run plus, when separated by horizontal whitespace and
-		// not ordinary prose, one following raw token so placeholder-aware
-		// segment emission can redact raw text next to the placeholder without
-		// swallowing clause punctuation or a following parameter/field.
-		end = extendPlaceholderRunWithNextToken(text, pEnd, lineEnd)
+	// Unquoted sensitive assignment values are redacted to the end of the
+	// clause/line in one pass (recall-first). A multi-word passphrase must not
+	// leak its tail or fail to converge word-by-word; stopwords inside the value
+	// are part of the value, not prose. Clear shell clause separators and
+	// sentence punctuation are preserved. When the value starts with an existing
+	// placeholder, stop at structural JSON/query delimiters so a following
+	// field is not swallowed on a later pass.
+	start = pos
+	if _, ok := placeholderEndWithin(text, start, lineEnd); ok {
+		end = scanPlaceholderStartClauseEnd(text, start, lineEnd)
+	} else {
+		end = scanAssignmentClauseEnd(text, pos, lineEnd)
 	}
 	for end > start && strings.ContainsRune(" \t\r.,;:!?", rune(text[end-1])) {
 		end--
 	}
 	if end <= start {
-		return 0, 0, i, false
+		return 0, 0, pos, false
 	}
-	return start, end, i, true
+	return start, end, clampClauseNext(text, end, lineEnd), true
+}
+
+// scanPlaceholderStartClauseEnd scans an unquoted assignment value that starts
+// with an existing placeholder. Placeholder tokens are skipped atomically; raw
+// text after them is redacted until a clear clause or structural delimiter.
+func scanPlaceholderStartClauseEnd(text string, pos, lineEnd int) int {
+	for i := pos; i < lineEnd; {
+		if pEnd, ok := placeholderEndWithin(text, i, lineEnd); ok {
+			i = pEnd
+			continue
+		}
+		c := text[i]
+		if c == '&' || c == ',' || c == ']' || c == '}' || c == ')' {
+			return i
+		}
+		if i+1 < lineEnd && ((c == '&' && text[i+1] == '&') || (c == '|' && text[i+1] == '|')) {
+			return i
+		}
+		if c == '|' && i > pos && (text[i-1] == ' ' || text[i-1] == '\t') &&
+			(i+1 >= lineEnd || text[i+1] == ' ' || text[i+1] == '\t') {
+			return i
+		}
+		i++
+	}
+	return lineEnd
+}
+
+// scanAssignmentClauseEnd finds the end of an unquoted sensitive assignment
+// value before a clear shell clause separator (&&, || or a spaced |). Everything
+// else up to lineEnd is part of the value (recall-first; semicolon and comma may
+// belong to a passphrase and are only trimmed as trailing punctuation).
+func scanAssignmentClauseEnd(text string, pos, lineEnd int) int {
+	for i := pos; i < lineEnd; i++ {
+		if i+1 < lineEnd && ((text[i] == '&' && text[i+1] == '&') || (text[i] == '|' && text[i+1] == '|')) {
+			return i
+		}
+		if text[i] == '|' && i > pos && (text[i-1] == ' ' || text[i-1] == '\t') &&
+			(i+1 >= lineEnd || text[i+1] == ' ' || text[i+1] == '\t') {
+			return i
+		}
+	}
+	return lineEnd
+}
+
+// clampClauseNext returns the position the assignment scanner should resume
+// from: the trimmed value end (including any clause separator right after it).
+func clampClauseNext(text string, end, lineEnd int) int {
+	next := end
+	for next < lineEnd && (text[next] == ' ' || text[next] == '\t') {
+		next++
+	}
+	if next < lineEnd {
+		return next
+	}
+	return lineEnd
 }
 
 func isValueTokenBoundary(c byte) bool {
@@ -825,8 +899,13 @@ func scanNextLineValue(text string, pos int) (start, end, next int, ok bool) {
 
 func scanPhraseValue(text string, pos int, multiWord, naturalPhrase bool) (start, end, next int, ok bool) {
 	pos = skipHSpace(text, pos)
-	if pos >= len(text) || text[pos] == '\r' || text[pos] == '\n' {
+	if pos >= len(text) {
 		return 0, 0, 0, false
+	}
+	if text[pos] == '\r' || text[pos] == '\n' {
+		// A phrase connector ending at a line break may carry its value on the
+		// next non-empty line (recall-first, same shape as assignment values).
+		return scanNextLineValue(text, pos)
 	}
 	lineEnd := lineEndIndex(text, pos)
 	// YAML block scalars are not phrase values.
@@ -1218,55 +1297,64 @@ func isXMLNameChar(c byte) bool {
 // collectXMLElements scans simple XML elements whose opening and closing tag
 // names match. Unlike a single-line regex it handles multi-line content and
 // CDATA sections, and it redacts raw text around existing placeholders.
+// Content inside XML comments is scanned too: commented-out markup can still
+// carry a synthetic-sensitive element value.
 func collectXMLElements(text string, out *[]span) {
-	i := 0
-	for i < len(text) {
-		rel := strings.IndexByte(text[i:], '<')
+	collectXMLElementsRange(text, 0, len(text), out)
+}
+
+func collectXMLElementsRange(text string, start, end int, out *[]span) {
+	i := start
+	for i < end {
+		rel := strings.IndexByte(text[i:end], '<')
 		if rel < 0 {
 			return
 		}
 		lt := i + rel
-		rest := text[lt:]
+		rest := text[lt:end]
 		switch {
 		case strings.HasPrefix(rest, "<!--"):
-			e := strings.Index(rest[4:], "-->")
+			e := strings.Index(text[lt+4:end], "-->")
 			if e < 0 {
 				return
 			}
-			i = lt + 4 + e + 3
+			contentStart := lt + 4
+			contentEnd := contentStart + e
+			collectXMLElementsRange(text, contentStart, contentEnd, out)
+			i = contentEnd + 3
 			continue
 		case strings.HasPrefix(rest, "<![CDATA["):
-			e := strings.Index(rest[9:], "]]>")
+			e := strings.Index(text[lt+9:end], "]]>")
 			if e < 0 {
 				return
 			}
 			i = lt + 9 + e + 3
 			continue
 		case strings.HasPrefix(rest, "<?"):
-			e := strings.Index(rest[2:], "?>")
+			e := strings.Index(text[lt+2:end], "?>")
 			if e < 0 {
 				return
 			}
 			i = lt + 2 + e + 2
 			continue
 		case strings.HasPrefix(rest, "<!"):
-			e := strings.IndexByte(rest[2:], '>')
+			e := strings.IndexByte(text[lt+2:end], '>')
 			if e < 0 {
 				return
 			}
 			i = lt + 2 + e + 1
 			continue
 		}
-		if lt+1 >= len(text) || !isXMLNameStart(text[lt+1]) {
+		if lt+1 >= end || !isXMLNameStart(text[lt+1]) {
 			i = lt + 1
 			continue
 		}
 		k := lt + 2
-		for k < len(text) && isXMLNameChar(text[k]) {
+		for k < end && isXMLNameChar(text[k]) {
 			k++
 		}
 		name := text[lt+1 : k]
-		gtRel := strings.IndexByte(text[k:], '>')
+		gtRel := strings.IndexByte(text[k:end], '>')
 		if gtRel < 0 {
 			return
 		}
@@ -1281,7 +1369,7 @@ func collectXMLElements(text string, out *[]span) {
 			i = openEnd
 			continue
 		}
-		closeStart, _, found := findXMLClosingTag(text, openEnd, name)
+		closeStart, _, found := findXMLClosingTag(text, openEnd, end, name)
 		if !found {
 			i = openEnd
 			continue
@@ -1315,61 +1403,61 @@ func emitXMLContentSpans(text string, openEnd, closeStart int, typ Type, out *[]
 	*out = append(*out, span{cs, ce, typ, tierContext, prioXML})
 }
 
-func findXMLClosingTag(text string, from int, name string) (closeStart, closeEnd int, ok bool) {
+func findXMLClosingTag(text string, from, end int, name string) (closeStart, closeEnd int, ok bool) {
 	i := from
-	for i < len(text) {
-		rel := strings.IndexByte(text[i:], '<')
+	for i < end {
+		rel := strings.IndexByte(text[i:end], '<')
 		if rel < 0 {
 			return 0, 0, false
 		}
 		lt := i + rel
-		rest := text[lt:]
+		rest := text[lt:end]
 		switch {
 		case strings.HasPrefix(rest, "<![CDATA["):
-			e := strings.Index(rest[9:], "]]>")
+			e := strings.Index(text[lt+9:end], "]]>")
 			if e < 0 {
 				return 0, 0, false
 			}
 			i = lt + 9 + e + 3
 			continue
 		case strings.HasPrefix(rest, "<!--"):
-			e := strings.Index(rest[4:], "-->")
+			e := strings.Index(text[lt+4:end], "-->")
 			if e < 0 {
 				return 0, 0, false
 			}
 			i = lt + 4 + e + 3
 			continue
 		}
-		if lt+1 < len(text) && text[lt+1] == '/' {
+		if lt+1 < end && text[lt+1] == '/' {
 			j := lt + 2
-			for j < len(text) && isXMLSpace(text[j]) {
+			for j < end && isXMLSpace(text[j]) {
 				j++
 			}
 			k := j
-			for k < len(text) && isXMLNameChar(text[k]) {
+			for k < end && isXMLNameChar(text[k]) {
 				k++
 			}
 			if k > j && strings.EqualFold(text[j:k], name) {
 				m := k
-				for m < len(text) && isXMLSpace(text[m]) {
+				for m < end && isXMLSpace(text[m]) {
 					m++
 				}
-				if m < len(text) && text[m] == '>' {
+				if m < end && text[m] == '>' {
 					return lt, m + 1, true
 				}
 			}
-			gt := strings.IndexByte(text[lt:], '>')
+			gt := strings.IndexByte(text[lt:end], '>')
 			if gt < 0 {
 				return 0, 0, false
 			}
 			i = lt + gt + 1
 			continue
 		}
-		if lt+1 >= len(text) || !(isXMLNameStart(text[lt+1]) || text[lt+1] == '!' || text[lt+1] == '?') {
+		if lt+1 >= end || !(isXMLNameStart(text[lt+1]) || text[lt+1] == '!' || text[lt+1] == '?') {
 			i = lt + 1
 			continue
 		}
-		gt := strings.IndexByte(text[lt:], '>')
+		gt := strings.IndexByte(text[lt:end], '>')
 		if gt < 0 {
 			return 0, 0, false
 		}

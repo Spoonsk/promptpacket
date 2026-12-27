@@ -37,8 +37,8 @@ var providerKeyPatterns = []*regexp.Regexp{
 var (
 	reJWT           = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)
 	reBearer        = regexp.MustCompile(`(?i)\bbearer[ \t]+([A-Za-z0-9._~+/=-]{8,})`)
-	reBasicHeader   = regexp.MustCompile(`(?i)\b(?:proxy-)?authorization[ \t]*:[ \t]*basic[ \t]+([A-Za-z0-9+/=]{8,})`)
-	reBasicBare     = regexp.MustCompile(`(?i)\bbasic[ \t]+([A-Za-z0-9+/=]{8,})`)
+	reBasicHeader   = regexp.MustCompile(`(?i)\b(?:proxy-)?authorization[ \t]*:[ \t]*basic[ \t]+([A-Za-z0-9+/=-]{8,})`)
+	reBasicBare     = regexp.MustCompile(`(?i)\bbasic[ \t]+([A-Za-z0-9+/=-]{8,})`)
 	reCurlUserShort = regexp.MustCompile(`(?i)\bcurl\b[^\r\n]*?[ \t]-u[ \t]*=?[ \t]*`)
 	reCurlUserLong  = regexp.MustCompile(`(?i)\bcurl\b[^\r\n]*?[ \t]--user(?:[ \t]*=[ \t]*|[ \t]+)`)
 	reConnectionURI = regexp.MustCompile(`(?i)\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|mssql|sqlserver|clickhouse|oracle|jdbc:[a-z0-9]+|cockroachdb|neo4j(?:\+s)?|cassandra|couchdb|elasticsearch|memcached|influxdb)://[^\s'"<>\x60)\]]+`)
@@ -179,8 +179,8 @@ func looksLikeOpaqueToken(value string) bool {
 }
 
 // looksLikeBasicCredential filters ordinary prose ("basic authentication")
-// and accepts base64-looking values, plus short all-lowercase tokens that are
-// not common auth-prose words.
+// and accepts base64-looking values, plus short all-lowercase tokens
+// (including hyphenated ones) that are not common auth-prose words.
 func looksLikeBasicCredential(value string) bool {
 	if len(value) < 8 {
 		return false
@@ -191,20 +191,33 @@ func looksLikeBasicCredential(value string) bool {
 			return true
 		}
 	}
-	return isShortLowercaseCredential(value)
+	if isShortLowercaseCredential(value) {
+		return true
+	}
+	return len(value) >= 20
 }
 
 // isShortLowercaseCredential accepts an 8-19 character all-lowercase token
-// unless it is a common word used in prose after an auth scheme ("bearer
-// authentication", "basic authentication").
+// (hyphenated tokens are accepted too) unless it is a common word used in
+// prose after an auth scheme ("bearer authentication", "basic
+// authentication").
 func isShortLowercaseCredential(value string) bool {
 	if len(value) < 8 || len(value) > 19 {
 		return false
 	}
+	hasLetter := false
 	for i := 0; i < len(value); i++ {
-		if value[i] < 'a' || value[i] > 'z' {
+		c := value[i]
+		if c == '-' {
+			continue
+		}
+		if c < 'a' || c > 'z' {
 			return false
 		}
+		hasLetter = true
+	}
+	if !hasLetter {
+		return false
 	}
 	if _, prose := authSchemeProseWords[value]; prose {
 		return false
