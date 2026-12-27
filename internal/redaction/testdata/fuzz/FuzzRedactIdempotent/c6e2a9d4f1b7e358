@@ -1,0 +1,2 @@
+go test fuzz v1
+string("/APP_DB_PASSWORD_PROD=[REDACTED:password]")

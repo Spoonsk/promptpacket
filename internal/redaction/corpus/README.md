@@ -111,25 +111,33 @@ aggressive redaction is allowed to mangle more.
 
 ### Idempotence contract
 
-`Redact` is idempotent: `Redact(Redact(x)) == Redact(x)` and a second pass
-inserts zero placeholders (the corpus test verifies this across every case,
-and `FuzzRedactIdempotent` checks it). Recall-first applies at the placeholder
-boundary:
+`Redact` is implemented as a bounded internal fixpoint (up to 8 passes) so
+strict idempotence holds by construction: `Redact(Redact(x)) == Redact(x)` and
+a second call inserts zero placeholders (the corpus test verifies this across
+every case, and `FuzzRedactIdempotent` checks it). Recall-first applies at the
+placeholder boundary:
 
 - a standalone high-entropy opaque token adjacent to an existing placeholder
   (space, newline, quote, `=`, angle-bracket, or immediate) is always redacted,
   never exempted;
 - an ambiguous opaque assignment-key prefix immediately before `=` plus an
-  existing placeholder is redacted as `[REDACTED:secret]` in the same pass as
-  its value, so no later pass re-redacts a raw key prefix;
+  existing placeholder is redacted as `[REDACTED:secret]` in the same `Redact`
+  call as its value (including attached opaque values and leading opaque
+  punctuation), so no later pass re-redacts a raw key prefix;
 - clean structured sensitive keys (`APP_DB_PASSWORD_PROD_2026_R8K4M2=`,
   `DB-PASSWORD-2026-X9K4=`, `_API_KEY_2026_R8K4M2=`,
   `longNumberedPassword2026=`, lowercase concatenated keyword+suffix keys,
-  etc.) are exempted from second-pass key-prefix redaction and stay unchanged.
+  numbered-prefix env keys such as `SERVICE2_PASSWORD=`,
+  `VERSION3_SECRET=`, `POSTGRES15_PASSWORD_HASH=`, `VERSION2_API_KEY=`,
+  and clean keys with leading opaque punctuation like `/APP_DB_PASSWORD_PROD=`)
+  are preserved as structured keys and stay unchanged on later passes.
 
 No idempotence exception is needed: where a raw key prefix and a standalone
-opaque token are indistinguishable, redaction happens on the first pass
-(over-redaction is acceptable) rather than leaving a raw high-entropy token.
+opaque token are indistinguishable, redaction happens inside the first `Redact`
+call (over-redaction is acceptable) rather than leaving a raw high-entropy
+token. Opaque random tokens containing a sensitive keyword in the middle with
+numeric suffixes (e.g. `abcdefpassword2026=`) are NOT treated as clean
+structured keys and redact recall-first.
 
 ### Near-miss acceptable-loss semantics
 
@@ -202,14 +210,16 @@ Secret-bearing categories (catch rates are reported per exact category):
   idempotence (`env-dump/long-numbered`), key-style idempotence
   (`env-dump/key-style`: uppercase/mixed hyphenated, leading underscore,
   camelCase/mixed-case, lowercase concatenated/keyword-embedded keys with
-  numeric/letter suffixes)
+  numeric/letter suffixes, numbered-prefix env keys like `SERVICE2_PASSWORD`
+  and `POSTGRES15_PASSWORD_HASH`, leading-punctuation clean/opaque keys)
 - `tool-output/env` — `printenv`, `docker inspect`, `curl -v` headers, npmrc
   auth token, `npm config set ...:_authToken`
 - `base64/opaque` — standalone base64, hex blob, base64 in JSON, data URI,
   opaque tokens adjacent to existing placeholders (space/newline/quote/`=`/
-  angle), including keyword-containing or `KEY`-ending opaque tokens and opaque
+  angle), including keyword-containing or `KEY`-ending opaque tokens, opaque
   tokens ending sensitive keywords (`password`, `secret`, etc.) before
-  `=[placeholder]` that must still redact
+  `=[placeholder]`, and opaque tokens with sensitive keyword in the middle plus
+  numeric suffix that must still redact recall-first
 - `context-keyword` — natural phrases, query parameters, raw auth headers
 - `context-keyword/hyphenated-phrase` — hyphenated natural-language phrases
   (`db-password is …`, `x-api-key is …`, `service-secret/username/host is …`)
@@ -219,11 +229,13 @@ Secret-bearing categories (catch rates are reported per exact category):
   `: is`, `for <label> is`, `to <label> is`, `for <label>:`) and
   parenthesized/quoted/curly-quoted parenthetical values across keyword types;
   unquoted multi-word passphrase values are redacted through the end of the
-  clause/line (recall-first); phrase values starting with `#` or `# ` after a
-  colon connector are redacted (assignment-style `KEY: # comment` still keeps
-  comment + next-line behavior); when existing placeholders appear on the line,
-  raw text before and after them is redacted while the placeholders stay
-  intact (idempotent)
+  clause/line (recall-first); phrase values starting with `#` or `# ` after
+  any connector form (`is`, `is:`, `:`, `for <label> is/colon`,
+  `to <label> is/colon`) are redacted (assignment-style `KEY: # comment` still
+  keeps comment + next-line behavior, and `=` assignments with `#` values
+  redact recall-first); when existing placeholders appear on the line, raw text
+  before and after them is redacted while the placeholders stay intact
+  (idempotent)
 - `context-keyword/assignment` — sensitive assignments on the same line after
   a non-sensitive key (`config: password = ...`, `note: token=...`)
 - `context-keyword/delimiters` — Go `:=`, arrow `->`/`=>`

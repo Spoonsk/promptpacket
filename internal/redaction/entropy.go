@@ -46,7 +46,7 @@ func isSensitiveAssignmentKeyBeforePlaceholder(text string, start, end int) bool
 	if !strings.HasSuffix(token, "=") || end >= len(text) || text[end] != '[' {
 		return false
 	}
-	key := strings.TrimRight(token, "=")
+	key := trimOpaqueLeadingPunctuation(strings.TrimRight(token, "="))
 	if key == "" || !isIdentifierKey(key) {
 		return false
 	}
@@ -55,6 +55,20 @@ func isSensitiveAssignmentKeyBeforePlaceholder(text string, start, end int) bool
 		return false
 	}
 	return isStructuredSensitiveKey(key)
+}
+
+// trimOpaqueLeadingPunctuation strips leading opaque-token punctuation/digits
+// before an identifier key (for example "/" or "+" or a digit prefix that the
+// entropy token regex includes but an assignment key does not start with).
+func trimOpaqueLeadingPunctuation(s string) string {
+	for len(s) > 0 {
+		c := s[0]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' {
+			return s
+		}
+		s = s[1:]
+	}
+	return s
 }
 
 func isIdentifierKey(key string) bool {
@@ -121,17 +135,18 @@ func structuredKeyTokens(key string) []string {
 
 // isStructuredSensitiveKey aligns the idempotence guard with classifyKey:
 // realistic sensitive key assignments (separators, camelCase, env-style,
-// concatenated keyword + numeric/letter suffix, leading underscore) are
-// recognised, while opaque random tokens that merely contain or end in a
-// sensitive keyword are not exempted (recall-first over-redaction).
+// concatenated keyword + numeric/letter suffix, numbered word prefixes such
+// as service2/version3/postgres15, leading underscore) are recognised, while
+// opaque random tokens that contain or end in a sensitive keyword are not
+// exempted (recall-first over-redaction).
 func isStructuredSensitiveKey(key string) bool {
 	tokens := structuredKeyTokens(key)
 	if len(tokens) == 0 {
 		return false
 	}
-	prefixTokens := ""
 	for i, tok := range tokens {
 		suffixTokens := strings.Join(tokens[i+1:], "")
+		prefixTokens := tokens[:i]
 		for idx := 0; idx < len(tok); idx++ {
 			best := ""
 			for _, kw := range structuredSingleKeywords {
@@ -142,9 +157,9 @@ func isStructuredSensitiveKey(key string) bool {
 			if best == "" {
 				continue
 			}
+			prefixWithin := tok[:idx]
 			suffix := tok[idx+len(best):] + suffixTokens
-			prefix := prefixTokens + tok[:idx]
-			if structuredOccurrenceIsKey(prefix, suffix) {
+			if structuredOccurrenceIsKey(prefixTokens, prefixWithin, suffix) {
 				return true
 			}
 		}
@@ -157,52 +172,89 @@ func isStructuredSensitiveKey(key string) bool {
 				continue
 			}
 			suffix := next[len(pair[1]):] + strings.Join(tokens[i+2:], "")
-			if structuredOccurrenceIsKey(prefixTokens, suffix) {
+			if structuredOccurrenceIsKey(prefixTokens, "", suffix) {
 				return true
 			}
 		}
-		prefixTokens += tok
 	}
 	return false
 }
 
-// structuredOccurrenceIsKey accepts a sensitive keyword occurrence when it has
-// a key-like suffix (keyword + numeric/letter suffix such as password2026x9k4)
-// and neither side looks like random opaque filler. A keyword at the very end
-// of the key with no suffix is treated as opaque (recall-first redaction).
-func structuredOccurrenceIsKey(prefix, suffix string) bool {
-	if suffix == "" {
+// structuredOccurrenceIsKey accepts a sensitive keyword occurrence only when
+// the surrounding key structure is word-like: prefix tokens are clean
+// letter/trailing-digit words with at most one numbered token, a keyword
+// embedded inside a token has at most 5 plain letters before it, and the
+// suffix is not a long opaque random token. Keyword-at-end clean keys (e.g.
+// SERVICE2_PASSWORD, DBPASSWORD, LONG_SENSITIVE_PASSWORD) are accepted;
+// opaque random keyword-containing tokens are not.
+func structuredOccurrenceIsKey(prefixTokens []string, prefixWithin, suffix string) bool {
+	if !cleanStructuredPrefixTokens(prefixTokens) {
 		return false
 	}
-	if looksOpaqueKeywordPrefix(prefix) || looksOpaqueKeywordSuffix(suffix) {
+	if !cleanStructuredPrefixWithin(prefixWithin) {
+		return false
+	}
+	if len(suffix) >= opaqueMinLen && isOpaqueSecret(suffix) {
 		return false
 	}
 	return true
 }
 
-func looksOpaqueKeywordPrefix(s string) bool {
-	if len(s) >= 16 && isOpaqueSecret(s) {
-		return true
+// cleanStructuredToken reports whether a token looks word-like: all letters,
+// or letters followed by a short digit run (<=4), or pure digits of length <=4.
+// Digits followed by letters (random alnum mixing) are rejected.
+func cleanStructuredToken(tok string) (hasDigits, ok bool) {
+	if tok == "" {
+		return false, false
 	}
-	return len(s) >= 6 && hasLetterDigitMix(s)
-}
-
-func looksOpaqueKeywordSuffix(s string) bool {
-	return len(s) >= opaqueMinLen && isOpaqueSecret(s)
-}
-
-func hasLetterDigitMix(s string) bool {
-	hasLetter, hasDigit := false, false
-	for i := 0; i < len(s); i++ {
-		c := s[i]
+	run := 0
+	for i := 0; i < len(tok); i++ {
+		c := tok[i]
 		switch {
 		case c >= '0' && c <= '9':
-			hasDigit = true
-		case (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'):
-			hasLetter = true
+			hasDigits = true
+			run++
+			if run > 4 {
+				return false, false
+			}
+		case c >= 'a' && c <= 'z':
+			if run > 0 {
+				return false, false
+			}
+		default:
+			return false, false
 		}
 	}
-	return hasLetter && hasDigit
+	return hasDigits, true
+}
+
+func cleanStructuredPrefixTokens(tokens []string) bool {
+	digitTokens := 0
+	for _, tok := range tokens {
+		hasDigits, ok := cleanStructuredToken(tok)
+		if !ok {
+			return false
+		}
+		if hasDigits {
+			digitTokens++
+		}
+	}
+	return digitTokens <= 1
+}
+
+func cleanStructuredPrefixWithin(s string) bool {
+	if s == "" {
+		return true
+	}
+	if len(s) > 5 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 'a' || s[i] > 'z' {
+			return false
+		}
+	}
+	return true
 }
 
 // isOpaqueTokenCandidate reports whether s is exactly one high-entropy opaque

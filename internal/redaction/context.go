@@ -53,7 +53,7 @@ var (
 	reNameField  = regexp.MustCompile(`(?i)(?:^|[\s\-])name[ \t]*:[ \t]*["']?([A-Za-z0-9_.-]+)["']?`)
 	reValueField = regexp.MustCompile(`(?i)\bvalue[ \t]*:[ \t]*`)
 
-	reNaturalPhraseConnector = regexp.MustCompile(`(?i)\b(?:is|was|are)\b`)
+	reNaturalPhraseConnector = regexp.MustCompile(`(?i)\b(?:is|was|are|for|to)\b`)
 )
 
 // Context-rule priorities inside tier 2. Higher wins on overlap.
@@ -514,9 +514,24 @@ func scanSameLineValue(text string, pos int) (start, end, next int, ok bool) {
 	}
 
 	// A YAML comment after the key ("password: # comment") is not the value;
-	// look for a next-line value instead.
-	if text[pos] == '#' && pos > 0 && (text[pos-1] == ' ' || text[pos-1] == '\t') {
-		return scanNextLineValue(text, lineEnd)
+	// look for a next-line value instead. Equals assignments treat a
+	// '#'-leading value as a value (recall-first).
+	if text[pos] == '#' {
+		if isYAMLCommentAfterDelimiter(text, pos) {
+			return scanNextLineValue(text, lineEnd)
+		}
+		if isAfterEqualsDelimiter(text, pos) {
+			if pos+1 < len(text) && (text[pos+1] == ' ' || text[pos+1] == '\t') {
+				end := lineEnd
+				for end > pos && strings.ContainsRune(" \t\r.,;:!?", rune(text[end-1])) {
+					end--
+				}
+				if end > pos {
+					return pos, end, lineEnd, true
+				}
+				return 0, 0, lineEnd, false
+			}
+		}
 	}
 
 	if isBlockScalarLine(text[pos:lineEnd]) {
@@ -643,12 +658,26 @@ func scanPhraseValue(text string, pos int, multiWord, naturalPhrase bool) (start
 	if isBlockScalarLine(text[pos:lineEnd]) {
 		return 0, 0, 0, false
 	}
-	// Assignment-style YAML comments ("KEY: # comment") are left to the
-	// assignment rules; natural-language phrase values starting with '#' after
-	// a connector (for example "the password is: #secret" or "the password is
-	// : # secret") are phrase values and must be redacted.
-	if !naturalPhrase && text[pos] == '#' && isYAMLCommentAfterDelimiter(text, pos) {
-		return 0, 0, 0, false
+	// YAML comments are assignment-style only: "KEY: # comment" with a colon
+	// delimiter. An equals assignment ("password = #value") is a value
+	// (recall-first), and a natural-language phrase value starting with '#'
+	// after any connector form is always a phrase value.
+	if text[pos] == '#' {
+		if !naturalPhrase && isYAMLCommentAfterDelimiter(text, pos) {
+			return 0, 0, 0, false
+		}
+		if !naturalPhrase && isAfterEqualsDelimiter(text, pos) {
+			if pos+1 < len(text) && (text[pos+1] == ' ' || text[pos+1] == '\t') {
+				end := lineEnd
+				for end > pos && strings.ContainsRune(" \t\r.,;:!?", rune(text[end-1])) {
+					end--
+				}
+				if end > pos {
+					return pos, end, lineEnd, true
+				}
+				return 0, 0, 0, false
+			}
+		}
 	}
 	if s, e, n, ok := scanCurlyQuoted(text, pos, lineEnd); ok {
 		return s, e, n, true
@@ -891,7 +920,15 @@ func isYAMLCommentAfterDelimiter(text string, pos int) bool {
 	for i >= 0 && (text[i] == ' ' || text[i] == '\t') {
 		i--
 	}
-	return i >= 0 && (text[i] == ':' || text[i] == '=')
+	return i >= 0 && text[i] == ':'
+}
+
+func isAfterEqualsDelimiter(text string, pos int) bool {
+	i := pos - 1
+	for i >= 0 && (text[i] == ' ' || text[i] == '\t') {
+		i--
+	}
+	return i >= 0 && text[i] == '='
 }
 
 func isBlockScalarIndicator(s string) bool {

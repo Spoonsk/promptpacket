@@ -32,13 +32,15 @@ type span struct {
 // input alongside an error: on error Result is zero (empty Text) and the
 // caller must not store input (warn loudly, attach nothing).
 //
-// Redact is deterministic and stateless. It is idempotent:
-// Redact(Redact(x)) == Redact(x), with a second pass inserting zero
-// placeholders. Recall-first applies at the placeholder boundary: a
-// high-entropy opaque token immediately before an existing placeholder is
-// always redacted, and an ambiguous opaque assignment-key prefix is redacted
-// in the same first pass as its value so the output is stable rather than
-// exempted; clean structured sensitive keys remain no-op on later passes.
+// Redact is deterministic and stateless. It is implemented as a bounded
+// internal fixpoint (at most maxRedactionPasses passes) so strict idempotence
+// holds by construction: Redact(Redact(x)) == Redact(x), and a second call
+// inserts zero placeholders. Recall-first applies at the placeholder boundary:
+// a high-entropy opaque token immediately before an existing placeholder is
+// always redacted, and an ambiguous opaque assignment-key prefix (and attached
+// opaque value) is redacted in the same first Redact call as its value so the
+// output is stable rather than exempted; clean structured sensitive keys
+// remain no-op on later passes.
 func Redact(input string) (Result, error) {
 	return safeRedact(redactText, input)
 }
@@ -55,7 +57,27 @@ func safeRedact(fn func(string) Result, input string) (res Result, err error) {
 	return fn(input), nil
 }
 
+const maxRedactionPasses = 8
+
 func redactText(input string) Result {
+	total := map[Type]int{}
+	current := input
+	for pass := 0; pass < maxRedactionPasses; pass++ {
+		res := redactOnce(current)
+		for typ, n := range res.Counts {
+			total[typ] += n
+		}
+		if res.Total() == 0 {
+			return Result{Text: current, Counts: total}
+		}
+		current = res.Text
+	}
+	// Failure to converge is an internal failure; panic is recovered by
+	// safeRedact into a generic error with no input text (never store raw).
+	panic("redaction did not reach a fixpoint")
+}
+
+func redactOnce(input string) Result {
 	counts := map[Type]int{}
 	if input == "" {
 		return Result{Text: "", Counts: counts}

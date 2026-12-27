@@ -11,7 +11,8 @@
 // Callers store only Result.Text. If Redact returns an error (an internal
 // failure; input is never returned on error), the caller must not store the
 // raw input: warn loudly and attach nothing rather than storing raw
-// (docs/architecture.md §2).
+// (docs/architecture.md §2). Redaction is deterministic and idempotent via a
+// bounded internal fixpoint; see redact.go for the recall-first contract.
 package redaction
 
 import (

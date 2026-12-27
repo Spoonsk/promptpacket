@@ -1453,6 +1453,169 @@ func TestRedactOpaqueNonSensitiveKeyAssignmentIdempotent(t *testing.T) {
 	}
 }
 
+func TestRedactReviewCycleSixShapes(t *testing.T) {
+	tests := []struct {
+		name       string
+		in         string
+		want       string
+		wantCounts map[Type]int
+	}{
+		{
+			name:       "for-label-colon-phrase-hash-value",
+			in:         "the password for the staging DB: #syntheticfor1",
+			want:       "the password for the staging DB: [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "to-label-colon-phrase-hash-space-value",
+			in:         "password to the shared vault: # syntheticto2",
+			want:       "password to the shared vault: [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "api-key-for-label-colon-phrase-hash-value",
+			in:         "the API key for the billing service: # synthetickeyfor1",
+			want:       "the API key for the billing service: [REDACTED:api-key]",
+			wantCounts: map[Type]int{TypeAPIKey: 1},
+		},
+		{
+			name:       "equals-assignment-hash-value",
+			in:         "password = #syntheticassign1",
+			want:       "password = [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "equals-assignment-hash-space-value",
+			in:         "password = # syntheticassign2",
+			want:       "password = [REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "env-equals-assignment-hash-value",
+			in:         "PASSWORD=#syntheticenv1",
+			want:       "PASSWORD=[REDACTED:password]",
+			wantCounts: map[Type]int{TypePassword: 1},
+		},
+		{
+			name:       "numbered-prefix-service-password-noop",
+			in:         "SERVICE2_PASSWORD=[REDACTED:password]",
+			want:       "SERVICE2_PASSWORD=[REDACTED:password]",
+			wantCounts: map[Type]int{},
+		},
+		{
+			name:       "numbered-prefix-version-secret-noop",
+			in:         "VERSION3_SECRET=[REDACTED:secret]",
+			want:       "VERSION3_SECRET=[REDACTED:secret]",
+			wantCounts: map[Type]int{},
+		},
+		{
+			name:       "numbered-prefix-postgres-password-suffix-noop",
+			in:         "POSTGRES15_PASSWORD_HASH=[REDACTED:password]",
+			want:       "POSTGRES15_PASSWORD_HASH=[REDACTED:password]",
+			wantCounts: map[Type]int{},
+		},
+		{
+			name:       "numbered-prefix-api-key-noop",
+			in:         "VERSION2_API_KEY=[REDACTED:api-key]",
+			want:       "VERSION2_API_KEY=[REDACTED:api-key]",
+			wantCounts: map[Type]int{},
+		},
+		{
+			name:       "numbered-separate-token-secret-noop",
+			in:         "SERVICE_2_SECRET=[REDACTED:secret]",
+			want:       "SERVICE_2_SECRET=[REDACTED:secret]",
+			wantCounts: map[Type]int{},
+		},
+		{
+			name:       "opaque-keyword-middle-numeric-suffix-redacts",
+			in:         "abcdefpassword2026=[REDACTED:password]",
+			want:       "[REDACTED:secret][REDACTED:password]",
+			wantCounts: map[Type]int{TypeSecret: 1},
+		},
+		{
+			name:       "opaque-keyword-middle-digit-prefix-redacts",
+			in:         "a1b2password2026=[REDACTED:password]",
+			want:       "[REDACTED:secret][REDACTED:password]",
+			wantCounts: map[Type]int{TypeSecret: 1},
+		},
+		{
+			name:       "leading-punctuation-opaque-key-redacts",
+			in:         "/abcdefpassword2026=[REDACTED:password]",
+			want:       "/[REDACTED:secret][REDACTED:password]",
+			wantCounts: map[Type]int{TypeSecret: 1},
+		},
+		{
+			name:       "leading-punctuation-clean-structured-key-noop",
+			in:         "/APP_DB_PASSWORD_PROD=[REDACTED:password]",
+			want:       "/APP_DB_PASSWORD_PROD=[REDACTED:password]",
+			wantCounts: map[Type]int{},
+		},
+		{
+			name:       "leading-punctuation-numbered-clean-key-noop",
+			in:         "/APP2_PASSWORD_PROD_2026_X9K4=[REDACTED:password]",
+			want:       "/APP2_PASSWORD_PROD_2026_X9K4=[REDACTED:password]",
+			wantCounts: map[Type]int{},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Redact(tt.in)
+			if err != nil {
+				t.Fatalf("Redact(%q) error = %v", tt.in, err)
+			}
+			if got.Text != tt.want {
+				t.Fatalf("Redact(%q)\n got: %q\nwant: %q", tt.in, got.Text, tt.want)
+			}
+			if !reflect.DeepEqual(got.Counts, tt.wantCounts) {
+				t.Fatalf("Counts = %v, want %v", got.Counts, tt.wantCounts)
+			}
+			again, err := Redact(got.Text)
+			if err != nil {
+				t.Fatalf("Redact(redacted) error = %v", err)
+			}
+			if again.Text != got.Text || again.Total() != 0 {
+				t.Fatalf("not idempotent:\n first: %q\nsecond: %q counts=%v", got.Text, again.Text, again.Counts)
+			}
+		})
+	}
+}
+
+func TestRedactNumberedPrefixStructuredKeysFirstPass(t *testing.T) {
+	tests := []struct {
+		key      string
+		value    string
+		wantType Type
+	}{
+		{"SERVICE2_PASSWORD", "synthvalue11", TypePassword},
+		{"VERSION3_SECRET", "synthvalue12", TypeSecret},
+		{"POSTGRES15_PASSWORD_HASH", "synthvalue13", TypePassword},
+		{"VERSION2_API_KEY", "synthvalue14", TypeAPIKey},
+		{"SERVICE_2_SECRET", "synthvalue15", TypeSecret},
+	}
+	for _, tt := range tests {
+		placeholder := Placeholder(tt.wantType)
+		in := tt.key + "=" + tt.value
+		first, err := Redact(in)
+		if err != nil {
+			t.Fatalf("Redact(%q) error = %v", in, err)
+		}
+		want := tt.key + "=" + placeholder
+		if first.Text != want {
+			t.Fatalf("first pass %q = %q, want %q", in, first.Text, want)
+		}
+		if !reflect.DeepEqual(first.Counts, map[Type]int{tt.wantType: 1}) {
+			t.Fatalf("first Counts = %v, want %s=1", first.Counts, tt.wantType)
+		}
+		second, err := Redact(first.Text)
+		if err != nil {
+			t.Fatalf("second Redact error = %v", err)
+		}
+		if second.Text != first.Text || second.Total() != 0 {
+			t.Fatalf("not idempotent for %q:\n first: %q\nsecond: %q counts=%v", tt.key, first.Text, second.Text, second.Counts)
+		}
+	}
+}
+
 func TestRedactClassifierAlignedKeyStylesIdempotent(t *testing.T) {
 	keys := []string{
 		"password2026x9k4=",
@@ -1526,7 +1689,7 @@ func FuzzRedactIdempotent(f *testing.F) {
 	f.Fuzz(func(t *testing.T, in string) {
 		first, err := Redact(in)
 		if err != nil {
-			return
+			t.Fatalf("Redact error: %v", err)
 		}
 		second, err := Redact(first.Text)
 		if err != nil {
