@@ -15,6 +15,9 @@ func TestValidateObjectRejectsDuplicateKeysAndSanitizesErrors(t *testing.T) {
 		{"duplicate root", `{"a":1,"a":2}`, "duplicate"},
 		{"duplicate nested object", `{"a":{"MARKER_DUP":1,"MARKER_DUP":2}}`, "duplicate"},
 		{"duplicate nested in array", `{"rules":[{"type":"token","type":"secret"}]}`, "duplicate"},
+		{"duplicate case-variant root", `{"a":1,"A":2}`, "duplicate"},
+		{"duplicate case-variant nested", `{"rules":[{"pattern":"ACME_[A-Za-z0-9]{16,}","Pattern":"token-probe-[A-Za-z0-9-]+"}]}`, "duplicate"},
+		{"duplicate unicode case-fold nested", `{"a":{"é":1,"É":2}}`, "duplicate"},
 		{"trailing data", `{"a":1} {}`, "trailing data"},
 		{"root array", `[1,2]`, "JSON object"},
 		{"empty", ``, "empty"},
@@ -57,6 +60,7 @@ func TestDecodeRejectsUnknownAndDuplicateFieldsValueFree(t *testing.T) {
 		{"unknown field marker", `{"type":"token","MARKER_UNKNOWN_FIELD":1}`, "unknown field", "MARKER_UNKNOWN_FIELD"},
 		{"wrong type", `{"type":123}`, "wrong type", ""},
 		{"duplicate field marker", `{"type":"token","MARKER_DUP":1,"MARKER_DUP":2}`, "duplicate", "MARKER_DUP"},
+		{"duplicate case-variant field marker", `{"type":"token","Type":"secret"}`, "duplicate", "Type"},
 		{"malformed syntax marker", `{"type":"MARKER_SYNTAX`, "malformed JSON", "MARKER_SYNTAX"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

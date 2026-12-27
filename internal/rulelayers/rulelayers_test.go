@@ -59,8 +59,12 @@ func TestParseOrgRulesPointerValidation(t *testing.T) {
 		{"null", `null`, "JSON object"},
 		{"unknown field marker", `{"source":"https://github.com/acme/rules.git","path":"rules.json","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `","MARKER_UNKNOWN_FIELD":true}`, "unknown field"},
 		{"duplicate source key", `{"source":"https://github.com/acme/rules.git","source":"https://github.com/acme/other.git","path":"rules.json","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `"}`, "duplicate JSON object key"},
+		{"duplicate case-variant source key", `{"source":"https://github.com/acme/rules.git","SOURCE":"https://github.com/acme/other.git","path":"rules.json","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `"}`, "duplicate JSON object key"},
+		{"duplicate case-variant path key", `{"source":"https://github.com/acme/rules.git","path":"rules.json","Path":"other.json","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `"}`, "duplicate JSON object key"},
 		{"duplicate commit key", `{"source":"https://github.com/acme/rules.git","path":"rules.json","commit":"` + valid.Commit + `","commit":"` + strings.Repeat("b", 40) + `","sha256":"` + valid.SHA256 + `"}`, "duplicate JSON object key"},
+		{"duplicate case-variant sha256 key", `{"source":"https://github.com/acme/rules.git","path":"rules.json","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `","Sha256":"sha256:` + strings.Repeat("b", 64) + `"}`, "duplicate JSON object key"},
 		{"duplicate marker key", `{"source":"https://github.com/acme/rules.git","path":"rules.json","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `","MARKER_DUP_KEY":1,"MARKER_DUP_KEY":2}`, "duplicate JSON object key"},
+		{"duplicate case-variant marker key", `{"source":"https://github.com/acme/rules.git","path":"rules.json","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `","MARKER_CASE_DUP":1,"marker_case_dup":2}`, "duplicate JSON object key"},
 		{"query credential source", `{"source":"https://github.com/acme/rules.git?token=MARKER_QUERY_TOKEN","path":"rules.json","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `"}`, "query string or fragment"},
 		{"fragment credential source", `{"source":"https://github.com/acme/rules.git#MARKER_FRAGMENT_TOKEN","path":"rules.json","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `"}`, "query string or fragment"},
 		{"missing source", `{"path":"rules.json","commit":"` + valid.Commit + `","sha256":"` + valid.SHA256 + `"}`, "source is required"},
@@ -186,6 +190,12 @@ func TestOrgCacheWriteVerifyAndFailureReasons(t *testing.T) {
 	}
 	if _, _, reason := CheckOrgCache(pointer, common); reason != OrgCacheReasonMetaInvalid {
 		t.Errorf("meta duplicate-key reason = %q, want %q", reason, OrgCacheReasonMetaInvalid)
+	}
+	if err := writeFileAtomic(metaPath, []byte(`{"source":"x","SOURCE":"y","path":"y","commit":"z","sha256":"w"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, reason := CheckOrgCache(pointer, common); reason != OrgCacheReasonMetaInvalid {
+		t.Errorf("meta case-variant duplicate-key reason = %q, want %q", reason, OrgCacheReasonMetaInvalid)
 	}
 
 	// Invalid cached rules content with matching meta/digest is refused.
@@ -469,6 +479,29 @@ func TestLoadEnvOverrideCannotWeakenBuiltins(t *testing.T) {
 	}
 }
 
+func TestWriteOrgCacheFilesystemFailureIsValueFree(t *testing.T) {
+	rulesBytes := validRulesBytes(t)
+	pointer := validPointer(t, rulesBytes)
+	common := filepath.Join(t.TempDir(), "MARKER_CACHE_WRITE_PATH")
+	if err := os.MkdirAll(common, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Force MkdirAll(<common>/promptreceipts) to fail with a regular file there.
+	if err := os.WriteFile(filepath.Join(common, "promptreceipts"), []byte("blocker"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := WriteOrgCache(common, pointer, rulesBytes)
+	if err == nil {
+		t.Fatal("WriteOrgCache succeeded despite blocked cache directory")
+	}
+	if !strings.Contains(err.Error(), "could not write org rules cache") || !strings.Contains(err.Error(), "filesystem error") {
+		t.Errorf("cache write error = %q, want fixed reason category", err.Error())
+	}
+	if strings.Contains(err.Error(), "MARKER_") || strings.Contains(err.Error(), common) {
+		t.Errorf("cache write error leaked raw path/marker: %q", err.Error())
+	}
+}
+
 func TestLoadOrgMatchNothingAdvisory(t *testing.T) {
 	t.Setenv(EnvRulesFile, "")
 	root := t.TempDir()
@@ -534,6 +567,8 @@ func TestLoadRuntimeWarningsNeverEchoUntrustedMarkers(t *testing.T) {
 		`{"orgRules":{"source":"https://github.com/acme/rules.git","path":"rules.json","commit":"` + strings.Repeat("a", 40) + `","sha256":"sha256:` + strings.Repeat("b", 64) + `","MARKER_ORG_FIELD":1}}`,
 		`{"orgRules":{"source":"https://github.com/acme/rules.git?token=MARKER_ORG_QUERY","path":"rules.json","commit":"` + strings.Repeat("a", 40) + `","sha256":"sha256:` + strings.Repeat("b", 64) + `"}}`,
 		`{"orgRules":{"source":"https://github.com/acme/rules.git#MARKER_ORG_FRAGMENT","path":"rules.json","commit":"` + strings.Repeat("a", 40) + `","sha256":"sha256:` + strings.Repeat("b", 64) + `"}}`,
+		`{"orgRules":{"source":"https://github.com/acme/rules.git","SOURCE":"https://github.com/acme/other.git","path":"rules.json","commit":"` + strings.Repeat("a", 40) + `","sha256":"sha256:` + strings.Repeat("b", 64) + `"}}`,
+		`{"orgRules":{"source":"https://github.com/acme/rules.git","path":"rules.json","commit":"` + strings.Repeat("a", 40) + `","sha256":"sha256:` + strings.Repeat("b", 64) + `"},"ORGRULES":{"source":"https://github.com/acme/other.git","path":"rules.json","commit":"` + strings.Repeat("a", 40) + `","sha256":"sha256:` + strings.Repeat("b", 64) + `","MARKER_CFG_DUP":1}}`,
 	}
 	for _, cfgBody := range orgPointerMarkers {
 		root := t.TempDir()

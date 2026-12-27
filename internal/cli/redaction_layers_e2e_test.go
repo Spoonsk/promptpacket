@@ -237,6 +237,45 @@ func TestE2EOrgRulesIncludeAppliedAtInitAndFailureWarnsInHook(t *testing.T) {
 	}
 }
 
+func TestE2EInitCacheWriteFailureIsValueFree(t *testing.T) {
+	env := newE2EEnv(t)
+	fixtureContent := `{"schemaVersion":"promptreceipts-rules/0.1","rules":[{"id":"org-acme-token","pattern":"ACME_[A-Za-z0-9]{16,}","type":"token"}]}`
+	source, rel, commit, sha := cliOrgFixture(t, env, fixtureContent)
+
+	workDir := t.TempDir()
+	markerGitName := "MARKER_OS_PATH_LEAK_GITDIR"
+	markerGitDir := filepath.Join(t.TempDir(), markerGitName)
+	initRepo := runCmdE2E(t, "git", filepath.Dir(markerGitDir), env, nil,
+		"init", "-q", "--separate-git-dir", markerGitDir, workDir)
+	if initRepo.code != 0 {
+		t.Fatalf("git init --separate-git-dir failed (code %d): %s", initRepo.code, initRepo.stderr)
+	}
+	r := &testRepo{t: t, dir: workDir, env: env}
+	r.writeFile(".promptreceipts.json", cliOrgConfig(source, rel, commit, sha))
+	// Force cache-write failure: a regular file where the cache directory is expected.
+	if err := os.WriteFile(filepath.Join(markerGitDir, "promptreceipts"), []byte("blocker"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	res := r.cliInit()
+	if res.code != 0 {
+		t.Fatalf("init with cache-write failure must stay warn-only (exit 0), got code %d\nstdout:\n%s\nstderr:\n%s", res.code, res.stdout, res.stderr)
+	}
+	if !strings.Contains(res.stderr, "ORG REDACTION RULES ARE NOT IN FORCE") ||
+		!strings.Contains(res.stderr, "could not write org rules cache") ||
+		!strings.Contains(res.stderr, "filesystem error") {
+		t.Errorf("cache write failure warning missing fixed reason category:\n%s", res.stderr)
+	}
+	if !strings.Contains(res.stdout, "Org rules: configured but NOT IN FORCE") {
+		t.Errorf("init status missing not-in-force line:\n%s", res.stdout)
+	}
+	for _, output := range []string{res.stdout, res.stderr} {
+		if strings.Contains(output, markerGitName) {
+			t.Errorf("init output leaked raw OS/cache path marker %q:\nstdout:\n%s\nstderr:\n%s", markerGitName, res.stdout, res.stderr)
+		}
+	}
+}
+
 func TestE2ELocalEnvRulesOverrideAppliedAndInvalidWarnsInHook(t *testing.T) {
 	env := newE2EEnv(t)
 	r := newTestRepo(t, env)

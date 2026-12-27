@@ -519,7 +519,9 @@ func Init(r gitutil.Repo, opts Options) (Result, error) {
 						return fmt.Errorf("rules file failed validation: %w", err)
 					}
 					if err := rulelayers.WriteOrgCache(common, pointer, blob); err != nil {
-						return fmt.Errorf("could not write org rules cache: %w", err)
+						// Normalize any cache-write failure (including raw OS
+						// path errors) to a fixed value-free reason category.
+						return rulelayers.ErrOrgCacheWrite
 					}
 					fetchedSet = set
 					return nil

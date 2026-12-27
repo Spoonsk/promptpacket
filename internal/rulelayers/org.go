@@ -210,6 +210,14 @@ const (
 	OrgCacheReasonInvalidRules = "cached org rules file is not a valid rules file (run promptreceipts init)"
 )
 
+// OrgCacheWriteReason is the fixed, value-free reason category reported for
+// any org rules cache filesystem write failure. Raw OS/path error text is
+// never included in warnings or init output.
+const OrgCacheWriteReason = "could not write org rules cache (filesystem error; check permissions and re-run promptreceipts init)"
+
+// ErrOrgCacheWrite normalizes all cache-write filesystem failures.
+var ErrOrgCacheWrite = errors.New(OrgCacheWriteReason)
+
 // OrgNotInForce renders the unmistakable runtime/init warning banner. It names
 // only source, path, commit and a reason category — never the rules content,
 // patterns or credentials.
@@ -295,18 +303,18 @@ func WriteOrgCache(commonGitDir string, pointer OrgRulesPointer, rulesBytes []by
 	}
 	metaBytes, err := json.MarshalIndent(meta, "", "  ")
 	if err != nil {
-		return err
+		return ErrOrgCacheWrite
 	}
 	metaBytes = append(metaBytes, '\n')
 	if err := writeFileAtomic(rulesPath, rulesBytes, 0o600); err != nil {
-		return err
+		return ErrOrgCacheWrite
 	}
 	if err := writeFileAtomic(metaPath, metaBytes, 0o600); err != nil {
 		// Metadata is the validity marker; never leave rules without matching
 		// metadata on a failed write.
 		_ = os.Remove(rulesPath)
 		_ = os.Remove(metaPath)
-		return err
+		return ErrOrgCacheWrite
 	}
 	return nil
 }
@@ -333,26 +341,29 @@ func RemoveOrgCache(commonGitDir string) {
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
+		return ErrOrgCacheWrite
 	}
 	tmp, err := os.CreateTemp(dir, ".promptreceipts-org-rules-*")
 	if err != nil {
-		return err
+		return ErrOrgCacheWrite
 	}
 	tmpName := tmp.Name()
 	defer func() { _ = os.Remove(tmpName) }()
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
-		return err
+		return ErrOrgCacheWrite
 	}
 	if err := tmp.Chmod(perm); err != nil {
 		_ = tmp.Close()
-		return err
+		return ErrOrgCacheWrite
 	}
 	if err := tmp.Close(); err != nil {
-		return err
+		return ErrOrgCacheWrite
 	}
-	return os.Rename(tmpName, path)
+	if err := os.Rename(tmpName, path); err != nil {
+		return ErrOrgCacheWrite
+	}
+	return nil
 }
 
 // OrgFetchError carries a value-free failure reason for org rules fetching.

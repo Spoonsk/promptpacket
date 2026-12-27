@@ -188,6 +188,8 @@ func TestInitMalformedOrgRulesPointerFailsBeforeChanges(t *testing.T) {
 		{"unknown field marker", `{"orgRules":{"source":"https://github.com/acme/rules.git","path":"rules.json","commit":"` + strings.Repeat("a", 40) + `","sha256":"sha256:` + strings.Repeat("a", 64) + `","MARKER_INIT_ORG_FIELD":1}}`, "unknown field"},
 		{"duplicate pointer field marker", `{"orgRules":{"source":"https://github.com/acme/rules.git","path":"rules.json","commit":"` + strings.Repeat("a", 40) + `","sha256":"sha256:` + strings.Repeat("a", 64) + `","MARKER_INIT_DUP":1,"MARKER_INIT_DUP":2}}`, "duplicate JSON object key"},
 		{"duplicate config root key", `{"orgRules":{"source":"https://github.com/acme/rules.git","path":"rules.json","commit":"` + strings.Repeat("a", 40) + `","sha256":"sha256:` + strings.Repeat("a", 64) + `"},"MARKER_INIT_ROOT_DUP":1,"MARKER_INIT_ROOT_DUP":2}`, "duplicate JSON object key"},
+		{"duplicate case-variant config root key", `{"orgRules":{"source":"https://github.com/acme/rules.git","path":"rules.json","commit":"` + strings.Repeat("a", 40) + `","sha256":"sha256:` + strings.Repeat("a", 64) + `"},"ORGRULES":{"MARKER_INIT_CASE_DUP":1}}`, "duplicate JSON object key"},
+		{"duplicate case-variant pointer field", `{"orgRules":{"source":"https://github.com/acme/rules.git","Source":"https://github.com/acme/other.git","path":"rules.json","commit":"` + strings.Repeat("a", 40) + `","sha256":"sha256:` + strings.Repeat("a", 64) + `"}}`, "duplicate JSON object key"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

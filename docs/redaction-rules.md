@@ -35,10 +35,12 @@ regexps only):
 ```
 
 - Strict decoding: unknown fields are rejected (catches typos in security
-  rules), duplicate JSON object keys at any nesting level are rejected (no
-  last-wins acceptance), the root must be a JSON object, `schemaVersion` must be
-  `promptreceipts-rules/0.1`, and `rules` must be a present JSON array (an empty
-  array is valid as a no-op; missing or `null` is rejected).
+  rules), duplicate JSON object keys at any nesting level are rejected
+  (including case-fold-equal variants such as `pattern` + `Pattern`, which Go's
+  decoder would otherwise match case-insensitively last-wins), the root must be
+  a JSON object, `schemaVersion` must be `promptreceipts-rules/0.1`, and `rules`
+  must be a present JSON array (an empty array is valid as a no-op; missing or
+  `null` is rejected).
 - Limits: file at most 1 MiB, at most 512 rules, rule `id` 1–128 characters
   matching `[A-Za-z0-9][A-Za-z0-9_.-]*` and unique within the file, `pattern`
   at most 4096 characters and a valid Go RE2 `regexp`.
@@ -130,8 +132,10 @@ All four fields are required non-empty strings:
   on fetch and again against the cache at runtime.
 
 A malformed `orgRules` pointer (shape/type/format/unknown field/duplicate JSON
-object key/embedded credential/userinfo or query/fragment in `source`) fails
-`init` like other committed-config validation.
+object key including case-fold-equal variants/embedded credential/userinfo or
+query/fragment in `source`) fails `init` like other committed-config validation.
+Committed and runtime `.promptreceipts.json` config parsing uses the same
+strict duplicate-key validation.
 
 ### Credentials for fetching
 
@@ -187,7 +191,10 @@ ORG REDACTION RULES ARE NOT IN FORCE: org rules source "..." path "rules.json" c
 ```
 
 Failure modes covered: network/auth/fetch error, pinned commit missing, rules
-path missing, sha256 digest mismatch/stale pin, invalid rules file. On failure
+path missing, sha256 digest mismatch/stale pin, invalid rules file and cache
+write/filesystem failures (reported as a fixed
+`could not write org rules cache (filesystem error; ...)` reason category, never
+raw OS/path error text). On failure
 no cache is installed; any stale cache is removed. Warnings name only source,
 path, commit and a reason category — never credentials, query/fragment tokens,
 raw git stderr, rule pattern text, untrusted field values or raw OS/path error

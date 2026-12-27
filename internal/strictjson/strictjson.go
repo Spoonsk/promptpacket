@@ -90,7 +90,12 @@ func scanValue(dec *json.Decoder, depth int) error {
 	}
 	switch delim {
 	case '{':
-		seen := make(map[string]struct{})
+		// Track keys with strings.EqualFold so case-variant duplicates (for
+		// example "pattern" + "Pattern", which encoding/json would decode
+		// case-insensitively into the same struct field last-wins) are also
+		// rejected. Objects in these documents have few keys, so a slice scan
+		// is deterministic and allocation-light.
+		seen := make([]string, 0)
 		for dec.More() {
 			keyTok, err := dec.Token()
 			if err != nil {
@@ -100,10 +105,12 @@ func scanValue(dec *json.Decoder, depth int) error {
 			if !ok {
 				return errors.New("malformed JSON object key")
 			}
-			if _, dup := seen[key]; dup {
-				return ErrDuplicateKey
+			for _, existing := range seen {
+				if strings.EqualFold(existing, key) {
+					return ErrDuplicateKey
+				}
 			}
-			seen[key] = struct{}{}
+			seen = append(seen, key)
 			if err := scanValue(dec, depth+1); err != nil {
 				return err
 			}
