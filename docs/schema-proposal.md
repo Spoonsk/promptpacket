@@ -292,7 +292,7 @@ entry; notes outlive binaries; semver, stay 0.x until the schema settles; releas
 - Non-breaking/optional-additive-only changes also bump the minor version
   (approved 2026-12-26, for explicit provenance); readers still ignore unknown
   optional fields inside a known minor.
-- Proposed reader rule for an unknown/newer entry schema version: do not drop
+- Reader rule for an unknown/newer entry schema version: do not drop
   silently and do not crash; render the fields it recognises and surface a
   visible warning that the entry is newer than the reader (schema/skill drift
   must not break review silently). Once the schema reaches 1.0, normal

@@ -42,12 +42,6 @@ need. In short:
   redaction tier. Neither replaces our typed placeholders, context-keyword
   and entropy tiers, or image policy.
 
-## Decision being requested
-
-Record whether promptreceipts adopts the recommendation below for its
-capture integration. The maintainer decides; this ADR is not Accepted
-until that decision is recorded.
-
 ## Options considered
 
 1. **Borrow SpecStory in-process as the one capture integration (all three
@@ -130,4 +124,4 @@ for known-format detection). Explicitly:
   interface remains open to other capture tools in the future; dependency
   choices that make sense to integrate them are permitted (Apache-2.0
   attribution/vendoring, `betterleaks`, etc.). Capture implementation begins
-  in later work, not in this evaluation.
+  in later work, not in this decision.
