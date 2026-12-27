@@ -245,12 +245,14 @@ Still unimplemented and reported as such by `init`:
 
 - wrapper / version pin installation (`promptreceipts` npm dev dependency, pip
   pin, or config pin + verified binary cache);
-- committed repository config `.promptreceipts.json`;
-- review-skill installation.
+- ecosystem detection and `--ecosystem` override;
+- the `version` / `ecosystem` / `harnesses` pin fields in `.promptreceipts.json`
+  (`reviewSkill` and review-skill installation are implemented; see
+  [review.md](review.md)).
 
-Some `init` flags from [init-design.md](init-design.md) (`--ecosystem`,
-`--no-review-skill`, `--review-skill`) are deliberately rejected with a
-"not implemented yet" message rather than silently ignored.
+The remaining `init` flag from [init-design.md](init-design.md) (`--ecosystem`)
+is deliberately rejected with a "not implemented yet" message rather than
+silently ignored.
 
 ## Extractor: `promptreceipts extract <range>`
 
@@ -295,6 +297,10 @@ PR description.
   `1` for a Git error or malformed note, `2` for usage errors.
 - Exit status 0 on `missing` keeps pipelines non-blocking: prompt review is
   advisory, and the missing log is reported through `state`/`notesFound`.
+
+`promptreceipts extract` output feeds `promptreceipts review-table <range>`,
+which renders the prompt/model table and explicit log/criteria/verdict states
+deterministically from the same extractor data; see [review.md](review.md).
 
 ## Hook entry point
 

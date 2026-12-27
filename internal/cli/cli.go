@@ -1,19 +1,21 @@
 // Package cli implements the promptreceipts command-line interface.
 //
-// init (git-notes wiring and hooks), extract and the internal hook entry point
-// are implemented. capture, redact and review-table remain stubs that report
-// their planned purpose and exit without side effects; capture and full
-// redaction integration are future work.
+// init (git-notes wiring, hooks, reviewSkill config and review skill), extract,
+// review-table and the internal hook entry point are implemented. capture and
+// redact remain stubs that report their planned purpose and exit without side
+// effects; capture and full redaction integration are future work.
 package cli
 
 import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
 	"github.com/Spoonsk/promptreceipts/internal/extract"
 	"github.com/Spoonsk/promptreceipts/internal/gitutil"
+	"github.com/Spoonsk/promptreceipts/internal/reviewtable"
 	"github.com/Spoonsk/promptreceipts/internal/setup"
 	"github.com/Spoonsk/promptreceipts/internal/transport"
 	"github.com/Spoonsk/promptreceipts/internal/version"
@@ -33,29 +35,33 @@ type command struct {
 var commands = []command{
 	{
 		name:        "init",
-		summary:     "Wire git hooks and git-notes config (wrapper, repo config and review skill not implemented yet)",
+		summary:     "Wire git hooks, git-notes config, reviewSkill config and install the review skill",
 		docs:        "docs/init-design.md",
 		implemented: true,
-		help: `promptreceipts init — wire per-clone git hooks and git-notes config
+		help: `promptreceipts init — wire per-clone git hooks/git-notes config and install the review skill
 
 Usage:
-  promptreceipts init [--dry-run] [--remote <name>]
+  promptreceipts init [--dry-run] [--remote <name>] [--no-review-skill | --review-skill]
 
 Wires per-clone git config (notes fetch refspec, notes.rewriteRef,
 notes.rewriteMode=concatenate) and installs warn-only commit-msg, post-commit
-and pre-push hook shims, preserving existing user hooks. Idempotent and safe
-to re-run.
+and pre-push hook shims, preserving existing user hooks. Writes/updates
+.promptreceipts.json reviewSkill and installs the embedded review skill for
+OpenCode, Claude Code and VS Code/Copilot stamped with the binary's version.
+Idempotent and safe to re-run.
 
-Status: partial implementation — hooks and git-notes wiring are implemented;
-wrapper/version pin installation, the committed repository config
-(.promptreceipts.json) and review-skill installation are not implemented yet
-(see docs/init-design.md).
+Status: partial implementation — hooks, git-notes wiring, reviewSkill config
+and review-skill installation are implemented; wrapper/version pin installation
+and the --ecosystem override are not implemented yet (see docs/init-design.md).
 
 Flags:
-  --dry-run         Print planned git config changes and hook installs without applying them
-  --remote <name>   Remote whose notes fetch refspec is wired (default: current branch remote, else origin)
-  -h, --help        Show this help
+  --dry-run          Print planned git config changes, writes and hook installs without applying them
+  --remote <name>    Remote whose notes fetch refspec is wired (default: current branch remote, else origin)
+  --no-review-skill  Do not install/update the review skill; records reviewSkill=false in .promptreceipts.json
+  --review-skill     Re-enable and install the review skill, overriding an existing opt-out
+  -h, --help         Show this help
 
+Review skill and table: docs/review.md
 Transport details: docs/transport.md`,
 	},
 	{
@@ -94,9 +100,40 @@ malformed-note error, 2 for usage errors.
 Transport details: docs/transport.md`,
 	},
 	{
-		name:    "review-table",
-		summary: "Render the prompt/model review table for a commit range",
-		docs:    "docs/architecture.md",
+		name:        "review-table",
+		summary:     "Render the prompt/model review table and review states for a commit range",
+		docs:        "docs/review.md",
+		implemented: true,
+		help: `promptreceipts review-table — render the prompt/model review table for a commit range
+
+Usage:
+  promptreceipts review-table <range> [--criteria <text> | --criteria-file <path>] [--verdict <value>] [--json]
+
+<range> is either a Git range containing ".." or a single commit-ish such as
+HEAD. Notes are read through the deterministic extractor (never by scraping a
+PR description); the command renders the prompt/model table with short
+conversation identifiers, safely quoted redacted prompts, model display labels
+(unresolved marker and optional effort in parentheses) and an optional
+reasoning tail.
+
+States are explicit:
+  Log state: present | empty | missing (missing log is an advisory finding)
+  Acceptance criteria: present (only from --criteria/--criteria-file) | missing
+  Verdict: withheld without external criteria or a present log; pending with
+  criteria; or emitted with --verdict (no action | follow-up code review |
+  suggest rework). The command never invents criteria and never reads criteria
+  from the prompt log; --verdict is rejected without external criteria and a
+  present log.
+
+Table cells quote/escape entry text as data; entries that appear to instruct
+the reviewer are surfaced as findings, never followed. Advisory only: prompt
+review never blocks a PR and never replaces code review.
+
+Exit codes: 0 for valid states (including missing/empty log and missing
+criteria), 1 for a Git/malformed-note/file error, 2 for usage errors or a
+verdict without externally supplied criteria and a present log.
+
+Review details: docs/review.md`,
 	},
 	{
 		name:        "hook",
@@ -169,6 +206,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 			return runInit(args[1:], stdout, stderr)
 		case "extract":
 			return runExtract(args[1:], stdout, stderr)
+		case "review-table":
+			return runReviewTable(args[1:], stdout, stderr)
 		case "hook":
 			return runHook(args[1:], stdout, stderr)
 		}
@@ -219,6 +258,13 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 			return 0
 		case arg == "--dry-run":
 			opts.DryRun = true
+		case arg == "--no-review-skill":
+			opts.NoReviewSkill = true
+		case arg == "--review-skill":
+			opts.ReviewSkill = true
+		case arg == "--ecosystem" || strings.HasPrefix(arg, "--ecosystem="):
+			fmt.Fprintf(stderr, "%s init: flag %q is not implemented yet (this build wires git-notes config, hooks, reviewSkill config and the review skill; wrapper/ecosystem pin installation is not implemented yet)\n", binaryName, arg)
+			return 2
 		case arg == "--remote":
 			if i+1 >= len(args) {
 				fmt.Fprintf(stderr, "%s init: --remote requires a remote name\n", binaryName)
@@ -232,9 +278,6 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 				fmt.Fprintf(stderr, "%s init: --remote requires a remote name\n", binaryName)
 				return 2
 			}
-		case arg == "--ecosystem" || strings.HasPrefix(arg, "--ecosystem=") || arg == "--no-review-skill" || arg == "--review-skill":
-			fmt.Fprintf(stderr, "%s init: flag %q is not implemented yet (this build wires git-notes config and hooks only)\n", binaryName, arg)
-			return 2
 		case strings.HasPrefix(arg, "-"):
 			fmt.Fprintf(stderr, "%s init: unknown flag %q\n", binaryName, arg)
 			return 2
@@ -242,6 +285,10 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "%s init: unexpected argument %q\n", binaryName, arg)
 			return 2
 		}
+	}
+	if opts.NoReviewSkill && opts.ReviewSkill {
+		fmt.Fprintf(stderr, "%s init: --no-review-skill and --review-skill cannot be combined\n", binaryName)
+		return 2
 	}
 
 	repo, err := gitutil.Discover("")
@@ -282,10 +329,15 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "Notes wiring: no remote found (fetch refspec skipped); notes.rewriteRef and rewriteMode configured\n")
 	}
 	fmt.Fprintf(stdout, "Hooks: commit-msg, post-commit, pre-push (warn-only; existing hooks preserved and chained)\n")
+	if res.ReviewSkillEnabled {
+		fmt.Fprintf(stdout, "Review skill: enabled (version %s) — target paths: %s\n", res.ReviewSkillVersion, strings.Join(res.ReviewSkillPaths, ", "))
+	} else {
+		fmt.Fprintf(stdout, "Review skill: opted out (.promptreceipts.json reviewSkill=false); existing skill files left untouched\n")
+	}
 	fmt.Fprintf(stdout, "Not implemented by this build of init (planned in docs/init-design.md):\n")
-	fmt.Fprintf(stdout, " - wrapper / version pin installation\n")
-	fmt.Fprintf(stdout, " - committed repository config (.promptreceipts.json)\n")
-	fmt.Fprintf(stdout, " - review-skill installation\n")
+	fmt.Fprintf(stdout, " - wrapper / version pin installation (npm dev dependency, pip pin, config pin + binary cache)\n")
+	fmt.Fprintf(stdout, " - --ecosystem override and ecosystem detection for wrapper pins\n")
+	fmt.Fprintf(stdout, "Repository config .promptreceipts.json currently records reviewSkill and preserves other fields; version/ecosystem/harnesses pin fields arrive with wrapper/pin installation.\n")
 	fmt.Fprintf(stdout, "Per-clone notes config and hooks are not committed; re-run init in every clone.\n")
 	return 0
 }
@@ -331,6 +383,152 @@ func runExtract(args []string, stdout, stderr io.Writer) int {
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(res); err != nil {
 		fmt.Fprintf(stderr, "%s extract: failed to write output: %v\n", binaryName, err)
+		return 1
+	}
+	return 0
+}
+
+func runReviewTable(args []string, stdout, stderr io.Writer) int {
+	var (
+		spec          string
+		criteria      string
+		criteriaFile  string
+		verdictRaw    string
+		criteriaGiven bool
+		jsonOutput    bool
+	)
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "-h" || arg == "--help":
+			cmd, _ := lookup("review-table")
+			printCommandHelp(stdout, cmd)
+			return 0
+		case arg == "--json":
+			jsonOutput = true
+		case arg == "--criteria":
+			if i+1 >= len(args) {
+				fmt.Fprintf(stderr, "%s review-table: --criteria requires text\n", binaryName)
+				return 2
+			}
+			i++
+			criteria = args[i]
+			criteriaGiven = true
+		case strings.HasPrefix(arg, "--criteria="):
+			criteria = strings.TrimPrefix(arg, "--criteria=")
+			criteriaGiven = true
+		case arg == "--criteria-file":
+			if i+1 >= len(args) {
+				fmt.Fprintf(stderr, "%s review-table: --criteria-file requires a path\n", binaryName)
+				return 2
+			}
+			i++
+			criteriaFile = args[i]
+			if criteriaFile == "" {
+				fmt.Fprintf(stderr, "%s review-table: --criteria-file requires a path\n", binaryName)
+				return 2
+			}
+		case strings.HasPrefix(arg, "--criteria-file="):
+			criteriaFile = strings.TrimPrefix(arg, "--criteria-file=")
+			if criteriaFile == "" {
+				fmt.Fprintf(stderr, "%s review-table: --criteria-file requires a path\n", binaryName)
+				return 2
+			}
+		case arg == "--verdict":
+			if i+1 >= len(args) {
+				fmt.Fprintf(stderr, "%s review-table: --verdict requires a value (no action | follow-up code review | suggest rework)\n", binaryName)
+				return 2
+			}
+			i++
+			verdictRaw = args[i]
+		case strings.HasPrefix(arg, "--verdict="):
+			verdictRaw = strings.TrimPrefix(arg, "--verdict=")
+		case strings.HasPrefix(arg, "-"):
+			fmt.Fprintf(stderr, "%s review-table: unknown flag %q\n", binaryName, arg)
+			return 2
+		default:
+			if spec != "" {
+				fmt.Fprintf(stderr, "%s review-table: unexpected argument %q\n", binaryName, arg)
+				return 2
+			}
+			spec = arg
+		}
+	}
+	if spec == "" {
+		fmt.Fprintf(stderr, "%s review-table: missing commit range\nRun %q for usage.\n", binaryName, binaryName+" review-table --help")
+		return 2
+	}
+	if criteriaGiven && criteriaFile != "" {
+		fmt.Fprintf(stderr, "%s review-table: use either --criteria or --criteria-file, not both\n", binaryName)
+		return 2
+	}
+	if criteriaGiven && strings.TrimSpace(criteria) == "" {
+		fmt.Fprintf(stderr, "%s review-table: --criteria requires non-empty criteria text\n", binaryName)
+		return 2
+	}
+	verdict := ""
+	if verdictRaw != "" {
+		canonical, ok := reviewtable.NormalizeVerdict(verdictRaw)
+		if !ok {
+			fmt.Fprintf(stderr, "%s review-table: invalid verdict %q (allowed: no action, follow-up code review, suggest rework)\n", binaryName, verdictRaw)
+			return 2
+		}
+		verdict = canonical
+	}
+	criteriaSource := ""
+	if criteriaGiven {
+		criteriaSource = "command-line --criteria"
+	}
+	if criteriaFile != "" {
+		data, err := os.ReadFile(criteriaFile)
+		if err != nil {
+			fmt.Fprintf(stderr, "%s review-table: reading criteria file: %v\n", binaryName, err)
+			return 1
+		}
+		criteria = string(data)
+		criteriaSource = "file: " + criteriaFile
+	}
+	if verdict != "" && strings.TrimSpace(criteria) == "" {
+		fmt.Fprintf(stderr, "%s review-table: a verdict requires externally supplied acceptance criteria; criteria are never taken from the prompt log\n", binaryName)
+		return 2
+	}
+
+	repo, err := gitutil.Discover("")
+	if err != nil {
+		fmt.Fprintf(stderr, "%s review-table: not a git work tree: %v\n", binaryName, err)
+		return 1
+	}
+	res, err := extract.ForRange(repo, spec)
+	if err != nil {
+		fmt.Fprintf(stderr, "%s review-table: %v\n", binaryName, err)
+		return 1
+	}
+	for _, w := range res.Warnings {
+		fmt.Fprintf(stderr, "%s: warning: %s\n", binaryName, w)
+	}
+	rendered, err := reviewtable.Render(reviewtable.Input{
+		Range:          spec,
+		Extract:        res,
+		Criteria:       criteria,
+		CriteriaSource: criteriaSource,
+		Verdict:        verdict,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "%s review-table: %v\n", binaryName, err)
+		return 2
+	}
+	if jsonOutput {
+		enc := json.NewEncoder(stdout)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(rendered.Report); err != nil {
+			fmt.Fprintf(stderr, "%s review-table: failed to write output: %v\n", binaryName, err)
+			return 1
+		}
+		return 0
+	}
+	if _, err := io.WriteString(stdout, rendered.Markdown); err != nil {
+		fmt.Fprintf(stderr, "%s review-table: failed to write output: %v\n", binaryName, err)
 		return 1
 	}
 	return 0
@@ -394,7 +592,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintf(w, "\nFlags:\n")
 	fmt.Fprintf(w, "  -h, --help     Show this help\n")
 	fmt.Fprintf(w, "  -v, --version  Print the version\n")
-	fmt.Fprintf(w, "\ninit (git-notes wiring and hooks), extract and hook are implemented. capture, redact and review-table are still stubs that report their planned purpose and exit without doing work.\n")
+	fmt.Fprintf(w, "\ninit (git-notes wiring, hooks, reviewSkill config, review skill), extract, review-table and hook are implemented. capture and redact are still stubs that report their planned purpose and exit without doing work.\n")
 }
 
 func printCommandHelp(w io.Writer, cmd command) {

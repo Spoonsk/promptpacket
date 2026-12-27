@@ -626,9 +626,9 @@ func TestE2EInitDryRunAndOutsideRepo(t *testing.T) {
 	}
 
 	// Unimplemented flag is reported, not silently ignored.
-	bad := r.cli("init", "--no-review-skill")
+	bad := r.cli("init", "--ecosystem", "npm")
 	if bad.code != 2 || !strings.Contains(bad.stderr, "not implemented yet") {
-		t.Errorf("init --no-review-skill = code %d stderr %q, want exit 2 + notice", bad.code, bad.stderr)
+		t.Errorf("init --ecosystem npm = code %d stderr %q, want exit 2 + notice", bad.code, bad.stderr)
 	}
 
 	// Outside a git work tree init refuses.

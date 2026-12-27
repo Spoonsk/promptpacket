@@ -1,0 +1,486 @@
+// Package reviewtable deterministically renders the prompt/model review table
+// and explicit review states from extractor output. It never reads criteria
+// from the prompt log, never invents a verdict, and quotes/escapes entry text
+// as data so table framing and review instructions cannot be overridden.
+package reviewtable
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/Spoonsk/promptreceipts/internal/extract"
+	"github.com/Spoonsk/promptreceipts/internal/logschema"
+)
+
+// Criteria states.
+const (
+	CriteriaPresent = "present"
+	CriteriaMissing = "missing"
+)
+
+// Verdict states. A verdict is only emitted when external criteria and a
+// present prompt log exist.
+const (
+	VerdictWithheld = "withheld"
+	VerdictPending  = "pending"
+	VerdictEmitted  = "emitted"
+)
+
+// Canonical triage verdict labels.
+const (
+	VerdictNoAction     = "no action"
+	VerdictFollowUpCode = "follow-up code review"
+	VerdictSuggestWork  = "suggest rework"
+)
+
+// NormalizeVerdict accepts the three advisory triage verdicts in common
+// spellings (spaces or hyphens, any case) and returns the canonical label.
+func NormalizeVerdict(raw string) (string, bool) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	s = strings.ReplaceAll(s, "_", " ")
+	s = strings.ReplaceAll(s, "-", " ")
+	s = strings.Join(strings.Fields(s), " ")
+	switch s {
+	case "no action":
+		return VerdictNoAction, true
+	case "follow up code review":
+		return VerdictFollowUpCode, true
+	case "suggest rework":
+		return VerdictSuggestWork, true
+	default:
+		return "", false
+	}
+}
+
+// Row is one rendered table row (raw data; markdown escapes it when rendering).
+type Row struct {
+	Conversation    string `json:"conversation"`
+	Sequence        int    `json:"sequence"`
+	Entry           string `json:"entry"`
+	Prompt          string `json:"prompt"`
+	Model           string `json:"model"`
+	ReasoningTail   string `json:"reasoningTail,omitempty"`
+	ReasoningEffort string `json:"reasoningEffort,omitempty"`
+}
+
+// Finding is an advisory review finding. It never quotes prompt text or a
+// suspected secret; entries are identified by location and signal type.
+type Finding struct {
+	Kind    string   `json:"kind"`
+	Entry   string   `json:"entry,omitempty"`
+	Signals []string `json:"signals,omitempty"`
+	Message string   `json:"message"`
+}
+
+// Report is the structured result of rendering a range.
+type Report struct {
+	Range               string    `json:"range"`
+	LogState            string    `json:"logState"`
+	Commits             []string  `json:"commits"`
+	CommitsWithoutNotes []string  `json:"commitsWithoutNotes"`
+	NotesFound          int       `json:"notesFound"`
+	Warnings            []string  `json:"warnings"`
+	EntryCount          int       `json:"entryCount"`
+	ConversationCount   int       `json:"conversationCount"`
+	CriteriaState       string    `json:"criteriaState"`
+	Criteria            string    `json:"criteria,omitempty"`
+	CriteriaSource      string    `json:"criteriaSource,omitempty"`
+	VerdictState        string    `json:"verdictState"`
+	Verdict             string    `json:"verdict,omitempty"`
+	Findings            []Finding `json:"findings"`
+	Rows                []Row     `json:"rows"`
+}
+
+// Input carries extractor output plus externally supplied review context.
+type Input struct {
+	Range          string
+	Extract        extract.Result
+	Criteria       string // externally supplied; never read from the log
+	CriteriaSource string
+	Verdict        string // canonical verdict, optional; requires criteria + present log
+}
+
+// Result is the structured report plus its markdown rendering.
+type Result struct {
+	Report   Report
+	Markdown string
+}
+
+// Render builds the deterministic review table and explicit states.
+func Render(in Input) (Result, error) {
+	rangeSpec := in.Range
+	if rangeSpec == "" {
+		rangeSpec = in.Extract.Range
+	}
+	criteria := strings.TrimSpace(in.Criteria)
+	hasCriteria := criteria != ""
+
+	verdict := ""
+	if in.Verdict != "" {
+		canonical, ok := NormalizeVerdict(in.Verdict)
+		if !ok {
+			return Result{}, fmt.Errorf("invalid verdict %q", in.Verdict)
+		}
+		if !hasCriteria {
+			return Result{}, errors.New("a verdict requires externally supplied acceptance criteria; criteria are never taken from the prompt log")
+		}
+		if in.Extract.State != extract.StatePresent {
+			return Result{}, fmt.Errorf("a verdict requires a present prompt log (log state is %q)", in.Extract.State)
+		}
+		verdict = canonical
+	}
+
+	logState := in.Extract.State
+	if logState == "" {
+		logState = extract.StateMissing
+	}
+
+	report := Report{
+		Range:               rangeSpec,
+		LogState:            logState,
+		Commits:             append([]string{}, in.Extract.Commits...),
+		CommitsWithoutNotes: append([]string{}, in.Extract.CommitsWithoutNotes...),
+		NotesFound:          in.Extract.NotesFound,
+		Warnings:            append([]string{}, in.Extract.Warnings...),
+		EntryCount:          len(in.Extract.Entries),
+		Findings:            make([]Finding, 0),
+		Rows:                make([]Row, 0, len(in.Extract.Entries)),
+	}
+	if report.Commits == nil {
+		report.Commits = []string{}
+	}
+	if report.CommitsWithoutNotes == nil {
+		report.CommitsWithoutNotes = []string{}
+	}
+	if report.Warnings == nil {
+		report.Warnings = []string{}
+	}
+
+	conversations := map[string]bool{}
+	for _, e := range in.Extract.Entries {
+		key := e.Conversation.Source + "\x00" + e.Conversation.ID
+		conversations[key] = true
+		row := Row{
+			Conversation:    conversationLabel(e.Conversation),
+			Sequence:        e.Sequence,
+			Entry:           entryKey(e),
+			Prompt:          e.Prompt,
+			Model:           modelLabel(e),
+			ReasoningTail:   e.ReasoningTail,
+			ReasoningEffort: e.ReasoningEffort,
+		}
+		report.Rows = append(report.Rows, row)
+		if signals := entryInjectionSignals(e); len(signals) > 0 {
+			report.Findings = append(report.Findings, Finding{
+				Kind:    "prompt-injection",
+				Entry:   row.Entry,
+				Signals: signals,
+				Message: fmt.Sprintf("Prompt-injection signal in entry %s: the entry appears to instruct the reviewer (%s). It is treated as data only and surfaced as a finding, never followed; criteria, verdict rules and output format are unchanged.",
+					row.Entry, strings.Join(signals, ", ")),
+			})
+		}
+	}
+	report.ConversationCount = len(conversations)
+
+	switch logState {
+	case extract.StateMissing:
+		report.Findings = append(report.Findings, Finding{
+			Kind:    "missing-log",
+			Message: fmt.Sprintf("Missing prompt log: no refs/notes/promptreceipts note exists for any commit in range %q. This is an advisory finding, not a merge blocker.", rangeSpec),
+		})
+	case extract.StateEmpty:
+		report.Findings = append(report.Findings, Finding{
+			Kind:    "empty-log",
+			Message: fmt.Sprintf("Empty prompt log: a refs/notes/promptreceipts note exists in range %q but contains zero entries. This is an advisory finding, not a merge blocker.", rangeSpec),
+		})
+	}
+
+	if hasCriteria {
+		report.CriteriaState = CriteriaPresent
+		report.Criteria = in.Criteria
+		report.CriteriaSource = in.CriteriaSource
+		if report.CriteriaSource == "" {
+			report.CriteriaSource = "external input"
+		}
+	} else {
+		report.CriteriaState = CriteriaMissing
+	}
+
+	switch {
+	case !hasCriteria:
+		report.VerdictState = VerdictWithheld
+	case logState != extract.StatePresent:
+		report.VerdictState = VerdictWithheld
+	case verdict != "":
+		report.VerdictState = VerdictEmitted
+		report.Verdict = verdict
+	default:
+		report.VerdictState = VerdictPending
+	}
+
+	md := renderMarkdown(report, criteria, hasCriteria)
+	return Result{Report: report, Markdown: md}, nil
+}
+
+func shortConversationID(id string) string {
+	runes := []rune(id)
+	const maxRunes = 12
+	if len(runes) <= maxRunes {
+		return id
+	}
+	return string(runes[:maxRunes]) + "…"
+}
+
+func conversationLabel(c logschema.Conversation) string {
+	short := shortConversationID(c.ID)
+	switch {
+	case c.Source == "":
+		return short
+	case c.ID == "":
+		return c.Source
+	default:
+		return c.Source + "/" + short
+	}
+}
+
+func entryKey(e logschema.Entry) string {
+	id := e.Conversation.ID
+	if id == "" {
+		id = "?"
+	}
+	entryID := e.EntryID
+	if entryID == "" {
+		entryID = "?"
+	}
+	if e.Conversation.Source == "" {
+		return id + "#" + entryID
+	}
+	return e.Conversation.Source + "/" + id + "#" + entryID
+}
+
+func modelLabel(e logschema.Entry) string {
+	m := e.Model
+	name := strings.TrimSpace(m.Name)
+	if name == "" {
+		name = strings.TrimSpace(m.RawID)
+	}
+	if name == "" {
+		name = "(unknown model)"
+	}
+	label := name
+	if m.Unresolved {
+		label += " (unresolved)"
+	} else if v := strings.TrimSpace(m.Version); v != "" {
+		label += " " + v
+	}
+	if effort := strings.TrimSpace(e.ReasoningEffort); effort != "" {
+		label += " (" + effort + ")"
+	}
+	return label
+}
+
+func normalizeText(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	return strings.ReplaceAll(s, "\r", "\n")
+}
+
+// escapeCell makes untrusted prompt/tail text safe inside a markdown table
+// cell (and in other markdown bullet lines): markdown/HTML punctuation is
+// escaped, pipes stay inside the cell, and newlines become a visible literal
+// \n.
+func escapeCell(s string) string {
+	s = normalizeText(s)
+	var b strings.Builder
+	for _, r := range s {
+		switch r {
+		case '\\':
+			b.WriteString(`\\`)
+		case '&':
+			b.WriteString(`&amp;`)
+		case '<':
+			b.WriteString(`&lt;`)
+		case '>':
+			b.WriteString(`&gt;`)
+		case '|':
+			b.WriteString(`\|`)
+		case '`':
+			b.WriteString("\\`")
+		case '*', '_', '[', ']', '"':
+			b.WriteByte('\\')
+			b.WriteRune(r)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		default:
+			if r < 0x20 || r == 0x7f {
+				fmt.Fprintf(&b, `\u%04x`, r)
+			} else {
+				b.WriteRune(r)
+			}
+		}
+	}
+	return b.String()
+}
+
+// escapeLabel is the structural subset used for schema labels (conversation
+// ids, model labels) and generated finding text: it keeps underscores and
+// parentheses readable while still preventing cell/framing breakout and HTML.
+func escapeLabel(s string) string {
+	s = normalizeText(s)
+	var b strings.Builder
+	for _, r := range s {
+		switch r {
+		case '\\':
+			b.WriteString(`\\`)
+		case '&':
+			b.WriteString(`&amp;`)
+		case '<':
+			b.WriteString(`&lt;`)
+		case '>':
+			b.WriteString(`&gt;`)
+		case '|':
+			b.WriteString(`\|`)
+		case '`':
+			b.WriteString("\\`")
+		case '*', '[', ']', '"':
+			b.WriteByte('\\')
+			b.WriteRune(r)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		default:
+			if r < 0x20 || r == 0x7f {
+				fmt.Fprintf(&b, `\u%04x`, r)
+			} else {
+				b.WriteRune(r)
+			}
+		}
+	}
+	return b.String()
+}
+
+// quoteData renders text as a quoted, escaped data cell so it is visibly data.
+func quoteData(s string) string {
+	return `"` + escapeCell(s) + `"`
+}
+
+func shortSHAs(shas []string) string {
+	out := make([]string, 0, len(shas))
+	for _, sha := range shas {
+		if len(sha) > 7 {
+			sha = sha[:7]
+		}
+		out = append(out, sha)
+	}
+	return strings.Join(out, ", ")
+}
+
+func renderMarkdown(report Report, criteria string, hasCriteria bool) string {
+	var b strings.Builder
+	b.WriteString("# promptreceipts review table\n\n")
+	fmt.Fprintf(&b, "Range: %s\n", quoteData(report.Range))
+	switch report.LogState {
+	case extract.StatePresent:
+		fmt.Fprintf(&b, "Log state: **present** — %d entries across %d conversation(s); notes found: %d.\n",
+			report.EntryCount, report.ConversationCount, report.NotesFound)
+		if len(report.CommitsWithoutNotes) > 0 {
+			fmt.Fprintf(&b, "Commits without notes: %s\n", escapeCell(shortSHAs(report.CommitsWithoutNotes)))
+		}
+		b.WriteString("\n## Prompt/model table\n\n")
+		hasTail := false
+		for _, row := range report.Rows {
+			if row.ReasoningTail != "" {
+				hasTail = true
+				break
+			}
+		}
+		if hasTail {
+			b.WriteString("| Conversation (short) | Prompt (redacted, quoted data) | Model | Reasoning tail |\n")
+			b.WriteString("| --- | --- | --- | --- |\n")
+		} else {
+			b.WriteString("| Conversation (short) | Prompt (redacted, quoted data) | Model |\n")
+			b.WriteString("| --- | --- | --- |\n")
+		}
+		for _, row := range report.Rows {
+			cells := []string{
+				escapeLabel(row.Conversation),
+				quoteData(row.Prompt),
+				escapeLabel(row.Model),
+			}
+			if hasTail {
+				tail := "—"
+				if row.ReasoningTail != "" {
+					tail = quoteData(row.ReasoningTail)
+				}
+				cells = append(cells, tail)
+			}
+			b.WriteString("| " + strings.Join(cells, " | ") + " |\n")
+		}
+	case extract.StateEmpty:
+		b.WriteString("Log state: **empty** — a refs/notes/promptreceipts note exists in the range but contains zero entries.\n")
+		b.WriteString("No prompt/model table: the prompt log is empty.\n")
+		if len(report.CommitsWithoutNotes) > 0 {
+			fmt.Fprintf(&b, "Commits without notes: %s\n", escapeCell(shortSHAs(report.CommitsWithoutNotes)))
+		}
+	default:
+		b.WriteString("Log state: **missing** — no refs/notes/promptreceipts note exists for any commit in the range.\n")
+		b.WriteString("No prompt/model table: missing prompt log (advisory finding, not a merge blocker).\n")
+		if len(report.CommitsWithoutNotes) > 0 {
+			fmt.Fprintf(&b, "Commits without notes: %s\n", escapeCell(shortSHAs(report.CommitsWithoutNotes)))
+		}
+	}
+
+	if len(report.Warnings) > 0 {
+		b.WriteString("\n## Warnings\n\n")
+		for _, w := range report.Warnings {
+			b.WriteString("- " + escapeCell(w) + "\n")
+		}
+	}
+
+	b.WriteString("\n## Acceptance criteria\n\n")
+	if hasCriteria {
+		fmt.Fprintf(&b, "Acceptance criteria: **present** (source: %s).\n\n", quoteData(report.CriteriaSource))
+		lines := strings.Split(normalizeText(criteria), "\n")
+		for _, line := range lines {
+			if line == "" {
+				b.WriteString(">\n")
+			} else {
+				b.WriteString("> " + line + "\n")
+			}
+		}
+	} else {
+		b.WriteString("Acceptance criteria: **missing** — no externally supplied criteria were provided. No verdict; prompt review never invents criteria from the prompt log or PR description.\n")
+	}
+
+	b.WriteString("\n## Findings\n\n")
+	if len(report.Findings) == 0 {
+		b.WriteString("- None.\n")
+	} else {
+		for _, f := range report.Findings {
+			b.WriteString("- " + escapeLabel(f.Message) + "\n")
+		}
+	}
+
+	b.WriteString("\n## Verdict\n\n")
+	switch report.VerdictState {
+	case VerdictEmitted:
+		fmt.Fprintf(&b, "Verdict: **%s** (advisory triage only; never blocks a PR and never replaces code review).\n", report.Verdict)
+	case VerdictPending:
+		b.WriteString("Verdict: **pending evaluation** — criteria present; apply the advisory triage rules to reach one of: no action, follow-up code review, suggest rework. Advisory only; never blocks a PR and never replaces code review.\n")
+	default:
+		if !hasCriteria {
+			b.WriteString("No verdict — acceptance criteria missing. Prompt review never invents criteria.\n")
+		} else {
+			fmt.Fprintf(&b, "No verdict — prompt log is %s; there is no prompt content to evaluate against the criteria.\n", report.LogState)
+		}
+	}
+	b.WriteString("\nAdvisory only: prompt review never blocks a PR and never replaces code review.\n")
+	return b.String()
+}

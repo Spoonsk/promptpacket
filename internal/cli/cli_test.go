@@ -94,7 +94,6 @@ func TestStubSubcommandsExitCleanly(t *testing.T) {
 	}{
 		{name: "capture", wantDocs: "docs/architecture.md"},
 		{name: "redact", wantDocs: "docs/architecture.md"},
-		{name: "review-table", wantDocs: "docs/architecture.md"},
 	}
 
 	for _, tt := range tests {
@@ -117,7 +116,7 @@ func TestStubSubcommandsExitCleanly(t *testing.T) {
 }
 
 func TestStubCommandHelp(t *testing.T) {
-	for _, name := range []string{"capture", "redact", "review-table"} {
+	for _, name := range []string{"capture", "redact"} {
 		for _, args := range [][]string{{name, "--help"}, {name, "-h"}, {"help", name}} {
 			code, stdout, stderr := run(t, args...)
 			if code != 0 {
@@ -141,7 +140,7 @@ func TestStubCommandHelp(t *testing.T) {
 }
 
 func TestStubSubcommandsRejectArguments(t *testing.T) {
-	for _, name := range []string{"capture", "redact", "review-table"} {
+	for _, name := range []string{"capture", "redact"} {
 		code, stdout, stderr := run(t, name, "--dry-run")
 		if code != 2 {
 			t.Errorf("%s --dry-run: exit code = %d, want 2", name, code)
@@ -156,7 +155,7 @@ func TestStubSubcommandsRejectArguments(t *testing.T) {
 }
 
 func TestImplementedCommandHelp(t *testing.T) {
-	for _, name := range []string{"init", "extract", "hook"} {
+	for _, name := range []string{"init", "extract", "review-table", "hook"} {
 		for _, args := range [][]string{{name, "--help"}, {name, "-h"}, {"help", name}} {
 			code, stdout, stderr := run(t, args...)
 			if code != 0 {
@@ -188,6 +187,37 @@ func TestInitRejectsUnimplementedFlagsAndArguments(t *testing.T) {
 	code, stdout, stderr = run(t, "init", "--remote")
 	if code != 2 || stdout != "" || !strings.Contains(stderr, "--remote requires") {
 		t.Errorf("init --remote = (%d, %q, %q), want exit 2 and remote-required message", code, stdout, stderr)
+	}
+	code, stdout, stderr = run(t, "init", "--no-review-skill", "--review-skill")
+	if code != 2 || stdout != "" || !strings.Contains(stderr, "cannot be combined") {
+		t.Errorf("init --no-review-skill --review-skill = (%d, %q, %q), want exit 2 and combined-flag message", code, stdout, stderr)
+	}
+}
+
+func TestReviewTableUsageErrors(t *testing.T) {
+	code, stdout, stderr := run(t, "review-table")
+	if code != 2 || stdout != "" || !strings.Contains(stderr, "missing commit range") {
+		t.Errorf("review-table = (%d, %q, %q), want exit 2 and missing-range message", code, stdout, stderr)
+	}
+	code, stdout, stderr = run(t, "review-table", "HEAD", "extra")
+	if code != 2 || stdout != "" || !strings.Contains(stderr, "unexpected argument") {
+		t.Errorf("review-table HEAD extra = (%d, %q, %q), want exit 2 and unexpected-argument message", code, stdout, stderr)
+	}
+	code, stdout, stderr = run(t, "review-table", "HEAD", "--nope")
+	if code != 2 || stdout != "" || !strings.Contains(stderr, "unknown flag") {
+		t.Errorf("review-table --nope = (%d, %q, %q), want exit 2 and unknown-flag message", code, stdout, stderr)
+	}
+	code, stdout, stderr = run(t, "review-table", "HEAD", "--verdict", "ship it")
+	if code != 2 || stdout != "" || !strings.Contains(stderr, "invalid verdict") {
+		t.Errorf("review-table invalid verdict = (%d, %q, %q), want exit 2 and invalid-verdict message", code, stdout, stderr)
+	}
+	code, stdout, stderr = run(t, "review-table", "HEAD", "--verdict", "no action")
+	if code != 2 || stdout != "" || !strings.Contains(stderr, "requires externally supplied acceptance criteria") {
+		t.Errorf("review-table verdict without criteria = (%d, %q, %q), want exit 2 and criteria-required message", code, stdout, stderr)
+	}
+	code, stdout, stderr = run(t, "review-table", "HEAD", "--criteria", "x", "--criteria-file", "criteria.txt")
+	if code != 2 || stdout != "" || !strings.Contains(stderr, "not both") {
+		t.Errorf("review-table both criteria sources = (%d, %q, %q), want exit 2 and mutual-exclusion message", code, stdout, stderr)
 	}
 }
 

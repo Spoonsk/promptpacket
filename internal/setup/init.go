@@ -1,7 +1,8 @@
 // Package setup implements the repository wiring done by `promptreceipts
 // init`: per-clone git-notes configuration (notes fetch refspec, rewrite
-// ref/mode) and warn-only hook installation. Wrapper/pin installation,
-// committed repository config and review-skill installation remain planned.
+// ref/mode), warn-only hook installation, committed reviewSkill config and
+// version-stamped review-skill installation. Wrapper/pin installation remains
+// planned.
 package setup
 
 import (
@@ -13,6 +14,8 @@ import (
 	"strings"
 
 	"github.com/Spoonsk/promptreceipts/internal/gitutil"
+	"github.com/Spoonsk/promptreceipts/internal/skill"
+	"github.com/Spoonsk/promptreceipts/internal/version"
 )
 
 const (
@@ -27,19 +30,25 @@ const (
 
 // Options controls init.
 type Options struct {
-	Remote     string
-	DryRun     bool
-	Executable string // binary path embedded in hook shims; defaults to os.Executable()
+	Remote        string
+	DryRun        bool
+	Executable    string // binary path embedded in hook shims; defaults to os.Executable()
+	NoReviewSkill bool   // opt out of review-skill installation; recorded in .promptreceipts.json
+	ReviewSkill   bool   // explicitly re-enable/install the review skill, overriding an opt-out
+	Version       string // product version stamped into the skill; defaults to version.Version
 }
 
 // Result reports what init did (or would do in dry-run).
 type Result struct {
-	RepoRoot string
-	Remote   string
-	HooksDir string
-	DryRun   bool
-	Actions  []string
-	Warnings []string
+	RepoRoot           string
+	Remote             string
+	HooksDir           string
+	DryRun             bool
+	ReviewSkillEnabled bool
+	ReviewSkillVersion string
+	ReviewSkillPaths   []string
+	Actions            []string
+	Warnings           []string
 }
 
 type plannedAction struct {
@@ -299,6 +308,17 @@ func planHooks(r gitutil.Repo, hooksDir, binPath string) ([]plannedAction, error
 // chaining them from the managed shim. DryRun plans without applying.
 func Init(r gitutil.Repo, opts Options) (Result, error) {
 	res := Result{RepoRoot: r.Root, DryRun: opts.DryRun}
+	if opts.NoReviewSkill && opts.ReviewSkill {
+		return res, errors.New("--no-review-skill and --review-skill cannot be combined")
+	}
+	productVersion := opts.Version
+	if productVersion == "" {
+		productVersion = version.Version
+	}
+	res.ReviewSkillVersion = productVersion
+	for _, h := range skill.Harnesses {
+		res.ReviewSkillPaths = append(res.ReviewSkillPaths, h.RelativePath)
+	}
 	exePath := opts.Executable
 	if exePath == "" {
 		exe, err := os.Executable()
@@ -346,6 +366,22 @@ func Init(r gitutil.Repo, opts Options) (Result, error) {
 		return res, err
 	}
 	actions = append(actions, hookActions...)
+	cfgPlan, err := planRepoConfig(r.Root, opts)
+	if err != nil {
+		return res, err
+	}
+	res.ReviewSkillEnabled = cfgPlan.reviewSkill
+	if cfgPlan.action != nil {
+		actions = append(actions, *cfgPlan.action)
+	}
+	if cfgPlan.reviewSkill {
+		skillActions, skillWarnings, err := planReviewSkill(r.Root, productVersion)
+		if err != nil {
+			return res, err
+		}
+		res.Warnings = append(res.Warnings, skillWarnings...)
+		actions = append(actions, skillActions...)
+	}
 
 	for _, a := range actions {
 		res.Actions = append(res.Actions, a.description)
