@@ -66,7 +66,8 @@ So redaction happens at capture time, before the log is written anywhere:
 
 - A **post-commit hook** (installed per repo) takes the prompt log entries since the author's previous commit on the branch and attaches them to the new commit. The commit message itself stays clean: a trailer carries identifiers (session IDs, model, prompt count, hash), and the full redacted transcript lives in **git notes** (`refs/notes/promptreceipts`) alongside the commit. Notes chosen over shadow refs (2026-12-25): one note per commit matches the model, native tooling keeps v1 small; shadow refs only if notes-ref push conflicts prove real.
 - **Hook mechanics (implemented for #5, see [transport.md](transport.md)):** a true `post-commit` hook cannot edit the commit message without rewriting the commit (hash change and hook recursion), so the installed `commit-msg` hook writes the identifier trailer before the commit object is created and the `post-commit` hook attaches the note. The `pre-push` hook pushes the notes ref explicitly. Hooks are warn-only, never fail a commit or push, and preserve/chains existing user hooks. Pollution filters (issue #26 below) run identically in both commit hooks; merge commits and automatic cherry-pick/revert/rebase-pick commits skip attach with a count-only warning and keep pending entries in the spool for the next ordinary commit. Manual conflict-resolution `git commit`s run both hooks and attach normally. Commit hooks make no network calls (org rules and org policy come from per-clone caches) and are bounded by a hard internal timeout per hook from the effective `hookTimeoutSeconds` setting (built-in default 5s; issue #27; overridable at repo/machine/org-policy layers, see [configuration.md](configuration.md)): a stuck hook warns value-free and exits 0 rather than stalling the commit. A real commit-path benchmark fixture (small and large synthetic long-lived workspace/history with all guards active) runs in CI and reports latency ([transport.md](transport.md#commit-path-performance-budget-issue-27)).
-- Notes are pushed/fetched explicitly: `init` wires the fetch refspec (forced `+refs/notes/promptreceipts:refs/notes/promptreceipts`), sets `notes.rewriteRef` and `notes.rewriteMode concatenate` so amend/rebase copy notes to rewritten commits, and installs the warn-only `pre-push` notes push helper. That config is per-clone and not committable, so `init` owns it and the README documents manual setup. Local squash concatenates multiple notes landing on one commit (native notes concatenation of containers; readers parse and deduplicate). Squash merge server-side leaves no note on the merge commit (accepted v1; prompts live in the PR). Branch deletion is safe (notes live on the notes ref); worktrees share notes. Cherry-pick/revert note copying is Git-version/config dependent (newer Git copies notes with `notes.rewriteRef` when cherry-picking/reverting; older Git does not) and has no custom note-copy wiring in v1 (accepted open limitation); automatic cherry-pick/revert/rebase-pick commits run `post-commit` without `commit-msg` and the transport skips pending attach, warning accurately about copied trailer/note state; orphaned-note pruning is ignored v1.
+- Notes are pushed/fetched explicitly: `init` wires the fetch refspec (forced `+refs/notes/promptreceipts:refs/notes/promptreceipts`), sets `notes.rewriteRef` and `notes.rewriteMode concatenate` so amend/rebase copy notes to rewritten commits, and installs the warn-only `pre-push` notes push helper. That config is per-clone and not committable, so `init` owns it and the README documents manual setup. Local squash concatenates multiple notes landing on one commit (native notes concatenation of containers; readers parse and deduplicate). Squash merge server-side leaves no note on the merge commit (accepted v1; prompts live in the PR). Branch deletion is safe (notes live on the notes ref); worktrees share notes. Cherry-pick/revert note copying is Git-version/config dependent (newer Git copies notes with `notes.rewriteRef` when cherry-picking/reverting; older Git does not) and has no custom note-copy wiring in v1 (accepted open limitation); automatic cherry-pick/revert/rebase-pick commits run `post-commit` without `commit-msg` and the transport skips pending attach, warning accurately about copied trailer/note state; orphaned-note retention follows the notes-retention decision (keep-forever default; no cleanup ships in v1 — see [Decisions (2026-12-28)](#decisions-2026-12-28)).
+- **Notes retention (decided 2026-12-28):** keep notes forever by default; after the note-size/growth measurement ([transport.md](transport.md#note-size-and-growth)) no fetch-side notes fetching, archive or prune implementation ships in v1 (document-and-stop). The reserved `notesRetentionDays` setting (default 0 = keep forever, range 0..36500; [configuration.md](configuration.md)) is validated/inspectable only and performs no cleanup. Options and future sequencing are recorded under [Decisions (2026-12-28)](#decisions-2026-12-28).
 - **Missing log = a finding.** If a PR arrives with no prompt log, that's something to follow up on with the engineer — usually an install/hook problem. The hook should at minimum warn in the terminal when prompts aren't being stored. Company-wide this is opt-in culture; a team can enforce it manually at review time.
 - Session-to-commit linking edge cases (squash merges, rebases, amends, multiple sessions per commit, commits with no session) are handled by the deterministic collector, with the trailer hash as the anchor.
 
@@ -210,6 +211,50 @@ promptreceipts is a **single static binary** (Go; see ADR 0001) so it works in r
   branch attribution; vector 10 guards merge/cherry-pick/revert/rebase-pick
   attach skips, with Git-native note copying version-dependent and accepted
   open v1.
+
+## Decisions (2026-12-28)
+
+- **Notes retention: document-and-stop now; keep-forever default.** The
+  note-size/growth measurement in
+  [transport.md](transport.md#note-size-and-growth) — synthetic representative
+  figures (capture is not implemented yet): a typical 2 × 200-character-prompt
+  commit stores ~949 B of note content (range 947–951 B), ~0.80 KB notes-only
+  packed; busy-repo projections at 250 working days/year are ~10 MB packed
+  notes-only per year at 50 commits/day and ~20 MB/year at 100 commits/day,
+  with caveats (capture stub, optional fields and rewritten/concatenated
+  history increase size; clones fetch notes only when the `init` refspec is
+  configured; notes accumulate indefinitely) — puts growth at modest/moderate
+  at plausible scales. Decision: **ship no cleanup now; notes are kept forever
+  by default.** **No fetch-side notes fetching, archive or prune implementation
+  ships in v1**; the reserved `notesRetentionDays` setting (default **0 = keep
+  forever**, range 0..36500; [configuration.md](configuration.md)) is
+  validated and inspectable only and performs no cleanup.
+  - **Options considered (gentlest first):**
+    1. **Fetch-side:** shallow/single-purpose notes fetching so clones that
+       never review old PRs never pay for old notes. Solves clone speed without
+       destroying data.
+    2. **Archive:** move notes past a cut-off to a separate archive ref/repo,
+       rewrite the main notes ref, data recoverable.
+    3. **Prune command:** explicit opt-in deletion with force-push
+       coordination spelled out, dry-run first, configurable retention period,
+       refusal if the local notes ref is behind/diverged.
+  - **Sequencing if real capture field data later shows growth:** re-measure
+    (real capture prompt sizes/counts and optional fields) -> fetch-side before
+    deletion -> archive -> opt-in prune. Never a silent or automatic history
+    rewrite; cleanup is opt-in only, and a team that never opts in keeps
+    everything.
+  - **Why prune is risky:** deleting a note from the notes-ref tip does not
+    shrink clones because the notes ref's history retains old note versions;
+    real reclamation means rewriting the notes ref as orphan history,
+    force-pushing and server GC — a coordinated operation where a stale clone
+    that pushes notes can resurrect deleted history (the `pre-push` helper
+    makes stale pushes likelier). A manual command avoids scheduling but may
+    never be run; a timed/scheduled run needs an owner with force-push rights.
+  - **Value trade-off:** usefulness is front-loaded (PR-time review), while
+    the long tail is coaching/audit use (prompting trends over a year need old
+    notes); prompt logs are also employee data, so some organizations may want
+    a retention limit as a privacy feature, not just size housekeeping. Both
+    directions argue for configurability with keep-forever default.
 
 ## Open questions
 

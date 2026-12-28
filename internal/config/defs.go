@@ -24,6 +24,7 @@ const (
 	SettingOrgRulesFetchTimeoutSeconds   = "orgRulesFetchTimeoutSeconds"
 	SettingVisibilityCheckTimeoutSeconds = "visibilityCheckTimeoutSeconds"
 	SettingLocalLogRetentionDays         = "localLogRetentionDays"
+	SettingNotesRetentionDays            = "notesRetentionDays"
 	SettingReviewSkill                   = "reviewSkill"
 )
 
@@ -148,6 +149,17 @@ var settingDefs = []SettingDef{
 		Tradeoff:   "Shorter local retention limits local exposure; longer keeps local debugging data.",
 	},
 	{
+		Key:        SettingNotesRetentionDays,
+		Kind:       KindInt,
+		DefaultInt: 0,
+		Min:        0,
+		Max:        36500,
+		Unit:       "days",
+		Layers:     "default, repo, machine, org-policy",
+		Effect:     "Reserved retention cut-off for prompt notes; no pruning is implemented in v1; 0 keeps notes forever; positive values are validated/inspectable only until an opt-in prune/archive feature ships.",
+		Tradeoff:   "Keeping notes forever preserves long-tail coaching/audit history; a positive cut-off would bound notes growth and support privacy-driven retention once an opt-in feature ships, but cleanup carries history-rewrite and stale-clone resurrection risk when it is ever run.",
+	},
+	{
 		Key:         SettingReviewSkill,
 		Kind:        KindBool,
 		DefaultBool: true,
@@ -159,7 +171,7 @@ var settingDefs = []SettingDef{
 
 func init() {
 	// Defensive: fail fast at package init on a malformed definition table.
-	if len(settingDefs) != 7 {
+	if len(settingDefs) != 8 {
 		panic("config: unexpected setting definition count")
 	}
 	seen := map[string]bool{}
@@ -245,6 +257,9 @@ func SettingsMarkdownTable() string {
 			rng = fmt.Sprintf("%d..%d", d.Min, d.Max)
 			if d.Key == SettingReasoningTailLength {
 				rng = "-1..10000 (0 or -1 = whole)"
+			}
+			if d.Key == SettingNotesRetentionDays {
+				rng = "0..36500 (0 = keep forever)"
 			}
 		}
 		fmt.Fprintf(&b, "| `%s` | %s | %s | %s | %s | %s | %s |\n",

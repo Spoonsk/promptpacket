@@ -10,7 +10,10 @@ hard internal commit-path timeout, no-network-on-commit proof/audit, and the
 documented incremental-capture watermark obligation) and behavior settings plus
 org-policy bounds/locks for issue #28 (canonical table in
 [configuration.md](configuration.md): `attachStaleWindowDays` and
-`hookTimeoutSeconds` wired end to end with repo/machine/org-policy overrides).
+`hookTimeoutSeconds` wired end to end with repo/machine/org-policy overrides),
+notes retention decided for issue #31 (document-and-stop, keep-forever
+default, reserved `notesRetentionDays` setting, no cleanup implementation —
+[retention decision](#retention-decision-and-future-options-2026-12-28)).
 Notes live under
 `refs/notes/promptreceipts` (2026-12-25 decision); capture integration remains
 future work (including capture-time branch stamping, pollution-filtering and
@@ -858,8 +861,10 @@ Verified native behaviour (real-git tests):
   copied/maybe-copied trailer/note state present at hook time, and leaves
   pending entries for the next ordinary commit; conflict-resolution
   `git commit`s attach normally.
-- **Orphaned-note pruning:** Ignored for v1; notes for unreachable commits can
-  remain in the notes ref.
+- **Orphaned-note pruning:** Not implemented in v1 — no cleanup ships
+  (keep-forever default); notes for unreachable commits can remain in the notes
+  ref. See
+  [Retention decision and future options](#retention-decision-and-future-options-2026-12-28).
 
 Trade-off of the forced (`+`) fetch refspec: a fetch updates
 `refs/notes/promptreceipts` even after a rewritten remote notes ref, matching
@@ -872,9 +877,13 @@ default push ref selection).
 ## Note size and growth
 
 Capture is not implemented yet, so these are **synthetic representative**
-measurements, not field data. They feed the notes-retention decision; pruning
-or retention limits are not implemented (orphaned notes and rewritten history
-accumulate in `refs/notes/promptreceipts`).
+measurements, not field data. They informed the notes-retention decision
+(2026-12-28; [below](#retention-decision-and-future-options-2026-12-28)):
+document-and-stop now, keep-forever default. No pruning, archive or fetch-side
+implementation ships in v1 (orphaned notes and rewritten history accumulate in
+`refs/notes/promptreceipts`); the reserved `notesRetentionDays` setting
+(default 0 = keep forever) is documented in
+[configuration.md](configuration.md).
 
 ### Method
 
@@ -936,10 +945,77 @@ and count, optional fields and git packing):
 Caveats: capture sizes are not measured from real sessions yet; real prompts
 can be much longer (the 2 × 800-char fixture stores ~2.3× the note content of
 the typical fixture), optional fields increase entry size, and rewritten
-commits/amends/rebases retain copied or concatenated notes because pruning is
-ignored in v1. Notes are only fetched by clones when the notes fetch refspec
-is configured (`promptreceipts init` adds it), and the compressed figure assumes
-notes compress at the measured ratio.
+commits/amends/rebases retain copied or concatenated notes because no cleanup
+ships in v1 (keep-forever default). Notes are only fetched by clones when the
+notes fetch refspec is configured (`promptreceipts init` adds it), and the
+compressed figure assumes notes compress at the measured ratio.
+
+### Retention decision and future options (2026-12-28)
+
+Decision after the measurement above: **document-and-stop now, keep-forever
+default.** Growth is modest/moderate at plausible repository scales, so **no
+fetch-side notes fetching, archive or prune implementation ships in v1**;
+notes accumulate indefinitely in `refs/notes/promptreceipts` (including
+orphaned notes and rewritten/concatenated history). The reserved
+`notesRetentionDays` setting (default **0 = keep notes forever**; range
+0..36500; positive values are validated/inspectable only) is documented in the
+canonical settings table in [configuration.md](configuration.md); it performs
+no cleanup. The decision is also recorded in
+[architecture.md](architecture.md#decisions-2026-12-28).
+
+**Options considered, gentlest first:**
+
+1. **Fetch-side:** shallow/single-purpose notes fetching so clones that never
+   review old PRs never pay for old notes. Solves clone speed without
+   destroying data.
+2. **Archive:** move notes past a cut-off to a separate archive ref/repo,
+   rewrite the main notes ref; data recoverable.
+3. **Prune command:** explicit opt-in deletion with the force-push
+   coordination spelled out, dry-run first, retention period configurable,
+   refusal if the local notes ref is behind/diverged.
+
+**Sequencing if real capture field data later shows growth:** re-measure
+(real capture prompt sizes/counts and optional fields) -> fetch-side before
+deletion -> archive -> opt-in prune. No silent or automatic history
+rewrite/cleanup at any step; a team that never opts in keeps everything.
+
+**Why prune is risky:** deleting a note from the notes-ref tip does not shrink
+clones; the notes ref's history retains old note versions and existing clones
+keep them. Real reclamation means rewriting the notes ref as orphan history,
+force-pushing and server GC — a coordinated operation where a stale clone
+pushing notes can resurrect deleted history (the `pre-push` helper makes stale
+pushes likelier). A manual command avoids the scheduling problem but may never
+be run; a timed/scheduled run needs an owner and credentials with force-push
+rights (a much bigger ask).
+
+**Value trade-off:** usefulness is front-loaded (PR-time review), while the
+long tail is coaching/audit use (prompting trends over a year need old notes);
+prompt logs are also employee data, so some organizations may want a retention
+limit as a privacy feature, not just size housekeeping. Both directions argue
+for configurability with a keep-forever default.
+
+**Future prune requirements if it is ever shipped** (prerequisite spec, not
+implemented now):
+
+- **Opt-in only.** Never automatic deletion; a team that never opts in keeps
+  everything.
+- **Dry-run default.** Preview the notes that would be removed and change
+  nothing unless an explicit apply/confirm flag is given.
+- **Diverged-ref refusal.** Refuse when the local
+  `refs/notes/promptreceipts` is behind or diverged from the remote notes ref;
+  the force-push coordination is spelled out before applying.
+- **Resurrection risk documented.** State that a stale clone pushing notes
+  (including through the `pre-push` helper) can resurrect deleted history, and
+  that reclaiming server space needs the rewritten notes ref plus server GC.
+- **Fixture proof.** A real-git fixture must prove kept notes survive
+  unchanged and deleted notes are gone from both the notes-ref tip and the
+  notes-ref history.
+- **Who runs it.** Default is a manual operator-run command; any timed or
+  scheduled run names an owner with force-push rights
+  (credentials with force-push rights are required).
+- **Retention period configurable.** Use the documented `notesRetentionDays`
+  setting (positive cut-off) with the same layered/policy validation; keep the
+  keep-forever default.
 
 ## `promptreceipts init` wiring
 

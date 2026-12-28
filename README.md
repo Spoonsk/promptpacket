@@ -274,8 +274,11 @@ per-clone fetch refspec, rewrite configuration and warn-only hooks (details in
   (accepted v1); automatic merge commits and automatic
   cherry-pick/revert/rebase-pick commits skip attach and keep pending entries for
   the next ordinary commit; Git-native cherry-pick/revert note copying is
-  version/config dependent and remains open (no custom wiring); orphaned-note
-  pruning is ignored in v1.
+  version/config dependent and remains open (no custom wiring); no
+  pruning/archive/fetch-side notes cleanup ships in v1 (keep-forever default;
+  reserved `notesRetentionDays` setting default 0, see
+  [docs/configuration.md](docs/configuration.md) and the
+  [retention decision](docs/architecture.md#decisions-2026-12-28)).
 - **Extractor:** `promptreceipts extract <range>` (for example
   `promptreceipts extract main..HEAD` or a single commit like `HEAD`) prints
   deterministic JSON for review tooling and pipelines. `state` explicitly
@@ -286,7 +289,9 @@ per-clone fetch refspec, rewrite configuration and warn-only hooks (details in
   [example pipelines](examples/README.md) document and perform this fetch).
 - **Size and growth:** typical note size per commit and expected
   `refs/notes/promptreceipts` growth for a busy repository are documented in
-  [docs/transport.md](docs/transport.md#note-size-and-growth).
+  [docs/transport.md](docs/transport.md#note-size-and-growth), together with
+  the keep-forever notes-retention decision and options
+  (`docs/transport.md#retention-decision-and-future-options-2026-12-28`).
 
 ## Diagnosing a missing prompt log (`doctor`)
 
