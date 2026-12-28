@@ -1,6 +1,6 @@
 # ADR 0002: Borrowed capture layer — SpecStory providers behind one capture integration
 
-Status: Accepted (2026-12-26)
+Status: Accepted (2026-12-26); amended (2026-12-28)
 
 ## Context
 
@@ -118,10 +118,28 @@ for known-format detection). Explicitly:
 
 ## Decision record
 
-- Status: **Accepted** (2026-12-26).
+- Status: **Accepted** (2026-12-26). Amended 2026-12-28 (see below).
 - Decided: adopt option 1 (in-process SpecStory providers behind one capture
   interface), keeping option 2 as the per-harness fallback. The capture
   interface remains open to other capture tools in the future; dependency
   choices that make sense to integrate them are permitted (Apache-2.0
   attribution/vendoring, `betterleaks`, etc.). Capture implementation begins
   in later work, not in this decision.
+
+## Amendments
+
+### 2026-12-28 — image policy and dependency shape
+
+- **Image policy:** no binary or image content is captured or stored. SpecStory
+  session data exposes no image type to carry through; mappers must reject/drop
+  any binary/non-text field and record that images are not captured. This
+  closes the image-policy open item from the capture evaluation
+  (`docs/capture-evaluation.md` §13) without changing the never-store-raw rule.
+- **Dependency shape:** prefer an in-process Go module dependency or vendored
+  pinned subset (exact version in `go.mod`/`go.sum`/vendor, deliberate upgrades
+  through reviewed PRs gated by field/contract tests) so the single static
+  binary is preserved. A pinned, checksum-verified sidecar binary is a fallback
+  only if in-process integration cannot meet the structured-field or
+  single-binary needs; never a floating/auto-updated dependency on user
+  machines, and no upstream contributions are a v1 dependency. The current
+  capture implementation remains future work behind the capture interface.

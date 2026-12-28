@@ -1,0 +1,129 @@
+# ADR 0013: Init and doctor trust boundaries
+
+Status: Accepted (2026-12-28)
+
+## Context
+
+`init` is the adoption entry point: it wires git hooks and per-clone notes
+config, validates repo rules/pointers, fetches/pins org includes, installs the
+version-stamped review skill and records the public-repo acknowledgment. It
+must be safe to re-run, never overwrite user work, never store or read prompt
+content, and must stay warn-only where network/org fetch failures happen.
+
+`doctor` explains why no prompt log attached by checking each link in the
+chain. By default it must be read-only; `--fix` must be narrowly limited to
+safe, reversible repairs and never rewrite history, touch prompt data or
+committed config. Capture is still a stub, so capture-dependent checks must be
+reported honestly as deferred rather than faked.
+
+Details live in [init-design.md](../init-design.md), [doctor.md](../doctor.md),
+[transport.md](../transport.md), [configuration.md](../configuration.md) and
+[redaction-rules.md](../redaction-rules.md); implementations are in
+`internal/setup`, `internal/skill`, `internal/cli` and `internal/transport`.
+
+## Decision
+
+### `init` safety and idempotence
+
+- `init` is idempotent and safe to re-run after upgrading the pinned version.
+  `--dry-run` prints planned file writes, git config changes, hook commands,
+  fetch/cache actions and skill writes without applying anything (validates
+  local committed config/rules/pointers and respects the public-repo gate).
+- It preserves existing user hooks by moving them aside to
+  `<hook>.pre-promptreceipts` (numbered if needed) and chaining them from a
+  managed shim. Managed shims are recognized structurally (exact shebang,
+  sentinel, invocation markers) so reruns update only their own shim. A
+  pre-existing hook's non-zero exit status is intentionally discarded by the
+  shim (`|| true`): hooks are warn-only and never block commits/pushes after
+  `init` (documented; a previously blocking user hook becomes warn-only).
+- It refuses to run outside a git work tree; respects `core.hooksPath` and
+  worktrees; installs hooks per clone and wires notes config per clone
+  (forced fetch refspec, rewriteRef, concatenate); never overwrites unknown
+  user files or locally modified managed review skills (preserved with a
+  warning); never installs example pipelines; never reads or writes prompt
+  content; never stores secrets or credentials in config.
+- Committed repo config is validated before applying changes: invalid repo
+  rules, malformed `orgRules`/`orgPolicy` pointers or malformed committed config
+  fail `init` loudly with value-free messages; valid match-nothing rules only
+  warn. Unrelated top-level committed fields are preserved.
+- Org rules/policy fetches happen only in `init` (pinned commit + exact sha256 +
+  validation, local git executable, developer's existing credentials, bounded
+  timeout, no shell, no terminal prompt); verified files/meta are cached under
+  the per-clone common git dir (`0o600`, shared by linked worktrees, not
+  committed). Fetch/verify failures are **warn-only** for `init` (exit 0) with
+  loud `... ARE NOT IN FORCE` banners and stale cache removal; hooks and
+  `config` read cache only and never fetch (ADR 0003/0007).
+- Public-repository lock: see ADR 0008 — best-effort visibility check before
+  planned action, public/unknown requires typed matching
+  `--accept-public-repo`, committed `publicRepoAcknowledgment`, no bypass;
+  init only writes acknowledgment when explicitly accepted.
+- Wrapper/pin installation, ecosystem detection (`--ecosystem`) and remaining
+  repository config pin fields are design intent still planned and reported
+  honestly as unimplemented; the installed hook shim embeds an absolute binary
+  path until wrapper/pin work lands.
+
+### `doctor` diagnostic and repair boundary
+
+- `doctor` is **read-only by default**: writes no files, git config, hooks,
+  notes, org caches, skill files or public-repo acknowledgment. It checks the
+  chain: `hooks` (managed shims/chain/binary), `git-notes-config` (refspec,
+  rewriteRef, rewriteMode), `capture` (honest stub status, spool validity/count
+  without prompt content), `redaction` layers, `configuration` effective
+  settings/sources/policy state, `last-commit` note/trailer/hash/spool state
+  and `visibility-acknowledgment` comparison.
+- `--fix` applies **only safe, reversible, announced, numbered, idempotent
+  repairs**: reinstall/repair managed `commit-msg`/`post-commit`/`pre-push` hook
+  shims (existing user hooks preserved/chained) and rewire per-clone notes
+  configuration (canonical forced fetch refspec, `notes.rewriteRef`,
+  `notes.rewriteMode concatenate`). `--fix` never uses the network, never
+  fetches org rules/policy, never writes committed config, org caches, review
+  skill files, public-repo acknowledgment/visibility state, prompt data, pending
+  spool, notes or history. Unfixable issues are named in fix text but not
+  applied (invalid committed config, cache refresh, invalid spool, missing
+  acknowledgment, missing note/trailer on existing commit).
+- Statuses per check are `ok`, `warn`, `broken` and `deferred`; exit codes are
+  scripting-stable: `0` healthy (deferred checks do not degrade), `1` degraded
+  warning-only, `2` CLI usage error, `3` broken (a link prevents attach or
+  committed config is invalid). `--json` emits `promptreceipts-doctor/0.1` with
+  stable check order, status, exitCode, checks/details/fixes and deferred list.
+- Doctor's visibility check is the same best-effort forge query as `init`,
+  bounded by `visibilityCheckTimeoutSeconds`; offline/timeout/missing token/
+  non-2xx/ambiguous/unrecognized remotes map to unknown (treated like public);
+  doctor never writes acknowledgment.
+- Capture-dependent checks are reported as **deferred** honestly, never guessed
+  or faked: harness session locations, recent sessions visible, capture
+  watermark state sane, staleness cutoff not excluding everything (effective
+  `attachStaleWindowDays` shown), and stale-watermark fixture (open items #29).
+- All output is value-free per ADR 0011: never prints prompt content, entry
+  content, secrets, credentials, rule patterns or raw untrusted values;
+  details sanitized/bounded; malformed config/pointer errors never echo values.
+
+## Consequences
+
+- Adoption and diagnosis are safe around user hooks, committed files, notes,
+  history and prompt data; `--fix` cannot become an accidental history rewrite
+  or config overwrite, and network failures degrade with loud value-free
+  warnings.
+- `init` can turn a previously blocking pre-existing user hook into a
+  warn-only chained hook (explicitly documented); wrapper/config-pin
+  installation remains pending.
+- Doctor's honest `deferred` capture checks make capture-stub status visible
+  and keep remaining #29 items tracked rather than silently claimed healthy.
+- Value-free doctor output is safe to share in issues/PRs and stable for
+  scripts via check IDs, statuses and exit codes.
+
+## Decision record
+
+- Status: **Accepted** (2026-12-28), consolidating: hook warn-only/chaining
+  and init design 2026-12-24 (commit `c4a6229`, issue #4); init wiring #5/#19;
+  init safety/idempotence/public lock #13/#22; review skill install opt-out
+  #6/#20; org cache/fetch fail-loud #14/#23 and #28/#37; doctor issue #29 /
+  PR #41.
+- Evidence: issues #4, #6, #13, #14, #28, #29; PRs #19, #20, #22, #23, #37,
+  #41; [init-design.md](../init-design.md), [doctor.md](../doctor.md),
+  `internal/setup`, `internal/cli/doctor_e2e_test.go`.
+- Related: [ADR 0003](0003-redaction-security-model-and-immutable-floor.md),
+  [ADR 0005](0005-git-notes-transport-and-commit-path-contract.md),
+  [ADR 0007](0007-layered-configuration-and-org-policy.md),
+  [ADR 0008](0008-privacy-visibility-and-network-boundary.md),
+  [ADR 0011](0011-strict-parsing-and-value-free-diagnostics.md).

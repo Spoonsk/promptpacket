@@ -14,7 +14,8 @@ implementation code). [ADR 0002](adr/0002-capture-integration.md) was accepted
 between the capture sources surveyed below; where they disagree, the decision is
 recorded in
 [Disagreements and decisions requested](#7-disagreements-and-decisions-requested)
-rather than silently chosen.*
+rather than silently chosen. Recorded in
+[ADR 0004](adr/0004-prompt-log-schema-and-versioning.md).*
 
 ## 1. Recommendation in brief
 
@@ -656,7 +657,7 @@ versioning choices were approved 2026-12-26 (see §6 and V1 below).
   not an implementation.
 - No raw prompt, no raw reasoning, no raw tool output or full transcripts in the
   log; no binary/image content (mapper drops/rejects non-text fields; the image
-  policy is a separate #3 open item).
+  policy is recorded in the ADR 0002 amendment).
 - No capture-time branch watcher or prompt-time stamping in issue #25 (capture
   is still a stub); attach-time reflog correlation only, with `capture` reserved
   and documented as a capture-time obligation. No split/hold/drop of off-branch

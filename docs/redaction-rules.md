@@ -1,5 +1,7 @@
 # Custom redaction layers — built-in + repo rules + org include
 
+*Recorded in [ADR 0003](adr/0003-redaction-security-model-and-immutable-floor.md).*
+
 promptreceipts always runs its built-in redaction rules. Custom rules are an
 **additive only** layer on top: they are declarative regexps that can redact
 *more* text, and nothing in a custom rules file can disable, bypass, reorder or

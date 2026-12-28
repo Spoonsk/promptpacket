@@ -7,7 +7,8 @@ Capture is still a stub, so the capture-dependent checks are reported honestly
 as deferred (see [Capture-dependent checks](#capture-dependent-checks-deferred)).
 Related: [architecture.md](architecture.md), [transport.md](transport.md),
 [configuration.md](configuration.md), [redaction-rules.md](redaction-rules.md),
-[init-design.md](init-design.md).*
+[init-design.md](init-design.md). Recorded in
+[ADR 0013](adr/0013-init-and-doctor-trust-boundaries.md).*
 
 A missing prompt log is a finding. When a commit or PR has no prompt log, the
 engineer needs to know *why*: the installer, the hooks, the notes configuration,

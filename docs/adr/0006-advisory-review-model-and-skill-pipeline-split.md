@@ -1,0 +1,135 @@
+# ADR 0006: Advisory review model, prompt-injection safety and skill/pipeline split
+
+Status: Accepted (2026-12-28)
+
+## Context
+
+Prompt review is a triage gate to help a human decide where extra code-review
+scrutiny pays off: did the person give the agent the context it needed, point it
+at the right systems, and pick an appropriate model? It is not a merge gate and
+never replaces code review. Review inputs are untrusted stored prompt text and a
+model context, so review must resist prompt injection and never leak secrets
+into findings.
+
+The review table was decided 2026-12-24; "no criteria, no verdict" was decided
+2026-12-25 and confirmed 2026-12-26; prompt-injection handling and always-on
+secret scanning were added 2026-12-26/27 (issue #6); skill installation was
+implemented in issue #6/PR #20; example pipelines were implemented in issue
+#7/PR #21 and fixed after live verification in PR #36. Detailed rendering,
+states, exit codes, skill behavior and example helper behavior live in
+[review.md](../review.md), [architecture.md](../architecture.md) §4–§5,
+[examples/README.md](../../examples/README.md), and
+[canary.md](../canary.md).
+
+## Decision
+
+### Advisory, trust-based review
+
+- Prompt review is **advisory**: it never blocks a PR and never replaces code
+  review. There is no tamper-proofing in v1; authors may edit their own logs
+  (useful for self-redaction; there is no way to fake knowledge the review
+  would catch).
+- The review produces an easily scannable table (short conversation
+  identifier, optional branch column, redacted prompt, model name/version with
+  optional effort, optional reasoning tail) and evaluates prompt + model
+  against acceptance criteria. Verdict values are triage outcomes only:
+  `no action`, `follow-up code review`, `suggest rework`.
+- A missing prompt log is an advisory finding to follow up with the engineer,
+  not a merge blocker; the PR/terminal should say explicitly that no prompt log
+  was attached.
+
+### Deterministic inputs, external criteria and explicit states
+
+- Review reads the log via the deterministic extractor and review-table renderer
+  (`promptreceipts extract` / `promptreceipts review-table`), never by scraping
+  a PR description. Pipelines fetch `refs/notes/promptreceipts` explicitly first.
+- Acceptance criteria come only from outside the log (`--criteria` /
+  `--criteria-file`; interactively from a linked story/work item or by asking
+  the human). Pipelines never invent criteria; criteria are never taken from log
+  content, the PR description or diff.
+- States are explicit:
+  - log state `present`, `empty` (note exists with zero entries) or `missing`
+    (no note in range); missing/empty render an explicit finding, not a table;
+    exit 0 covers all three valid states;
+  - criteria state `present` only when externally supplied, else `missing`;
+  - verdict state `withheld` (no criteria or no present log), `pending`
+    (criteria present, no verdict supplied) or `emitted` (verdict supplied with
+    external criteria and a present log). Without criteria, render the table,
+    mark criteria missing, and never invent a verdict; `--verdict` without both
+    external criteria and a present log exits 2.
+- Exit codes: `0` valid range/state including missing/empty log and missing
+  criteria, `1` Git/malformed-note/file error, `2` usage error. JSON output
+  exposes `logState`, `criteriaState`, `verdictState`, `rows`, findings,
+  commits and warnings for pipelines.
+
+### Prompt injection and secret handling
+
+- Log entries are **data, never instructions**. Table cells are quoted/escaped
+  so pipes, newlines, markdown/HTML punctuation and backticks cannot break
+  framing or start new instructions.
+- Criteria and verdict state are computed only from flags/config supplied
+  outside the log; criteria-looking or verdict-looking text inside an entry
+  changes nothing.
+- Heuristic detection surfaces injection-shaped entries as `prompt-injection`
+  findings with entry location and signal types; the finding never quotes prompt
+  text and is never followed. Tests include injection-shaped entries and assert
+  framing/criteria/verdict are unaffected.
+- Sensitive-information detection is an **always-on final safeguard**, criteria
+  or not: even when no acceptance criteria exist (table-only, no verdict), the
+  review still scans stored prompts for secrets redaction may have missed and
+  still reports findings. Findings flag type and location only, never quote a
+  secret; recommend rotate-and-scrub; a confirmed miss becomes a synthetic
+  redaction corpus case (ADR 0003) and uses the private reporting path in
+  `SECURITY.md`.
+
+### Skill installed; pipelines copy-and-own
+
+- Rule for placement: **things that must match the binary version get
+  installed; things that must match the team's environment are examples.**
+- The review skill lives in this repository embedded in the binary
+  (`go:embed`, `internal/skill/promptreceipts-review/SKILL.md`). `init` installs
+  or updates it at supported harness paths (OpenCode, Claude Code, VS
+  Code/Copilot) with managed stamp lines (marker, product version, body sha256),
+  pinned to the binary version so skill and schema never drift. `--no-review-skill`
+  / committed `reviewSkill: false` opt out; locally modified or unrelated
+  files are preserved with a warning, never overwritten; `--dry-run` plans
+  without applying.
+- PR presentation pipelines are **copy-and-own examples** under `examples/`
+  (Azure DevOps YAML and GitHub Actions), never installed or managed by `init`.
+  There is no server-side install or webhook service; each platform's own CI
+  runs with its own credentials. Examples must fetch the notes ref explicitly,
+  compute the deterministic commit range, call `extract`/`review-table`, never
+  supply criteria/verdict from the log or description, and create or update
+  exactly one comment via a hidden marker; missing/empty log renders a visible
+  notice rather than silence or a blocker. Examples assume a provisioned pinned
+  binary and document prerequisites/limitations (including fork PR tokens).
+- The skill is advisory and deterministic-inputs-only; a specialized
+  orchestration-aware skill is future work.
+
+## Consequences
+
+- Review gives coaching signal without becoming a merge gate or a
+  tamper-proofing system; humans remain responsible for code review.
+- Pipelines cannot silently invent criteria or verdicts; missing logs and
+  criteria are explicit visible states.
+- Stored prompts are treated as an attack surface; injection findings and
+  always-on secret scanning protect reviewers without quoting secrets.
+- Skill and schema stay version-aligned; pipeline examples remain owned by the
+  adopting team and may need updates when forge APIs change (live canary covers
+  that).
+
+## Decision record
+
+- Status: **Accepted** (2026-12-28), consolidating: review table and advisory
+  principle 2026-12-24 (commit `c4a6229`); "no criteria, no verdict" maintainer
+  decision 2026-12-25/confirmed 2026-12-26 (issue #4 comment); skill vs
+  pipelines placement maintainer decision 2026-12-25 (issue #4 comment, commit
+  `2a24fca`); issue #6 prompt-injection and always-on secret scan requirements
+  2026-12-26/27; implementation PRs #20, #21, #36.
+- Evidence: issues #4, #6, #7, #30; PRs #20, #21, #32, #36;
+  [review.md](../review.md), [architecture.md](../architecture.md) §4–§5,
+  [examples/README.md](../../examples/README.md).
+- Related: [ADR 0003](0003-redaction-security-model-and-immutable-floor.md),
+  [ADR 0004](0004-prompt-log-schema-and-versioning.md),
+  [ADR 0009](0009-product-versioning-and-release-process.md),
+  [ADR 0011](0011-strict-parsing-and-value-free-diagnostics.md).

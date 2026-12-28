@@ -15,6 +15,20 @@ Capture every prompt a human types into a coding agent, redact anything sensitiv
 - **Advisory, trust-based.** Authors can edit their own log (useful for self-redaction; you can't fake knowledge the review would catch). No tamper-proofing machinery in v1.
 - **No telemetry; network only for the forge/remote you use.** No analytics, crash reporting or phone-home. The binary's network call sites are the `init` forge visibility check (`internal/setup/visibility.go`) and `doctor`'s read-only forge visibility check (same API, no acknowledgment writes), `init`'s pinned org-rules `git fetch` (`internal/rulelayers/org.go`, `FetchOrgRules`/`FetchOrgRulesWithTimeout`), `init`'s pinned org-policy `git fetch` (`internal/rulelayers/org.go`, `FetchOrgPolicyWithTimeout`) when configured, and the `pre-push` notes push (`internal/transport/hooks.go`); `commit-msg`/`post-commit` commit hooks, `doctor` (local checks, no org fetch), redaction and extraction run locally with no network calls beyond doctor's bounded visibility query (org rules and org policy are served from the per-clone caches and refresh stays in `init`; issue #27). Example pipelines and canary tooling call forge APIs only when run.
 
+## Architecture decision records
+
+Durable, expensive-to-reverse decisions are recorded in [`docs/adr/`](adr/README.md):
+0001 single static binary + thin wrappers; 0002 capture integration; 0003
+redaction security model; 0004 prompt-log schema and versioning; 0005
+git-notes transport and commit-path contract; 0006 advisory review and
+skill/pipeline split; 0007 layered configuration and org policy; 0008 privacy,
+visibility and network boundary; 0009 product versioning and release process;
+0010 notes retention; 0011 strict parsing and value-free diagnostics; 0012
+testing and canary strategy; 0013 init and doctor trust boundaries. Topic
+sections below link the relevant ADR and retain the detailed mechanics.
+[`docs/adr/README.md`](adr/README.md) lists triggers for when a change must add
+or amend an ADR in the same PR.
+
 ## Architecture
 
 ### 1. Capture (one integration, one schema)
@@ -51,7 +65,9 @@ the current hook-only path and stays open for the watermark implementation.
 
 ### 2. Redaction — before anything is stored
 
-This is the load-bearing security decision. Prompts routinely contain passwords, API keys, connection strings, and sensitive usernames, and anything written into a repo should be treated as permanent: git notes are mutable at the tip, but old versions persist in history and in every clone. A leaked secret means rotate first, scrub second.
+This is the load-bearing security decision, recorded in
+[ADR 0003](adr/0003-redaction-security-model-and-immutable-floor.md) (and
+security-floor/config bounds in [ADR 0007](adr/0007-layered-configuration-and-org-policy.md)). Prompts routinely contain passwords, API keys, connection strings, and sensitive usernames, and anything written into a repo should be treated as permanent: git notes are mutable at the tip, but old versions persist in history and in every clone. A leaked secret means rotate first, scrub second.
 
 So redaction happens at capture time, before the log is written anywhere:
 
@@ -63,6 +79,11 @@ So redaction happens at capture time, before the log is written anywhere:
 - **Custom redaction layers (additive only):** built-in rules always run and cannot be disabled/weakened by config. Declarative JSON rules files add redaction from a committed repo rules file (`.promptreceipts-rules.json`), a pinned org rules include in `.promptreceipts.json` fetched by `init` into a per-clone common git dir cache, and a local debugging-only `PROMPTRECEIPTS_RULES_FILE` env override. Failures warn loudly (`ORG REDACTION RULES ARE NOT IN FORCE`) and are never silent. See [redaction-rules.md](redaction-rules.md).
 
 ### 3. Transport — the log travels with the commits
+
+Transport and the commit-path contract are recorded in
+[ADR 0005](adr/0005-git-notes-transport-and-commit-path-contract.md); retention
+in [ADR 0010](adr/0010-notes-retention-keep-forever-default.md); privacy and
+pollution exclusions in [ADR 0008](adr/0008-privacy-visibility-and-network-boundary.md).
 
 - A **post-commit hook** (installed per repo) takes the prompt log entries since the author's previous commit on the branch and attaches them to the new commit. The commit message itself stays clean: a trailer carries identifiers (session IDs, model, prompt count, hash), and the full redacted transcript lives in **git notes** (`refs/notes/promptreceipts`) alongside the commit. Notes chosen over shadow refs (2026-12-25): one note per commit matches the model, native tooling keeps v1 small; shadow refs only if notes-ref push conflicts prove real.
 - **Hook mechanics (implemented for #5, see [transport.md](transport.md)):** a true `post-commit` hook cannot edit the commit message without rewriting the commit (hash change and hook recursion), so the installed `commit-msg` hook writes the identifier trailer before the commit object is created and the `post-commit` hook attaches the note. The `pre-push` hook pushes the notes ref explicitly. Hooks are warn-only, never fail a commit or push, and preserve/chains existing user hooks. Pollution filters (issue #26 below) run identically in both commit hooks; merge commits and automatic cherry-pick/revert/rebase-pick commits skip attach with a count-only warning and keep pending entries in the spool for the next ordinary commit. Manual conflict-resolution `git commit`s run both hooks and attach normally. Commit hooks make no network calls (org rules and org policy come from per-clone caches) and are bounded by a hard internal timeout per hook from the effective `hookTimeoutSeconds` setting (built-in default 5s; issue #27; overridable at repo/machine/org-policy layers, see [configuration.md](configuration.md)): a stuck hook warns value-free and exits 0 rather than stalling the commit. A real commit-path benchmark fixture (small and large synthetic long-lived workspace/history with all guards active) runs in CI and reports latency ([transport.md](transport.md#commit-path-performance-budget-issue-27)).
@@ -108,6 +129,10 @@ exclusion (vector 8), and an optional author field only if a harness exposes one
 
 ### 4. PR presentation — example pipelines per platform
 
+Review model, prompt-injection safety and the installed-skill vs copy-and-own
+pipeline split are recorded in
+[ADR 0006](adr/0006-advisory-review-model-and-skill-pipeline-split.md).
+
 Rendering into the PR is optional presentation, provided as genericized **example** pipeline files people copy and own (2026-12-25): pipelines must match the team's environment, so they are examples, never installed/managed. Example pipelines must fetch the notes ref explicitly — shallow CI clones otherwise silently show "no log."
 
 - **Azure DevOps:** a pipeline YAML template (kept in its own generally-available repo, attachable to any repository) that runs on PR creation/update, reads the log for the PR's commit range via the deterministic script, and creates or updates a PR comment with the prompt/model table.
@@ -116,6 +141,8 @@ Rendering into the PR is optional presentation, provided as genericized **exampl
 No server-side install or webhook service to authenticate across hosting providers — the pipeline runs inside each platform's own CI, with that platform's own credentials. And because the review skill can read the log straight from git, the whole presentation layer can be skipped without losing the review.
 
 ### 5. Review — prompt + model first, human in the loop
+
+Recorded in [ADR 0006](adr/0006-advisory-review-model-and-skill-pipeline-split.md).
 
 A review skill reads the log for a PR (via the deterministic extractor script, not by scraping the PR description) and produces:
 
@@ -126,6 +153,15 @@ A review skill reads the log for a PR (via the deterministic extractor script, n
 - In the agent-orchestrated case, the same review produces follow-up findings for the human owner when prompts need enhancing, with a specialized orchestration-aware skill later.
 
 ## Distribution
+
+Versioning and release process are recorded in
+[ADR 0009](adr/0009-product-versioning-and-release-process.md); strict parsing
+and value-free diagnostics in
+[ADR 0011](adr/0011-strict-parsing-and-value-free-diagnostics.md); testing and
+canary strategy in [ADR 0012](adr/0012-testing-and-canary-strategy.md);
+init/doctor trust boundaries in
+[ADR 0013](adr/0013-init-and-doctor-trust-boundaries.md); privacy/network
+boundary in [ADR 0008](adr/0008-privacy-visibility-and-network-boundary.md).
 
 promptreceipts is a **single static binary** (Go; see ADR 0001) so it works in repos of any stack with no runtime assumptions. Redaction rules are security-critical, so the version is **pinned per repo** — never a global install — and upgraded through reviewed pull requests. Thin wrappers carry the pin per ecosystem: npm dev dependency for Node repos, pip package for Python, config pin for everything else. `init` (`npx promptreceipts init` or the binary) installs the wrapper/pin, wires the git hooks, and writes repo config. Capture lives in the binary behind subcommands, so a repo only enables the harness it uses. The review skill ships in this repo and `init` installs it into the harness (opt-out), pinned to the binary version — skill/schema drift breaks review silently; things that must match the binary version get installed, things that must match the team's environment (pipelines) are examples. **Versioning:** one product version number for binary, wrappers, and skill; strict semver `vMAJOR.MINOR.PATCH[-PRERELEASE]` tags, staying `0.x` until the log schema settles — while `0.x`, breaking changes bump MINOR (`v0.1.x` -> `v0.2.0`) and backward-compatible fixes bump PATCH (`v0.1.0` -> `v0.1.1`); release when there is something to release; the git tag is the release and source of truth (no version-bump commit; version injected at build time); prerelease tags (`v0.2.0-rc.1`) publish GitHub prereleases and build metadata (`+...`) is unsupported/rejected; the binary reports `promptreceipts v0.1.0` (source builds `promptreceipts dev`) while wrapper/package/distribution versions are the tag minus `v` (`0.1.0`, `0.2.0-rc.1`) and must stay in parity with the tag; the per-entry log schema version advances independently of the product version; shared Go guardrails live in `internal/version` and gate the release workflow; users pin exact versions and upgrade via reviewed PRs; changelog is GitHub release notes; the first release `v0.1.0` was published 2026-12-28 (see [release-process.md](release-process.md)). **Windows:** binaries published and CI green on Windows runners from day one, no polish promise until run on a real work machine. **Developing this repo:** no dev container — lightweight Go binary, containerizing is friction without payoff. Users running it inside dev containers (VS Code/Copilot on a Windows host, code/git/hooks in a Linux container, session files in host `workspaceStorage`) is a separate supported-topology question for init/README and the capture evaluation. This is an open-source tool with **no monetization**.
 

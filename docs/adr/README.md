@@ -1,0 +1,70 @@
+# Architecture decision records (ADRs)
+
+Promptreceipts records durable, expensive-to-reverse decisions in this
+directory. Topic docs (`docs/architecture.md`, `docs/transport.md`,
+`docs/configuration.md`, etc.) describe the detailed behavior and evidence;
+each ADR records the accepted decision and links to those docs rather than
+duplicating them.
+
+## Index
+
+| ADR | Status | Decision |
+| --- | --- | --- |
+| [0001](0001-single-binary-core-thin-ecosystem-wrappers.md) | Accepted (2026-12-24) | Single static Go binary core with thin pinned per-ecosystem wrappers; `init` wires wrapper/pin, hooks and config. |
+| [0002](0002-capture-integration.md) | Accepted (2026-12-26), amended (2026-12-28) | Borrow SpecStory providers in-process behind one capture interface; per-harness fallback; image policy and dependency shape amended. |
+| [0003](0003-redaction-security-model-and-immutable-floor.md) | Accepted (2026-12-28) | Capture-time deterministic redaction, never store raw, aggressive/no quarantine, corpus, immutable built-in floor and additive repo/org/local rule layers. |
+| [0004](0004-prompt-log-schema-and-versioning.md) | Accepted (2026-12-28) | Entry-level normalized prompt-log schema, D1–D13 decisions, independent per-entry `promptreceipts-log/0.x` versioning and compatibility rules. |
+| [0005](0005-git-notes-transport-and-commit-path-contract.md) | Accepted (2026-12-28) | Git-notes transport (`refs/notes/promptreceipts`), warn-only split hooks, spool, rewrite/squash behavior, pollution guards, branch attribution, commit-path timeout/no-network contract. |
+| [0006](0006-advisory-review-model-and-skill-pipeline-split.md) | Accepted (2026-12-28) | Advisory trust-based review, deterministic review table, external criteria only, prompt-injection safety, always-on secret scan, installed skill vs copy-and-own pipelines. |
+| [0007](0007-layered-configuration-and-org-policy.md) | Accepted (2026-12-28) | Canonical documented behavior settings, default→repo→machine→org-policy bounds/locks precedence, no env overrides, pinned `orgPolicy` fetch/cache and immutable redaction floor. |
+| [0008](0008-privacy-visibility-and-network-boundary.md) | Accepted (2026-12-28) | Repo-reader visibility model, public/unknown-repository acknowledgment lock, pollution exclusions, authorship limitation, no telemetry and enumerated network boundary. |
+| [0009](0009-product-versioning-and-release-process.md) | Accepted (2026-12-28) | One product semver for binary/wrappers/skill, `0.x` policy, tag-as-release strict guardrails, tag-minus-`v` distribution versions, GitHub Releases and checksummed assets. |
+| [0010](0010-notes-retention-keep-forever-default.md) | Accepted (2026-12-28) | Keep notes forever by default; no v1 fetch-side/archive/prune cleanup; reserved `notesRetentionDays=0` and future sequencing/prune constraints. |
+| [0011](0011-strict-parsing-and-value-free-diagnostics.md) | Accepted (2026-12-28) | Strict JSON/input validation everywhere, bounded hardened pointers, and value-free/sanitized errors, warnings, findings and diagnostics. |
+| [0012](0012-testing-and-canary-strategy.md) | Accepted (2026-12-28) | Four-layer testing strategy; fixtures/ephemeral repos/stubbed forge API are the required PR gate; secret-gated live canary is nightly/manual only; token hygiene and cleanup. |
+| [0013](0013-init-and-doctor-trust-boundaries.md) | Accepted (2026-12-28) | `init` idempotence/safety, hook preservation/chaining, warn-only fetch failures; `doctor` read-only default, narrow reversible `--fix`, exit codes and honest deferred checks. |
+
+## When to write or update an ADR
+
+Write a new ADR (next number `0014`) or amend an existing ADR **in the same PR**
+when a change introduces or changes an expensive-to-reverse decision. Treat
+this as an acceptance criterion of the issue/PR; do not leave the decision only
+in an issue comment, PR description or scattered topic doc.
+
+Trigger areas (non-exhaustive):
+
+- distribution core or wrapper/pin strategy (ADR 0001);
+- capture tool/interface or dependency shape (ADR 0002);
+- redaction policy, rule layers, placeholder format or security floor (ADR 0003);
+- log schema fields, ordering/identity semantics or schema version compatibility (ADR 0004);
+- git-notes storage, hook mechanics, rewrite/squash, pollution/branch attribution or commit-path budget/timeout/network contract (ADR 0005);
+- review advisory model, criteria/verdict semantics, skill installation or pipeline policy (ADR 0006);
+- configuration layers, settings defaults/semantics, org policy or security floor (ADR 0007);
+- prompt visibility, public-repo lock, privacy exclusions, telemetry/network boundary (ADR 0008);
+- product versioning, tag/release workflow, artifacts/checksums or distribution version mapping (ADR 0009);
+- notes/local-log retention or history-rewrite policy (ADR 0010);
+- strict parsing, value-free diagnostics or secret-handling posture (ADR 0011);
+- testing layers, CI gates, live canary or credential policy (ADR 0012);
+- `init` safety/hook chaining or `doctor` diagnostic/repair boundaries (ADR 0013).
+
+If it is unclear whether a decision is expensive to reverse, flag it in the
+issue/PR for the maintainer to decide; do not silently skip the ADR step.
+
+## ADR format and rules
+
+- One Markdown file per decision: `NNNN-kebab-case-title.md`.
+- Keep a `Status:` line near the top (`Proposed`, `Accepted (YYYY-MM-DD)`,
+  `Superseded (YYYY-MM-DD)` / `Amended (YYYY-MM-DD)` as applicable).
+- Include context/problem, the decision (bulleted and specific), consequences
+  and a decision record with dates, issue/PR references and links to the
+  detailed topic docs.
+- Link detailed docs; avoid copying whole tables or implementation mechanics
+  into the ADR.
+- Never rewrite an accepted ADR to silently change a past decision. Record a
+  dated amendment in the same file or add a new superseding ADR and mark the old
+  one accordingly.
+- Update this index and cross-reference the ADR from the relevant topic doc when
+  adding or amending one.
+- ADR recording is a review check: a PR that changes accepted behavior,
+  compatibility, security/privacy posture or an accepted limitation must add or
+  amend an ADR or explain why no durable decision changed.

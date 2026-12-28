@@ -1,7 +1,8 @@
 # Capture evaluation: SpecStory vs Entire vs own parsing
 
 *Evaluation for issue #3, evidence checked 2026-12-26. Decision recorded in
-[ADR 0002](adr/0002-capture-integration.md), **Accepted 2026-12-26**. This
+[ADR 0002](adr/0002-capture-integration.md), **Accepted 2026-12-26**, amended
+2026-12-28 for image policy and dependency shape. This
 document does not start capture implementation.*
 
 ## Recommendation in brief
@@ -495,11 +496,15 @@ Alternatives considered:
    acceptable in the review table or needs a fallback.
 4. Confirm how `init` documents the dev-container mount + `--user-data-dir`
    for VS Code Copilot on a Windows host.
-5. Confirm the image policy: SpecStory's `SessionData` has no image type
-   (nothing to store); the mapper must reject/drop any binary field and
-   record that images are not captured (never store raw image data).
-6. Decide whether to depend on `betterleaks` (MIT) for the known-format
-   tier of our own redaction layer or write detectors in-house.
+5. Confirmed (2026-12-28): image policy recorded in the
+   [ADR 0002 amendment](adr/0002-capture-integration.md#amendments) —
+   SpecStory's `SessionData` has no image type (nothing to store); the mapper
+   must reject/drop any binary field and record that images are not captured
+   (never store raw image data).
+6. Resolved (2026-12-28): the redaction engine remains hand-rolled; `betterleaks`
+   v2 and `goredact` v0.5.0 did not pass the redaction corpus (see
+   [ADR 0003](adr/0003-redaction-security-model-and-immutable-floor.md)).
+   ADR 0002 still permits sensible dependency choices for future integration.
 
 ## 14. Decision status
 

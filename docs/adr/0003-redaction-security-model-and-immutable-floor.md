@@ -1,0 +1,135 @@
+# ADR 0003: Redaction security model and immutable built-in floor
+
+Status: Accepted (2026-12-28)
+
+## Context
+
+Prompts routinely contain passwords, API keys, connection strings and sensitive
+usernames. Anything written into a repository should be treated as permanent:
+git notes are mutable at the tip, but old versions persist in history and in
+every clone, and anyone who can read the repository can read its prompt logs.
+A redaction miss is therefore a credential leak into git history (issues #1,
+#13, #30).
+
+Issue #1 built a synthetic redaction corpus and evaluated the engine against
+real secret-bearing shapes and near-misses. Issue #14 added custom rules for
+team- and organization-specific patterns. Issue #28 established that no
+configuration layer can disable or weaken built-in redaction. The detailed
+mechanics live in [redaction-rules.md](../redaction-rules.md),
+[architecture.md](../architecture.md) §2, [schema-proposal.md](../schema-proposal.md)
+§4.1/D9, and [SECURITY.md](../../SECURITY.md).
+
+## Options considered
+
+- **Skip or defer redaction, or store raw prompts behind a quarantine** —
+  rejected. A held/raw prompt is still a stored secret; over-redaction costs
+  review detail, while under-redaction leaks a credential.
+- **Rely on a third-party redaction library alone** — rejected. `betterleaks`
+  v2 and `goredact` v0.5.0 did not pass the corpus (63/242 and 35/242 caught);
+  typing requirements were dropped for library consideration, and the
+  hand-rolled deterministic engine was retained.
+- **Per-machine environment-pointer custom rules** — rejected as the
+  load-bearing mechanism. A machine without the variable has weaker redaction
+  and reviewers cannot see which rules were in force (see
+  [redaction-rules.md](../redaction-rules.md)).
+- **Executable plugins in rules files** — rejected for v1. Custom layers are
+  declarative JSON regexps only; no code execution, no YAML.
+
+## Decision
+
+### Capture-time, deterministic, never store raw
+
+- Redaction runs at capture time, before anything is written anywhere. Only the
+  redacted prompt exists; raw prompt text is never persisted. If redaction
+  cannot run at all, warn loudly and attach nothing — never store raw.
+- The engine is deterministic with three tiers, all of which redact: known
+  formats, context keywords (for example `PASSWORD=...`, "the password is…"),
+  and entropy-only opaque strings.
+- **Recall over precision.** Over-redacting SHAs, UUIDs or public certificates
+  is acceptable loss; a false negative means credential rotation.
+- **Aggressive, no quarantine.** There are no confidence thresholds and no held
+  entries. A commit never blocks and push never blocks: the entry attaches,
+  warnings are value-free, and if redaction fails nothing is attached.
+- Placeholders are typed inline text `[REDACTED:<type>]` where a type is cheaply
+  distinguishable; generic `[REDACTED:secret]` is accepted otherwise. No raw
+  value, partial value or ciphertext is stored in or alongside a placeholder.
+  Placeholders are atomic and idempotent, and the engine keeps a bounded
+  fixpoint. Upstream rule ids are never copied as a second placeholder syntax.
+
+### Test corpus and defense in depth
+
+- The redaction corpus is synthetic-only: secret-bearing prompts in every shape
+  people paste them (bare passwords, `.env` dumps, JSON config, curl headers,
+  base64, tool output echoing environment variables) plus near-misses as
+  acceptable-loss cases.
+- Every redaction miss found in the wild becomes a permanent corpus case. The
+  corpus catch-rate report runs in CI; the trusted threshold is the
+  maintainer's decision and is not auto-invented.
+- Defense in depth: capture-time redaction, a second independent scan at push
+  time, a review-time sensitive-information check, and server-side secret
+  scanning as a backstop. Audit output records that something was redacted and
+  its type — never the value. Findings and reviews never quote a secret: type
+  and location only, with private reporting via `SECURITY.md` and
+  rotate-and-scrub.
+- Non-English redaction is an accepted limitation documented for users; custom
+  layers are the supported mitigation.
+
+### Immutable built-in floor and additive custom layers
+
+- Built-in rules are compiled into the binary, always run, and cannot be
+  disabled, bypassed, reordered or weakened by config, repo rules, org rules or
+  policy. Overlaps always resolve in favour of built-ins, and custom matches
+  never span or mangle an existing placeholder.
+- Custom layers are **additive only**, applied after built-ins in this order:
+  1. committed repo rules at the repository root, `.promptreceipts-rules.json`;
+  2. an org rules include declared by a committed pointer `orgRules` in
+     `.promptreceipts.json` (`source`, repo-relative `path`, full 40-hex
+     `commit`, `sha256:<64 hex>`), fetched and verified by `init` into a
+     per-clone common-git-dir cache;
+  3. a local debugging-only `PROMPTRECEIPTS_RULES_FILE` override.
+- Rules files are strict declarative JSON (`promptreceipts-rules/0.1`): unknown
+  fields and duplicate keys are rejected, size/rule/pattern limits are bounded,
+  patterns are Go RE2 and reject empty matches, validation probes reject
+  match-everything rules (match-nothing is advisory), and
+  `promptreceipts rules test` validates a file.
+- Org rules are pinned and content-addressed: full commit and exact-file sha256
+  are verified on fetch and at runtime, credentials/userinfo/query/fragment and
+  remote-helper forms are rejected in `source`, and the fetch uses the
+  developer's existing git credentials with no shell and bounded timeouts.
+- Fail loud, never silent: missing, stale, digest-mismatched or invalid org
+  rules warn loudly (`ORG REDACTION RULES ARE NOT IN FORCE`) and valid lower
+  layers still run; `init` stays warn-only on fetch failure and removes stale
+  cache; hooks never fetch and never block. Rules files are themselves
+  sensitive review artifacts, especially in public repositories.
+- Image/binary fields are never captured or stored; see the ADR 0002 amendment
+  and [capture-evaluation.md](../capture-evaluation.md).
+
+## Consequences
+
+- Redaction behavior is identical everywhere and security-critical version
+  upgrades remain reviewed PRs in consuming repos (ADR 0001).
+- Over-redaction is expected; prompts remain usable for review signal without
+  ever storing raw values.
+- Custom rules can only increase redaction; org-wide patterns belong in a
+  private org repository rather than a public repo rules file.
+- Redaction failures degrade to "no log attached" with loud value-free
+  warnings, never to raw data storage.
+- Capture implementation remains future work; its mappers must produce only
+  redacted fields and must run this redaction layer before emitting entries.
+
+## Decision record
+
+- Status: **Accepted** (2026-12-28), consolidating decisions dated 2026-12-24
+  (redaction categories, typed placeholders, test bar), 2026-12-25 (aggressive
+  all-tier redaction, no quarantine, recall over precision), 2026-12-26
+  (capture-time review expectations, issue #1 / PR #16, V1 placeholder
+  approval), 2026-12-27 (issue #14 custom additive layers / PR #23; D9 typed
+  placeholders only where cheap; issue #28 immutable security floor; #30
+  trust-signal docs), and issue #30 non-English limit.
+- Evidence: issues #1, #14, #28, #30; PRs #16, #23, #32, #37; detailed docs
+  linked above.
+- Related: [ADR 0002](0002-capture-integration.md) (redaction runs on captured
+  session data; never trust the borrowed layer alone),
+  [ADR 0004](0004-prompt-log-schema-and-versioning.md),
+  [ADR 0007](0007-layered-configuration-and-org-policy.md),
+  [ADR 0011](0011-strict-parsing-and-value-free-diagnostics.md).

@@ -5,7 +5,8 @@ configuration document: the settings table below is generated from the
 single source of definitions in `internal/config` and a drift test keeps this
 document and the code defaults identical. Related: [architecture.md](architecture.md),
 [transport.md](transport.md), [redaction-rules.md](redaction-rules.md) and
-[init-design.md](init-design.md).*
+[init-design.md](init-design.md). Recorded in
+[ADR 0007](adr/0007-layered-configuration-and-org-policy.md).*
 
 Behavior settings control how promptreceipts behaves under some conditions —
 time windows, hard timeouts, truncation length, retention and similar policy

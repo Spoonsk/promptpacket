@@ -2,7 +2,8 @@
 
 *Status: layers 1–3 are the required PR gate in CI; layer 4 is an optional,
 secret-gated live canary (issue #11). See [canary.md](canary.md) for the live
-canary variables, credentials and cleanup behaviour.*
+canary variables, credentials and cleanup behaviour. Recorded in
+[ADR 0012](adr/0012-testing-and-canary-strategy.md).*
 
 ## Four layers
 

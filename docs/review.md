@@ -4,7 +4,8 @@
 binary, `init` installs it version-pinned (opt-out), and
 `promptreceipts review-table` deterministically renders the prompt/model table
 and explicit review states from the extractor output. Prompt review remains
-advisory: it never blocks a PR and never replaces code review.*
+advisory: it never blocks a PR and never replaces code review. Recorded in
+[ADR 0006](adr/0006-advisory-review-model-and-skill-pipeline-split.md).*
 
 ## Deterministic inputs
 
