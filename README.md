@@ -37,7 +37,10 @@ typed opt-in for public or unknown-visibility repos), manages `reviewSkill` in
 fetches/pins an optional org rules include and pinned `orgPolicy` behavior
 policy, and installs the embedded, version-stamped review skill into supported
 harnesses (opt-out); `config` shows effective behavior settings with their
-source layer and org policy state; `extract` reads the prompt log for a commit
+source layer and org policy state; `doctor` diagnoses why a prompt log was not
+attached (read-only by default, safe reversible `--fix` repairs for hooks and
+per-clone notes wiring; it reports capture honestly as not implemented yet);
+`extract` reads the prompt log for a commit
 range, `review-table` renders the prompt/model table and explicit review states,
 `rules` validates and tests custom redaction rules files, and `hook` is the
 internal hook entry point the installed shims call. `capture` and `redact` are still stubs that report their planned purpose
@@ -46,7 +49,8 @@ and exit without doing work; there is no installable package or release yet. See
 redaction policy and its test corpus, git-notes transport, PR presentation, and
 the review step. Transport mechanics are documented in
 [docs/transport.md](docs/transport.md), the review skill and deterministic
-review table in [docs/review.md](docs/review.md), and behavior settings,
+review table in [docs/review.md](docs/review.md), doctor diagnostics and exit
+codes in [docs/doctor.md](docs/doctor.md), and behavior settings,
 layers/precedence and org policy bounds/locks in
 [docs/configuration.md](docs/configuration.md). For the planned setup flow see
 [docs/init-design.md](docs/init-design.md); for versioning and releases see
@@ -77,6 +81,13 @@ network traffic is the git/forge traffic your configured workflow requires:
   unrecognized remotes are unknown (treated as public).
   This check runs on every `init`, including `--dry-run`, and never sends
   prompt data.
+- **`doctor` visibility check** — `doctor` runs the same read-only best-effort
+  visibility query with the effective `visibilityCheckTimeoutSeconds` and the
+  same optional tokens, only to compare it with the committed public-repo
+  acknowledgment. It sends the repository or project path only, never prompt
+  data, never writes an acknowledgment, and offline/timed-out/unknown is
+  treated as public. The other doctor checks are local reads only; `doctor`
+  never fetches org rules/policy (refresh stays in `init`).
 - **`init` org rules / org policy fetch** — only when the committed `orgRules`
   or `orgPolicy` pointer is configured and the per-clone cache does not already
   match the pin, `init` runs `git fetch` against the configured source using
@@ -123,7 +134,8 @@ go test ./...
 
 `init` (git-notes wiring, hooks, public-repo lock, `reviewSkill` config,
 review skill and redaction-layer/org-policy validation and pinning), `config`
-(effective settings and source layers), `rules` (rules-file validation/test),
+(effective settings and source layers), `doctor` (read-only diagnostics with
+safe reversible `--fix` repairs), `rules` (rules-file validation/test),
 `extract`, `review-table` and `hook` are implemented; `capture` and `redact` are
 still stubs that print their planned purpose and exit without doing work. CI
 builds, vets and tests on Linux and Windows and cross-compiles static
@@ -275,6 +287,47 @@ per-clone fetch refspec, rewrite configuration and warn-only hooks (details in
 - **Size and growth:** typical note size per commit and expected
   `refs/notes/promptreceipts` growth for a busy repository are documented in
   [docs/transport.md](docs/transport.md#note-size-and-growth).
+
+## Diagnosing a missing prompt log (`doctor`)
+
+When no prompt log is attached, `promptreceipts doctor` checks each existing
+link and names the broken one in plain language: git hooks installed and
+chained (with the stamped binary path present and runnable), per-clone
+git-notes configuration (fetch refspec, `notes.rewriteRef`, `notes.rewriteMode`),
+redaction layers (built-in, committed repo rules, org rules cache, local debug
+override), configuration (effective settings/source layers, org policy state,
+invalid values/policy conflicts), the last commit (note/trailer presence and
+hash consistency, pending spool) and the public-repo acknowledgment against
+best-effort detectable visibility:
+
+```bash
+promptreceipts doctor          # read-only plain-language diagnosis
+promptreceipts doctor --json   # structured report (promptreceipts-doctor/0.1)
+promptreceipts doctor --fix    # safe, reversible, announced repairs
+```
+
+- **Exit codes:** `0` healthy, `1` degraded (warnings only), `2` usage errors
+  (unchanged CLI convention), `3` broken (a link that prevents prompt logs
+  attaching or invalid committed configuration/acknowledgment; also not inside
+  a git work tree).
+- **Read-only by default.** `--fix` applies only safe, reversible repairs:
+  reinstall/repair managed hooks (existing user hooks preserved and chained) and
+  rewire per-clone git notes configuration. The repair steps never use the
+  network (no org rules/policy fetch; the read-only visibility check above
+  still runs during diagnosis), never write committed config, org caches,
+  review skill files, public-repo acknowledgment or visibility state, and never
+  change prompt data, the spool, notes or history. Each repair is announced and
+  numbered; reruns are idempotent.
+- **Value-free:** doctor never prints prompt content, entry content, secrets,
+  credentials or rules patterns; pending spool entries and notes are counted or
+  field-validated only.
+- **Capture is still a stub:** doctor reports honestly that capture integration
+  is not implemented yet and lists the deferred capture-dependent checks
+  (harness session locations, recent sessions, capture watermark state,
+  staleness cutoff excluding everything, stale-watermark fixture). Pending spool
+  validity/count and the effective `attachStaleWindowDays` setting are shown.
+  Full check details, JSON shape, visibility behavior and test fixtures are in
+  [docs/doctor.md](docs/doctor.md).
 
 ## Review skill and review table
 

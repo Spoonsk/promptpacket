@@ -19,7 +19,11 @@ obligations; issue #27 stays open for capture incremental watermark
 implementation and Windows work-machine latency), and PR presentation pipelines
 are copy-and-own examples under [`examples/`](../examples/README.md). This
 document describes the shipped mechanics, the local input path used until
-capture lands, and the verified rewrite/squash behaviour.*
+capture lands, and the verified rewrite/squash behaviour.
+`promptreceipts doctor` diagnoses why a prompt log was not attached across the
+hooks, per-clone notes config, redaction/configuration layers, last commit and
+public-repo acknowledgment (read-only by default, safe reversible `--fix` for
+hooks/notes wiring); see [doctor.md](doctor.md).*
 
 ## What travels where
 

@@ -133,7 +133,7 @@ var settingDefs = []SettingDef{
 		Max:        300,
 		Unit:       "seconds",
 		Layers:     "default, repo, machine, org-policy",
-		Effect:     "HTTP timeout for init's best-effort forge visibility check; timeout or error maps to unknown visibility (treated as public).",
+		Effect:     "HTTP timeout for init's (and doctor's) best-effort forge visibility check; timeout or error maps to unknown visibility (treated as public).",
 		Tradeoff:   "Shorter fails closed to unknown/public faster; longer waits for slow forge APIs.",
 	},
 	{
