@@ -345,6 +345,44 @@ func TestInitConfigPreservesOtherFieldsAndRequiresValidJSON(t *testing.T) {
 	}
 }
 
+func TestInitValidatesInjectedVersionBeforeWiring(t *testing.T) {
+	repo := newTempRepo(t)
+	exe := filepath.Join(t.TempDir(), "promptreceipts")
+	if err := os.WriteFile(exe, []byte("placeholder"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"1.2.3", "v01.2.3", "v0.1.0+build", "v0.1", "main"} {
+		_, err := Init(repo, Options{Executable: exe, Version: bad})
+		if err == nil {
+			t.Errorf("Init with version %q = nil error, want invalid product version", bad)
+			continue
+		}
+		if !strings.Contains(err.Error(), "invalid product version") {
+			t.Errorf("Init with version %q error = %q, want invalid product version", bad, err)
+		}
+		if strings.Contains(err.Error(), bad) {
+			t.Errorf("Init with version %q error echoes input: %q", bad, err)
+		}
+	}
+	if _, ok := readSkill(t, repo.Root, skill.Harnesses[0].RelativePath); ok {
+		t.Error("invalid version still installed a review skill")
+	}
+	if _, err := os.Stat(filepath.Join(repo.Root, repoConfigFile)); !os.IsNotExist(err) {
+		t.Errorf("invalid version still wrote .promptreceipts.json (err=%v)", err)
+	}
+
+	res, err := Init(repo, Options{Executable: exe, Version: "dev", AcceptPublicRepo: acceptFor(repo)})
+	if err != nil {
+		t.Fatalf("Init with dev version: %v", err)
+	}
+	if !res.ReviewSkillEnabled || res.ReviewSkillVersion != "dev" {
+		t.Errorf("dev init result = enabled %v version %q, want enabled dev", res.ReviewSkillEnabled, res.ReviewSkillVersion)
+	}
+	if data, ok := readSkill(t, repo.Root, skill.Harnesses[0].RelativePath); !ok || !skill.ContentMatches(data, "dev") {
+		t.Errorf("dev init did not install a dev-stamped review skill (ok=%v)", ok)
+	}
+}
+
 func TestInitDryRunPlansConfigAndSkillWithoutWriting(t *testing.T) {
 	repo := newTempRepo(t)
 	exe := filepath.Join(t.TempDir(), "promptreceipts")

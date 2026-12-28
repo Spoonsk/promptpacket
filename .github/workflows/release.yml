@@ -26,6 +26,7 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      # Shared Go guardrail (internal/version) is the single source of truth for release tags.
       - name: Validate release tag
         shell: bash
         run: |
@@ -34,11 +35,7 @@ jobs:
             echo "release workflow requires a tag ref, got '${REF_TYPE:-unknown}'" >&2
             exit 1
           fi
-          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "invalid release tag '$TAG': expected vMAJOR.MINOR.PATCH[-PRERELEASE]" >&2
-            exit 1
-          fi
-          echo "Validated release tag: $TAG"
+          go run ./cmd/release-tag "$TAG"
 
       - name: Build static release binaries
         shell: bash
