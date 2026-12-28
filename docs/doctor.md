@@ -165,7 +165,6 @@ untrusted values or credentials.
   ],
   "deferred": []
 }
-}
 ```
 
 `checks` always appears in the order `hooks`, `git-notes-config`, `capture`,

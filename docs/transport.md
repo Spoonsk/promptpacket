@@ -284,13 +284,16 @@ no session history rescan runs on the commit path.
 - **`commit-msg`:** rule-layer filesystem reads plus one
   `git rev-parse --git-common-dir` lookup; hook-time capture (registered
   providers—OpenCode read-only SQLite metadata/new rows and Copilot workspace
-  storage stat/list with watermark skip; session/workspace metadata reads are
-  size-bounded, Windows UNC/device paths are rejected, SQLite uses a 1s busy
-  timeout and the hook context; redaction over prompts and a bounded reasoning
+  storage stat/list with watermark skip; Copilot session/workspace metadata
+  reads are byte-capped, OpenCode SQLite queries are bounded by hook context,
+  1s busy timeout and incremental cursors (not a per-row byte cap), Windows
+  UNC/device paths are rejected; redaction over prompts and a bounded reasoning
   suffix; opaque watermark validation/merge; atomic pending merge and watermark
-  write only after the merge); pending-spool read/parse (bounded; tens of
-  entries); #26 filters in memory; validation + built-in/custom redaction over
-  prompt kilobytes; branch attribution (below);
+  write only after the merge); pending-spool read/parse in the capture write
+  path is byte-bounded, while the transport hook reader is bounded by the hook
+  timeout/spool-size contract rather than a byte cap (tens of entries); #26
+  filters in memory; validation + built-in/custom redaction over prompt
+  kilobytes; branch attribution (below);
   up to two `git config --get core.commentString` / `core.commentChar` lookups
   when pending entries normalize; one `git interpret-trailers` run reading the
   candidate message from stdin; one message-file write only after success.
@@ -330,15 +333,19 @@ no session history rescan runs on the commit path.
   can hold megabytes of full reasoning; capture redacts only a bounded suffix
   when a positive `reasoningTailLength` is configured, with the documented
   long-secret-straddling-cut residual in
-  [configuration.md](configuration.md#canonical-settings-table)). Local file
-  reads are capped (Copilot session file 32 MiB, `workspace.json` 1 MiB,
-  `.code-workspace` 4 MiB, pending spool 32 MiB, watermark 16 MiB); oversized
-  Copilot session files are skipped with a value-free missing-log warning.
+  [configuration.md](configuration.md#canonical-settings-table)). Capture-side
+  local file reads are capped (Copilot session file 32 MiB, `workspace.json`
+  1 MiB, `.code-workspace` 4 MiB, capture pending-spool read 32 MiB, capture
+  watermark 16 MiB); oversized Copilot session files are skipped with a
+  value-free missing-log warning. OpenCode SQLite message/part queries have no
+  per-row byte cap; they are bounded by the hook query context, the 1s SQLite
+  busy timeout and incremental per-conversation cursors. The transport hook's
+  pending-spool reader (`internal/transport/pending.go`) is not byte-capped; it
+  is bounded by the hook timeout/spool-size contract (tens of spool entries).
   Windows UNC/device paths (`\\...`, `//...`, `\\?\...`, `\\.\...`) are
   rejected before any filesystem access for session, workspace and evidence
-  paths. SQLite uses a 1s busy timeout and query contexts so a locked database
-  fails into a warn-only missing log rather than stalling. There is one local
-  exclusion-config call per hook, one single-commit `rev-list`, no commit
+  paths. There is one local exclusion-config call per hook, one
+  single-commit `rev-list`, no commit
   history traversal, no total session-history rescan and no network. The
   measured small-to-large fixture delta above is what the #25/#26 guards and
   rule layers cost with all of them active; live hook-time capture timing on
@@ -411,13 +418,13 @@ no session history rescan runs on the commit path.
   timeout or leaving goroutines/processes.
 - **Documented limitations:** the commit itself has already succeeded (or
   continues) and cannot be rolled back; timeout cancellation is observed at
-  the next checkpoint or git process kill, so a single bounded local file
-  read, SQLite busy wait (1s cap), regex call or provider blocking read can
-  finish before the hook returns (bounded in practice by the fixed caps above,
-  tens of spool entries, prompt kilobytes and this worktree's reflog; "stops
-  promptly" means no further phases run after the timeout is observed, not
-  preemptive interruption mid-syscall/mid-regex); a timeout after the note
-  commit point
+  the next checkpoint or git process kill, so a single local file read,
+  SQLite busy wait (1s cap), regex call or provider blocking read can
+  finish before the hook returns (bounded in practice by the capture byte
+  caps above where they apply, the transport spool-size contract/tens of spool
+  entries, prompt kilobytes and this worktree's reflog; "stops promptly" means
+  no further phases run after the timeout is observed, not preemptive
+  interruption mid-syscall/mid-regex); a timeout after the note commit point
   leaves the note attached; a timeout while `git notes add` is in flight may
   leave no new note, or rarely its atomic ref update may have already landed
   when the kill fires, and a forcibly killed git process can rarely leave a
@@ -698,9 +705,11 @@ implements these obligations:
   dedupe). Pending entries are validated and merged preserving existing spool
   entries; a corrupt/invalid existing spool is left untouched and warned.
   OpenCode SQLite reads use `mode=ro` and a read-only connection (verified not
-  to modify the database); local reads are size-bounded and Windows UNC/device
-  paths are rejected. Covered by `internal/capture` tests and the CLI E2E hook
-  test.
+  to modify the database); Copilot session/workspace reads and capture-side
+  pending/watermark reads are byte-bounded, while OpenCode SQLite queries are
+  bounded by query context/busy timeout and incremental cursors; Windows
+  UNC/device paths are rejected. Covered by `internal/capture` tests and the
+  CLI E2E hook test.
 - **Capture-time branch stamping (`branchBasis: "capture"`) remains future
   work:** capture does not watch/persist at prompt time; attach-time reflog
   attribution still stamps the branch as documented below.

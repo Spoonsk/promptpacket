@@ -110,14 +110,16 @@ The `commit-msg` and `post-commit` hooks, hook-time `capture`, `redact`,
 `config`, extraction, `review-table` and `rules` run locally without network
 access (org rules and org policy are served from per-clone caches; refresh
 stays in `init`; capture reads local OpenCode SQLite and VS Code workspace
-storage read-only with no analytics/cloud/telemetry; session reads are
-size-bounded and Windows UNC/device paths are rejected before filesystem
-access). Commit hooks are bounded by the configured hook timeout
+storage read-only with no analytics/cloud/telemetry; Copilot session files and
+workspace metadata are byte-capped, OpenCode SQLite queries are bounded by
+query context/1s busy timeout/incremental cursors rather than a per-row byte
+cap, and Windows UNC/device paths are rejected before filesystem access).
+Commit hooks are bounded by the configured hook timeout
 (`hookTimeoutSeconds`, built-in default 5s): timeout cancellation is
-cooperative at checkpoints between bounded local reads and for child git
-processes (a blocking local filesystem/SQLite call finishes or hits its own
-bound before the hook stops — not preemptive mid-syscall); a stuck hook warns
-once and exits 0 rather than stalling the commit
+cooperative at checkpoints between local file/SQLite reads and child git
+processes (byte-capped reads, the SQLite busy timeout/query context, or a
+blocking call can finish before the hook stops — not preemptive mid-syscall); a
+stuck hook warns once and exits 0 rather than stalling the commit
 ([docs/transport.md](docs/transport.md#hard-internal-commit-path-timeout)). The
 `promptreceipts capture --json` (`promptreceipts-capture/0.1`) and
 `promptreceipts redact --json` (`promptreceipts-redact/0.1`) report shapes are

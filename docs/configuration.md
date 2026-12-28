@@ -195,7 +195,7 @@ canonical settings table and do not use environment overrides):
   missing-log warning (capture never silently passes). Windows UNC/device
   paths (leading `\\`/`//`, including `\\?\`) are rejected for session,
   workspace and evidence paths before any filesystem access; only local paths
-  are accepted. Session-file reads are size-bounded (see fixed constants below)
+  are accepted. Copilot session-file reads are size-bounded (see fixed constants below)
   so a malformed/oversized file cannot unbounded the commit path. `promptreceipts init`
   itself does not write this key; set it per clone inside the container/remote
   checkout.
