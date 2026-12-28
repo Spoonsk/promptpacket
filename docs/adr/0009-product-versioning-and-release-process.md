@@ -46,9 +46,9 @@ first live release were implemented in #47/#48/#49 with `v0.1.0` published
   stable tags never publish as prerelease.
 - **Tag vs distribution version:** git tags, release pages, asset names and
   the binary keep the leading `v` (`promptpacket --version` prints
-  `promptpacket v0.1.0`; source builds print `promptpacket dev`).
-  Wrapper/package/distribution versions are the tag minus `v` (`v0.1.0` ->
-  `0.1.0`, `v0.2.0-rc.1` -> `0.2.0-rc.1`), and must stay in parity with the
+  the tag, for example `promptpacket v0.2.0`; source builds print `promptpacket dev`).
+  Wrapper/package/distribution versions are the tag minus `v` (`v0.2.0` ->
+  `0.2.0`, `v0.2.0-rc.1` -> `0.2.0-rc.1`), and must stay in parity with the
   matching release tag and binary. Users pin exact versions per repo and
   upgrade via reviewed PRs; never a global install.
 

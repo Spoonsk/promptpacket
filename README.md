@@ -232,12 +232,13 @@ spool; `redact` redacts stdin; `rules` validates/tests rules files; and
 
 ## Installing a release binary
 
-Post-rename releases start at `v0.2.0` and are published on the
+Tagged releases are published on the
 [GitHub Releases page](https://github.com/Spoonsk/promptpacket/releases) as
 six static (`CGO_ENABLED=0`) binaries — linux, darwin (macOS) and windows on
-amd64 and arm64 — plus `SHA256SUMS`. The prior `v0.1.0` release predates the
-rename and is incompatible; do not install it. The examples below use
-`v0.2.0` as the exact release tag to pin.
+amd64 and arm64 — plus `SHA256SUMS`. Post-rename releases start at `v0.2.0`;
+the prior `v0.1.0` release predates the rename and is incompatible; do not
+install it. The examples below use `v0.2.0` as the next release tag
+placeholder; replace it with the exact tag you are pinning.
 
 ### Release artifacts
 
