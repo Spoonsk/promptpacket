@@ -15,7 +15,11 @@ the pinned `orgPolicy` include fetch/pin into a common git dir cache are
 implemented too; see [redaction-rules.md](redaction-rules.md) and
 [configuration.md](configuration.md). Wrapper/pin
 installation, ecosystem detection and the remaining repository config pin
-fields remain planned; `init` reports those parts as unimplemented. Items under
+fields remain planned; `init` reports those parts as unimplemented. Trust
+boundaries are recorded in [ADR 0013](adr/0013-init-and-doctor-trust-boundaries.md)
+(public lock in [ADR 0008](adr/0008-privacy-visibility-and-network-boundary.md),
+configuration in [ADR 0007](adr/0007-layered-configuration-and-org-policy.md)).
+Items under
 [Open questions](#open-questions) are not decided unless noted.*
 
 ## Purpose

@@ -1,0 +1,154 @@
+# ADR 0004: Prompt-log schema and independent schema versioning
+
+Status: Accepted (2026-12-28)
+
+## Context
+
+Notes outlive binaries: a commit attached by one tool version may be read by a
+newer clone, a team member on a different pinned release, concatenated notes,
+or extracted long after the writer changed. The normalized schema therefore has
+to be derived from capture-source overlaps and remain self-describing per entry
+rather than per note or binary release (issue #2, [schema-proposal.md](../schema-proposal.md)).
+The product version (ADR 0009) and the log schema version are separate.
+
+The schema decisions in issue #2 were escalated as disagreements D1–D12 and
+decided by the maintainer on 2026-12-27; D13 (branch attribution, issue #25) was
+accepted on 2026-12-27 and bumped the writer schema to
+`promptreceipts-log/0.2`. The detailed field rules, source comparison tables and
+evidence live in [schema-proposal.md](../schema-proposal.md).
+
+## Decision
+
+### Entry as the unit; self-describing log container
+
+- One **entry** is one prompt event in one conversation. The log container is a
+  minimal JSON document `{"entries":[...]}`; each entry carries its own
+  `schemaVersion`. A separate envelope version is deliberately not introduced:
+  per-entry versioning is the compatibility unit.
+- Core fields are redacted `prompt`, `model`, `conversation`, `sequence`,
+  `timestamp`, `entryId` and `schemaVersion`. Optional fields are populated
+  only when the capture source exposes them cheaply, never block capture,
+  commit or review.
+- Conversation identity is `(source, native session id)`, never derived from
+  branch, worktree, commit, PR or repository. Entry identity and de-duplication
+  use the full triple `(conversation.source, conversation.id, entryId)`.
+- Ordering inside a conversation is `sequence`-primary (source conversation
+  order); timestamps never re-sort entries. Timestamps are RFC 3339 UTC with
+  source precision; when a timestamp is not the prompt's own it is flagged with
+  `timestampBasis` (`prompt`/`exchange`/`checkpoint`). Cross-note reads
+  de-duplicate keeping the first chronological occurrence and group/order by
+  conversation and sequence.
+
+### Two independent versions and compatibility rules
+
+- Product version: one semver for binary, wrappers, skill and config pin (ADR
+  0009). Log schema version: `<name>/<major>.<minor>` per entry; current writer
+  is `promptreceipts-log/0.2`.
+- Readers accept legacy `promptreceipts-log/0.1` and `promptreceipts-log/0.2`
+  without warning; old 0.1 logs have no branch fields and render no Branch
+  column. Readers read each entry by its own `schemaVersion` because entries
+  from several binary versions can coexist.
+- While in `0.x`, **both** breaking schema changes and non-breaking
+  optional-additive changes bump the MINOR schema version (the latter for
+  explicit provenance). Unknown optional fields inside a known minor are
+  ignored, never errors; missing optional fields are never errors.
+- Unknown/newer entry schema versions are not dropped silently and do not crash:
+  readers render the fields they recognise and surface a visible warning that
+  the entry is newer than the reader (schema/skill drift must not break review
+  silently). Once schema 1.0 is reached, normal major/minor rules apply.
+- Old notes keep the schema version they were written with forever. Schema
+  changes are recorded in product release notes; there are no separate
+  schema-version tags or releases.
+
+### Recorded field decisions (D1–D13)
+
+- **D1 model identity:** unresolved models are acceptable; the raw id is always
+  stored (`rawId`), with `unresolved: true` and the raw id in `name` when no
+  human-readable mapping exists. Never invent a model name or version.
+- **D2 granularity:** model is recorded per message/step; `model` is the first
+  responding model for display and `messageModels` keeps the ordered per-message
+  sequence when exposed.
+- **D3 reasoning effort:** absent until a source exposes an authoritative effort
+  value; never inferred from model name or variant.
+- **D4 reasoning tail:** only cheaply available decoded non-empty reasoning text;
+  redact the full reasoning text in memory first, then keep the last ~180
+  characters (`reasoningTailLength`, configurable); omit encrypted-only or
+  opaque-only reasoning. Visible narration may populate the tail but is not
+  represented as hidden reasoning.
+- **D5 files changed:** per-entry `filesChanged` means written/edited/created/
+  deleted files in response to the prompt, repo-relative when the workspace root
+  is known; read path hints do not qualify; Entire's session-level list is
+  conversation-scope and marked as such, not repeated per entry.
+- **D6 usage:** only unambiguous normalized fields (`inputTokens`,
+  `outputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `reasoningTokens`),
+  per source, never zero-filled or summed across incompatible granularities;
+  cost stays out of v1.
+- **D7 ordering/timestamps:** sequence/narrative order is primary; timestamps
+  are RFC 3339 UTC with source precision and `timestampBasis` fallback visible;
+  local offsets are not stored.
+- **D8 absence:** omitted key means absent/not captured; never emit `null`;
+  emit zero/empty only when the source genuinely reports it; absence is never
+  an error or a blocker; the v1 optional-field list is closed and no
+  availability marker exists.
+- **D9 placeholders:** owned by the redaction policy (ADR 0003); typed only
+  where cheap, generic `[REDACTED:secret]` otherwise; upstream rule ids are
+  never a second placeholder syntax.
+- **D10 prompt level/orchestration:** default includes top-level/human prompts
+  only; deeper/nested orchestrator prompts stay excluded by default and may be
+  configurable later; keep optional `parentId`/`promptOrigin` metadata where
+  cheap and never invent links. Subagent/child conversations stay linked, not
+  merged.
+- **D11 prompt boundary:** user-typed natural-language prompts are the gold
+  standard; exclude tool results/calls, synthetic/compaction/idle/lifecycle/
+  warmup and tool-injected entries; `!` shell commands are not prompts;
+  agent-kicked prompts are excluded unless human isolation is not cheap, and
+  are labelled if included.
+- **D12 outcomes:** absent throughout v1; never back-filled from AI summaries or
+  turn-lifecycle status.
+- **D13 branch attribution:** optional per-entry `branch` and `branchBasis`
+  (`reflog` for attach-time correlation from this worktree's HEAD reflog,
+  `capture` reserved for future capture-time stamping, `unknown` as a
+  first-class explicit value). `unknown` requires `branch` absent; `branch`
+  without a non-unknown basis is invalid; `branch` is never `null`. Capture-time
+  stamping remains a capture obligation; attach-time mechanics are in ADR 0005.
+
+### Boundaries and validation
+
+- Mappers copy only the schema fields above: no raw prompt, raw reasoning, tool
+  inputs/outputs, full transcripts, or binary/image content. The mapper redacts
+  in memory before producing entries.
+- Schema validation is strict about core fields, enum values, timestamps and
+  branch shape, and errors are value-free (they never echo untrusted values).
+  Canonical note bytes are compact and stable; the trailer hash covers the exact
+  note-body bytes plus newline. Concatenated note containers are accepted.
+- Mapping per harness remains implementation work behind the capture interface
+  (ADR 0002); listed unverified field behaviours in
+  [schema-proposal.md](../schema-proposal.md) §8 are settled before locking
+  mapper behavior.
+
+## Consequences
+
+- Entries are self-describing across note boundaries, rewrites, squashes and
+  concatenated history; old logs remain readable without migration.
+- Schema evolution and product releases are independent; a product release can
+  carry schema changes, and old notes never require a schema migration.
+- Readers must keep a visible unknown-version warning path; silently dropping
+  newer entries is forbidden.
+- Capture mappers have a closed optional-field list for v1 and must not copy
+  extra transcript/image material; capture implementation remains future work.
+
+## Decision record
+
+- Status: **Accepted** (2026-12-28), consolidating: schema proposal from issue
+  #2 (PR #12); V1 versioning choices approved 2026-12-26 (`promptreceipts-log/0.1`,
+  optional-additive bump rule, generic placeholder) recorded with ADR 0002 in
+  PR #17; D1–D12 recorded 2026-12-27 (PR #18); D13 and 0.2 writer 2026-12-27
+  (issue #25, PR #33).
+- Evidence: issues #2, #25, #30; PRs #12, #17, #18, #33; implementation in
+  `internal/logschema`, `internal/transport`, `internal/extract`,
+  `internal/reviewtable`; [schema-proposal.md](../schema-proposal.md) §4–§10.
+- Related: [ADR 0002](0002-capture-integration.md),
+  [ADR 0003](0003-redaction-security-model-and-immutable-floor.md),
+  [ADR 0005](0005-git-notes-transport-and-commit-path-contract.md),
+  [ADR 0006](0006-advisory-review-model-and-skill-pipeline-split.md),
+  [ADR 0009](0009-product-versioning-and-release-process.md).

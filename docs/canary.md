@@ -7,7 +7,8 @@ later** decision. Repository secrets/variables are now configured: a
 the GitHub and Azure DevOps jobs, including the private org-rules fetch and
 redaction scenario. The first scheduled nightly firing remains to be observed.
 The PR gate is layers 1–3; see
-[integration-testing.md](integration-testing.md).*
+[integration-testing.md](integration-testing.md). Recorded in
+[ADR 0012](adr/0012-testing-and-canary-strategy.md).*
 
 ## What the canary exercises
 

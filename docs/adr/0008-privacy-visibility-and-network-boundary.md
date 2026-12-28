@@ -1,0 +1,116 @@
+# ADR 0008: Privacy, visibility, pollution exclusions and network boundary
+
+Status: Accepted (2026-12-28)
+
+## Context
+
+promptreceipts stores redacted prompt logs inside the repository (git notes),
+so anyone who can read the repository can read its prompts. Redaction reduces
+credential leakage but cannot eliminate it, and prompts are employee data as
+well as review evidence. Some sessions also contain unrelated conversation,
+other authors or orchestrated agent prompts. The tool must make visibility risk
+deliberate, keep unwanted conversations out of commits where possible, bound
+its network use, and never claim authorship it cannot prove.
+
+Detailed mechanics live in [architecture.md](../architecture.md) Design
+principles/Decisions, [init-design.md](../init-design.md) public-repository
+lock, [transport.md](../transport.md) pollution filters and
+[SECURITY.md](../../SECURITY.md). Decisions were recorded across 2026-12-24
+(visibility accepted), #13/#22 (public-repo lock), #26/#34 (pollution vectors 2
+and 5), #30/#32 (no-telemetry documentation) and #31 (retention as a privacy
+consideration, ADR 0010).
+
+## Decision
+
+### Prompt visibility and the public-repository lock
+
+- Anyone who can read the repository can read its prompt logs; prompts persist
+  in repo history and clones. Adopters must be ready for that; redaction is
+  critical and the accepted risk is stated in committed acknowledgment text.
+- `init` performs a best-effort forge visibility check (GitHub/Azure DevOps)
+  before applying planned actions. Only an explicit private answer maps to
+  `private`; public, offline, timeout, missing token, 403/404, internal,
+  conflicting, malformed or unrecognized-host outcomes are treated as
+  `public`/`unknown` and **unknown is treated exactly like public**.
+- A public or unknown-visibility repository requires an explicit typed
+  acknowledgment matching the displayed repository name:
+  `promptreceipts init --accept-public-repo owner/repo` (no environment or
+  alternate-flag bypass). The acknowledgment is committed in
+  `.promptreceipts.json` as `publicRepoAcknowledgment` (`acknowledged: true`,
+  matched repository, fixed risk text) so clones and reviewers see it. Private
+  repositories proceed without it. A malformed or mismatched acknowledgment
+  fails `init`; a valid matching acknowledgment lets later `init` runs proceed.
+- Visibility is checked only by `init`/`doctor`; hooks never call the network and
+  remain warn-only. A private→public visibility flip without re-running `init`
+  is a known documented gap; doctor reports it read-only and never writes an
+  acknowledgment.
+
+### Pollution exclusions and authorship limitation
+
+- All ten pollution vectors are classified in
+  [architecture.md](../architecture.md) and guarded or documented in ADR 0005.
+  The maintainer decisions for the two policy-sensitive vectors:
+  - **Vector 2 — unrelated chat in the same workspace:** local per-clone
+    exclusion via multivalue
+    `git config --local --add promptreceipts.excludeConversation <source>/<id>`.
+    Matching pending entries are skipped and intentionally dropped, warned with
+    count and source/id only (never prompt text), and the spool is consumed/
+    drained. The setting is local and cannot be committed, so every clone must
+    set it; attached prompts are published into repo history and readable by
+    anyone with repo read access. Authors may edit their own notes (trust-based,
+    not tamper-proof). Capture must also support opt-out/exclusion at capture
+    time and surface the permanence notice.
+  - **Vector 5 — other author / shared machine / pair session:** accepted and
+    documented limitation. Harness session data exposes no authoritative human
+    identity; committer/author authorship is **not claimed or verified** (agent
+    commits, pair sessions and shared accounts can share a session). Logs
+    record conversation `source`/`id` and optional `promptOrigin` only; no
+    author identity is inferred. Future capture may add an optional author field
+    only if a harness exposes it.
+- Other vector decisions (stale window 30 days default, orchestrator exclusion
+  by default, future-skew unknown branch, merge/auto-rewrite skips, spool
+  isolation/dedupe and accepted residuals/capture obligations) are recorded in
+  ADR 0005 and [architecture.md](../architecture.md).
+- Custom rules files and committed config are review artifacts; rule patterns
+  can reveal internal formats, and org-wide rules belong in private repos
+  (ADR 0003). Findings and reviews never quote a secret/prompt value; suspected
+  leaks use the private `SECURITY.md` path with type/location only and
+  rotate-and-scrub.
+
+### No telemetry and bounded network surface
+
+- No analytics, crash reporting, phone-home or telemetry of any kind.
+- The complete network call sites are: `init`'s best-effort forge visibility
+  check; `doctor`'s read-only forge visibility check (same API, bounded
+  timeout, no acknowledgment writes); `init`'s pinned org-rules and org-policy
+  `git fetch`; the warn-only `pre-push` notes push; and example pipelines/canary
+  tooling only when run by users. Commit hooks, redaction, extraction,
+  review-table rendering and `doctor` local checks otherwise run locally with no
+  network; commit-path no-network is audited (ADR 0005).
+- The project is open source with no monetization.
+
+## Consequences
+
+- Public-repository use is a deliberate, committed, reviewable act rather than
+  an accident; unknown visibility fails closed.
+- Re-running `init` after a visibility change is required; automatic visibility
+  monitoring is future work if needed.
+- Local exclusions are per-clone and cannot protect another clone; the
+  authorship limitation is explicit and logs do not overclaim identity.
+- Network use is limited to enumerated, user-invoked or notes-push sites, and
+  prompts/secrets are never sent to forges.
+
+## Decision record
+
+- Status: **Accepted** (2026-12-28), consolidating: visibility accepted
+  2026-12-24 (commits `c4a6229`, `378e982`); public-repo lock issue #13 / PR
+  #22; pollution/privacy decisions 2026-12-27 (issue #26, PR #34; architecture
+  Decisions 2026-12-27); no-telemetry documentation issue #30 / PR #32;
+  SECURITY.md 2026-12-26.
+- Evidence: issues #4, #13, #26, #30; PRs #22, #32, #34;
+  [init-design.md](../init-design.md), [transport.md](../transport.md),
+  [architecture.md](../architecture.md), [SECURITY.md](../../SECURITY.md).
+- Related: [ADR 0003](0003-redaction-security-model-and-immutable-floor.md),
+  [ADR 0005](0005-git-notes-transport-and-commit-path-contract.md),
+  [ADR 0010](0010-notes-retention-keep-forever-default.md),
+  [ADR 0013](0013-init-and-doctor-trust-boundaries.md).

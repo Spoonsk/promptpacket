@@ -14,6 +14,8 @@ org-policy bounds/locks for issue #28 (canonical table in
 notes retention decided for issue #31 (document-and-stop, keep-forever
 default, reserved `notesRetentionDays` setting, no cleanup implementation —
 [retention decision](#retention-decision-and-future-options-2026-12-28)).
+Recorded in [ADR 0005](adr/0005-git-notes-transport-and-commit-path-contract.md)
+and [ADR 0010](adr/0010-notes-retention-keep-forever-default.md).
 Notes live under
 `refs/notes/promptreceipts` (2026-12-25 decision); capture integration remains
 future work (including capture-time branch stamping, pollution-filtering and

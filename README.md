@@ -905,7 +905,7 @@ itself):
   `publicRepoAcknowledgment`, validates the optional `orgRules` include,
   validates the separate committed `.promptreceipts-rules.json` repo rules file
   and preserves any other fields present). See
-  [redaction-rules.md](redaction-rules.md) for the custom redaction layers.
+  [docs/redaction-rules.md](docs/redaction-rules.md) for the custom redaction layers.
 
 ## Principles
 

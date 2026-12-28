@@ -1,0 +1,174 @@
+# ADR 0005: Git-notes transport and commit-path contract
+
+Status: Accepted (2026-12-28)
+
+## Context
+
+Prompt logs have to travel with the commits they produced without changing
+commit hashes or requiring a server. A log has to survive rewrites, worktrees,
+clones and PR review, and a commit must never be blocked by capture, redaction
+or note attachment. The implementation lives in `internal/transport` and
+`internal/setup`; the shipped mechanics, verified edge cases and limitations
+are detailed in [transport.md](../transport.md) and
+[architecture.md](../architecture.md) §3.
+
+The original issue #5 transport design (2026-12-25) chose git notes. Issue #25
+added branch attribution, issue #26 audited log pollution, issue #27 added the
+commit-path budget/timeout/no-network contract, and issue #28 wired behavior
+settings. Issue #31 decided retention (ADR 0010).
+
+## Decision
+
+### Storage and attachment model
+
+- Prompt logs live in **git notes** under `refs/notes/promptreceipts`, not
+  shadow refs (shadow refs are revisited only if notes-ref push conflicts prove
+  real in practice). One note per commit matches Git's model and keeps v1 small.
+- A note is a JSON container `{"entries":[...]}` per ADR 0004. The commit
+  message stays clean: a `Promptreceipts-*` trailer block carries identifiers
+  only (`Promptreceipts-Log`, `-Count`, `-Hash`, `-Session`, `-Model`). The hash
+  matches the exact note-body bytes and lets readers detect a missing
+  `commit-msg` hook or mismatch.
+- Pending input is a per-worktree spool
+  (`<git-dir>/promptreceipts/pending.json`), already redacted by capture and
+  defensively validated/re-redacted on attach. Note attach has a single commit
+  point: the spool is consumed only after successful note write. Worktrees
+  share the repo's notes ref.
+- `init` wires per-clone configuration: forced fetch refspec
+  `+refs/notes/promptreceipts:refs/notes/promptreceipts`,
+  `notes.rewriteRef refs/notes/promptreceipts`, and
+  `notes.rewriteMode concatenate`. Notes are pushed/fetched explicitly because
+  git notes do not travel by default. Manual setup commands in the README
+  remain equivalent.
+
+### Hooks are warn-only, chained and split honestly
+
+- A real `post-commit` hook runs after the commit object exists and cannot add a
+  trailer without rewriting the commit (hash change and hook recursion).
+  Therefore:
+  - `commit-msg` (chosen over `prepare-commit-msg` because it sees the final
+    edited message) appends/replaces the trailer block via
+    `git interpret-trailers` before the commit object is created;
+  - `post-commit` recomputes the same filtering/attribution/note container,
+    attaches the note on `HEAD`, drains the spool after success, and prints
+    value-free terminal warnings;
+  - `pre-push` pushes the notes ref to the remote, recursion-guarded.
+- All hooks are **warn-only**: installed shims always exit 0, failures warn and
+  attach nothing, and a commit or push is never blocked. Existing user hooks
+  are preserved and chained (their non-zero status is discarded by the shim);
+  init re-runs recognize and update only managed shims.
+- Invalid pending entries or a redaction failure attach nothing (never raw)
+  and warn value-free; invalid entries leave the spool for the author to fix
+  rather than crashing or blocking the commit.
+
+### Rewrites, squashes, merges and accepted limitations
+
+- Native note rewriting copies notes on amend/rebase and local squash
+  (`notes.rewriteMode concatenate`), including concatenation of multiple notes
+  landing on one commit; readers dedupe entries.
+- Merge commits and automatic cherry-pick/revert/rebase-pick commits skip
+  pending attach, warn count-only/value-free, and keep the spool for the next
+  ordinary commit. Manual conflict-resolution `git commit`s attach normally.
+  (`git merge --squash` is an ordinary commit; server-side squash merge leaves
+  no note on the merge commit — accepted v1; prompts remain in the PR.)
+- Cherry-pick/revert note copying is Git-version/config dependent; no custom
+  wiring is added in v1 and this is an accepted open limitation. `pre-push` can
+  push notes before the branch is accepted and `git push --dry-run` can still
+  update remote notes (documented; `PROMPTRECEIPTS_PRE_PUSH_ACTIVE=1`
+  suppresses the helper); these are accepted warn-only side effects.
+- Branch deletion is safe (notes live on the notes ref) and worktrees share
+  notes.
+
+### Log pollution guards and branch attribution
+
+- The issue #26 audit classifies ten pollution vectors in
+  [architecture.md](../architecture.md); the attach window is a time window,
+  not a relevance filter. Transport guards are warn-only, value-free (no prompt
+  text or secrets; count/setting/source-id labels only) and local-only (one
+  bounded `git config --local --get-all` read on the hook path; no network, no
+  history scan). Commit hooks share the same filters/attribution so the
+  trailer hash matches the note body.
+- Guards include: local per-clone exclusion
+  `git config --local --add promptreceipts.excludeConversation <source>/<id>`
+  (skips and intentionally drops matching entries, warns count/source-id,
+  drains spool; privacy rules in ADR 0008); stale attach window
+  (`attachStaleWindowDays`, default 30 days); default exclusion of
+  `promptOrigin: "orchestrator"` entries; future-skew timestamps warned
+  count-only and resolved to explicit `branchBasis: "unknown"`; merge/
+  cherry-pick/revert/rebase-pick attach skips; per-worktree spool isolation;
+  attach/extract triple dedupe. Accepted residuals and capture obligations
+  (multi-root session targeting, capture-time opt-out, resume dedupe, one
+  capture path per conversation, D11 non-human exclusions, optional author,
+  incremental watermark) are recorded in [transport.md](../transport.md) and
+  remain capture-slice work.
+- **Branch attribution D13:** both commit hooks correlate each unattributed
+  entry's timestamp against **this worktree's HEAD reflog only**; never another
+  worktree/main reflog, never a history walk, never a guess. Detached,
+  ambiguous, unestablished, orphan, missing/expired/malformed, out-of-order,
+  same-second or skew transitions resolve to explicit `branchBasis: "unknown"`.
+  Branch renames confirm old→new; orphan switches stay ambiguous. `post-commit`
+  ignores the new commit's own reflog event (and reproduces the pre-commit
+  unborn view for an orphan initial commit) so both hooks produce identical
+  bytes/hash. Off-branch or spanning-switch entries attach with one value-free
+  warn-only banner; splitting/holding/dropping is not implemented yet. Capture-
+  time stamping (`branchBasis: "capture"`) is deferred capture work.
+
+### Commit-path performance, timeout and no-network contract
+
+- Commit-path work (both commit hooks, including capture sync when it lands,
+  redaction, attribution and pollution guards) targets **~500ms typical**. A
+  slow hook must degrade to "no new trailer/note attached" and exit 0, never to
+  a visibly stalled commit.
+- Hard internal timeout per hook from the effective `hookTimeoutSeconds`
+  setting (built-in default 5s, range 1..300, layered per ADR 0007); timeout
+  cancels child git processes, warns value-free naming the configured timeout,
+  leaves the commit message byte-identical (trailer is computed in memory and
+  written once) and preserves the spool before the commit point. A bootstrap
+  common-git-dir lookup is bounded before the effective timeout is known;
+  documented edge limitations stay in [transport.md](../transport.md).
+- **No network calls on the commit path.** Commit hooks use only local git
+  commands and file reads; org rules and org policy are served from per-clone
+  caches refreshed only by `init`. Call sites are enumerated and proven by a
+  runtime unreachable-remote test plus a source AST audit; `pre-push` is network
+  by design and excluded.
+- A real commit-path benchmark fixture (small and large synthetic long-lived
+  workspace/history with all guards active) runs and reports latency in CI on
+  Linux and Windows; no tight wall-clock failure threshold is enforced in CI.
+  Real Windows work-machine latency measurement remains open (#27).
+- Incremental capture obligation: capture must keep a per-clone uncommitted
+  watermark of captured session entries and read only new appended data; a
+  commit with no new prompts must not rescan history or workspace. Advance the
+  watermark only after redacted entries are durably written to the per-worktree
+  spool; triple dedupe absorbs the at-least-once crash window. This is a
+  documented capture-slice contract, not shipped capture code.
+
+## Consequences
+
+- Logs travel with commits and clones through a native git mechanism; no
+  daemon or server-side install is required and review can read the log
+  directly.
+- Rewrites/squashes preserve notes where Git supports it; server-side squash
+  and cherry-pick note copying remain accepted v1 limitations.
+- Warnings are value-free and hooks never break developer workflows; missing or
+  skipped logs are diagnosed by `doctor` (ADR 0013).
+- Some pollution vectors have accepted residuals and deferred capture
+  obligations; capture integration must honor them.
+- Commit-path latency is budgeted, bounded and audited offline; capture
+  watermark and real work-machine latency remain open (#27).
+
+## Decision record
+
+- Status: **Accepted** (2026-12-28), consolidating: git-notes transport
+  decision 2026-12-25 (issue #4 comment / commit `2a24fca`, issue #5, PR #19);
+  branch attribution D13 2026-12-27 (issue #25, PR #33); pollution audit and
+  maintainer decisions 2026-12-27 (issue #26, PR #34); commit-path budget/timeout/
+  no-network 2026-12-27 (issue #27, PR #35); layered settings 2026-12-28
+  (issue #28, PR #37); retention 2026-12-28 (issue #31, PR #42).
+- Evidence: issues #4, #5, #25, #26, #27, #28, #31; PRs #19, #29, #33, #34,
+  #35, #37, #42; [transport.md](../transport.md),
+  [architecture.md](../architecture.md) §3 and pollution table.
+- Related: [ADR 0004](0004-prompt-log-schema-and-versioning.md),
+  [ADR 0007](0007-layered-configuration-and-org-policy.md),
+  [ADR 0008](0008-privacy-visibility-and-network-boundary.md),
+  [ADR 0010](0010-notes-retention-keep-forever-default.md),
+  [ADR 0013](0013-init-and-doctor-trust-boundaries.md).

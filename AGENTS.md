@@ -23,7 +23,17 @@ Capture, redact, and review the prompts behind AI-assisted code. Read
 This is a build-well-then-maintain tool, not a continuously
 feature-developed product. Keep process proportional:
 
-- ADRs in `docs/adr/` for decisions that are expensive to reverse.
+- ADRs in `docs/adr/` for decisions that are expensive to reverse; index and
+  triggers in [`docs/adr/README.md`](docs/adr/README.md).
+- **ADR gate in every change:** when implementation work makes or changes an
+  expensive-to-reverse decision (transport, schema, redaction, configuration/
+  org policy, privacy/telemetry boundary, versioning/release, review model,
+  retention, security posture, test/canary policy, init/doctor trust
+  boundaries, or a wrapper/capture strategy), add or amend the ADR **in the same
+  PR** as that work and treat it as an acceptance criterion. Link detailed topic
+  docs; never leave a durable decision only in an issue, PR description or
+  scattered topic doc. If unsure whether a decision qualifies, flag it for the
+  maintainer rather than deferring it.
 - Plain GitHub issues; no elaborate label/orchestration machinery.
 - Rigor lives in tests, especially the redaction corpus: synthetic
   secret-bearing prompts plus near-misses. Every redaction miss found in the

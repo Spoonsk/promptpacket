@@ -14,7 +14,8 @@ follow-up issues #44 and #45. The
 remains the procedure for future releases. CI
 ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) continues to
 build, test and cross-compile artifacts onto workflow runs for PR/branch/tag
-pushes.*
+pushes. Recorded in
+[ADR 0009](adr/0009-product-versioning-and-release-process.md).*
 
 ## Versioning
 
