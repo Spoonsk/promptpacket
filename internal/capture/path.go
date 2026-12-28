@@ -8,9 +8,15 @@ import (
 	"strings"
 )
 
-// normalizeAbs returns a cleaned absolute path, resolving symlinks when the
-// path exists (matching the IDE/OpenCode realpath association) and falling back
-// to the absolute cleaned path when it does not.
+// normalizeAbs returns a cleaned absolute path with a canonical existing
+// ancestor: symlinks, Windows short (8.3) path components and drive-letter case
+// are resolved through the nearest existing ancestor, and any not-yet-existing
+// descendant components are re-appended unchanged. This keeps an existing
+// repository root and a missing evidence/changed-file path underneath it in the
+// same canonical path form (important on Windows CI where temp roots can be
+// short paths such as C:\Users\RUNNER~1\... while captured evidence paths do not
+// exist yet). It falls back to the cleaned absolute path when no ancestor can
+// be resolved.
 func normalizeAbs(p string) string {
 	p = strings.TrimSpace(p)
 	if p == "" {
@@ -21,10 +27,43 @@ func normalizeAbs(p string) string {
 	if err != nil {
 		abs = filepath.Clean(p)
 	}
-	if resolved, err := filepath.EvalSymlinks(abs); err == nil && resolved != "" {
-		return filepath.Clean(resolved)
+	return canonicalizeExistingAncestor(abs)
+}
+
+func canonicalizeExistingAncestor(abs string) string {
+	abs = normalizeDriveLetter(filepath.Clean(abs))
+	// Never walk/resolve UNC, device or network namespace paths: doing so
+	// could touch a remote share or device. They stay only as cleaned lexical
+	// strings (callers reject them for session/workspace/evidence paths).
+	if isNonLocalWindowsPath(abs) {
+		return abs
 	}
-	return filepath.Clean(abs)
+	current := abs
+	var suffix []string
+	for {
+		if resolved, err := filepath.EvalSymlinks(current); err == nil && resolved != "" {
+			resolved = normalizeDriveLetter(filepath.Clean(resolved))
+			for i := len(suffix) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, suffix[i])
+			}
+			return normalizeDriveLetter(filepath.Clean(resolved))
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return normalizeDriveLetter(abs)
+		}
+		suffix = append(suffix, filepath.Base(current))
+		current = parent
+	}
+}
+
+// normalizeDriveLetter makes a Windows drive-letter prefix uppercase for
+// consistent canonical paths (a no-op for Unix-shaped paths).
+func normalizeDriveLetter(p string) string {
+	if len(p) >= 2 && p[1] == ':' {
+		return strings.ToUpper(p[:1]) + p[1:]
+	}
+	return p
 }
 
 // normalizeOpenCodeDir normalizes a directory stored in OpenCode's SQLite DB
@@ -32,7 +71,7 @@ func normalizeAbs(p string) string {
 // comparison with a local repository root.
 func normalizeOpenCodeDir(p string) string {
 	p = strings.TrimSpace(p)
-	if p == "" {
+	if p == "" || isNonLocalWindowsPath(p) {
 		return ""
 	}
 	if runtime.GOOS == "windows" && len(p) >= 3 && p[0] == '/' && p[2] == ':' {
@@ -42,6 +81,9 @@ func normalizeOpenCodeDir(p string) string {
 	// converts them for local filesystem checks and Abs handles lower-case drive
 	// letters on Windows.
 	p = filepath.FromSlash(p)
+	if isNonLocalWindowsPath(p) {
+		return ""
+	}
 	if runtime.GOOS == "windows" {
 		// Force a consistent drive-letter case before Abs/EvalSymlinks.
 		if len(p) >= 2 && p[1] == ':' {
@@ -51,9 +93,113 @@ func normalizeOpenCodeDir(p string) string {
 	return normalizeAbs(p)
 }
 
+// lexicalPathKey normalizes a path for cheap string-only prefix/equality checks
+// without touching the filesystem or resolving symlinks/short names. It is used
+// as a prefilter before canonicalizeExistingAncestor so unrelated session
+// directories do not each pay a filesystem path walk.
+func lexicalPathKey(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	if runtime.GOOS == "windows" && len(p) >= 3 && p[0] == '/' && p[2] == ':' {
+		p = p[1:]
+	}
+	p = filepath.FromSlash(p)
+	if !filepath.IsAbs(p) {
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
+	}
+	p = normalizeDriveLetter(filepath.Clean(p))
+	if len(p) > 1 {
+		p = strings.TrimSuffix(p, string(os.PathSeparator))
+	}
+	if runtime.GOOS == "windows" {
+		p = strings.ToLower(p)
+	}
+	return p
+}
+
+func lexicalKeyWithin(rootKey, pathKey string) bool {
+	if rootKey == "" || pathKey == "" {
+		return false
+	}
+	if rootKey == pathKey {
+		return true
+	}
+	sep := string(os.PathSeparator)
+	if !strings.HasSuffix(rootKey, sep) {
+		rootKey += sep
+	}
+	return strings.HasPrefix(pathKey, rootKey)
+}
+
+// lexicalRelevant reports whether sessionDir could equal, live inside, or be a
+// lexical ancestor of repoRoot. A false result is only a fast prefilter; callers
+// still canonicalize existing session directories as a fallback for symlink or
+// Windows short/long-name aliases.
+func lexicalRelevant(sessionDir, repoRoot string) bool {
+	if isNonLocalWindowsPath(sessionDir) || isNonLocalWindowsPath(repoRoot) {
+		return false
+	}
+	sk := lexicalPathKey(sessionDir)
+	rk := lexicalPathKey(repoRoot)
+	if sk == "" || rk == "" {
+		return false
+	}
+	return sk == rk || lexicalKeyWithin(rk, sk) || lexicalKeyWithin(sk, rk)
+}
+
+// openCodeSessionDirectory cheaply prefilters unrelated OpenCode session
+// directories, then canonicalizes matched/existing candidates and classifies
+// the session relative to canonicalRepoRoot: direct means the session started
+// at the repository root (or a subdirectory inside it); a proper ancestor
+// workspace is relevant but not direct (affected-file evidence is required).
+func openCodeSessionDirectory(rawDir, rawRepoRoot, canonicalRepoRoot string) (dir string, relevant, direct bool) {
+	rawDir = strings.TrimSpace(rawDir)
+	canonicalRepoRoot = strings.TrimSpace(canonicalRepoRoot)
+	if rawDir == "" || canonicalRepoRoot == "" ||
+		isNonLocalWindowsPath(rawDir) || isNonLocalWindowsPath(canonicalRepoRoot) || isNonLocalWindowsPath(rawRepoRoot) {
+		return "", false, false
+	}
+	rawRoot := strings.TrimSpace(rawRepoRoot)
+	if rawRoot == "" {
+		rawRoot = canonicalRepoRoot
+	}
+	candidate := lexicalRelevant(rawDir, rawRoot) || lexicalRelevant(rawDir, canonicalRepoRoot)
+	if !candidate {
+		// An existing directory can be a short-name or symlink alias whose
+		// lexical form does not resemble the canonical repo root; canonicalize
+		// only existing candidates instead of every unrelated session path.
+		if info, err := os.Stat(filepath.FromSlash(rawDir)); err == nil && info.IsDir() {
+			candidate = lexicalRelevant(normalizeOpenCodeDir(rawDir), canonicalRepoRoot)
+		}
+	}
+	if !candidate {
+		return "", false, false
+	}
+	sessionDir := normalizeOpenCodeDir(rawDir)
+	if sessionDir == "" {
+		return "", false, false
+	}
+	switch {
+	case pathsEqual(sessionDir, canonicalRepoRoot):
+		return sessionDir, true, true
+	case isWithin(canonicalRepoRoot, sessionDir):
+		return sessionDir, true, true
+	case isProperAncestor(sessionDir, canonicalRepoRoot):
+		return sessionDir, true, false
+	default:
+		return sessionDir, false, false
+	}
+}
+
 func pathKey(p string) string {
 	p = filepath.Clean(strings.TrimSpace(p))
-	p = strings.TrimSuffix(p, string(os.PathSeparator))
+	if len(p) > 1 {
+		p = strings.TrimSuffix(p, string(os.PathSeparator))
+	}
 	if runtime.GOOS == "windows" {
 		p = strings.ToLower(p)
 	}
@@ -105,6 +251,9 @@ func isProperAncestor(ancestor, path string) bool {
 // relativeInside returns a slash-separated relative path from root to path when
 // path is strictly inside root (not root itself).
 func relativeInside(root, path string) (string, error) {
+	if isNonLocalWindowsPath(root) || isNonLocalWindowsPath(path) {
+		return "", fmt.Errorf("non-local path rejected")
+	}
 	rel, err := filepath.Rel(normalizeAbs(root), normalizeAbs(path))
 	if err != nil {
 		return "", err
@@ -150,20 +299,27 @@ func resolveToolPath(workspaceRoot, p string) string {
 		}
 	}
 	p = strings.Trim(p, "\"'`")
-	if p == "" {
+	if p == "" || isNonLocalWindowsPath(p) {
 		return ""
 	}
 	if runtime.GOOS == "windows" && len(p) >= 3 && p[0] == '/' && p[2] == ':' {
 		p = p[1:]
 	}
 	p = filepath.FromSlash(p)
+	if isNonLocalWindowsPath(p) {
+		return ""
+	}
 	if !filepath.IsAbs(p) {
 		if workspaceRoot == "" {
 			return ""
 		}
 		p = filepath.Join(normalizeAbs(workspaceRoot), p)
 	}
-	return normalizeAbs(p)
+	res := normalizeAbs(p)
+	if isNonLocalWindowsPath(res) {
+		return ""
+	}
+	return res
 }
 
 // percentDecode decodes %XX escapes without importing net/url (the commit-path

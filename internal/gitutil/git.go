@@ -195,11 +195,15 @@ func (r Repo) ConfigGetAllContext(ctx context.Context, key string) ([]string, er
 		}
 		return nil, err
 	}
-	raw := strings.TrimRight(string(out), "\r\n")
-	if raw == "" {
-		return nil, nil
+	// A successful --get-all means at least one matching value exists; an
+	// empty/blank successful output represents empty value(s), which callers
+	// must be able to warn about instead of treating the key as unset.
+	normalized := strings.ReplaceAll(string(out), "\r\n", "\n")
+	normalized = strings.TrimSuffix(normalized, "\n")
+	if normalized == "" {
+		return []string{""}, nil
 	}
-	return strings.Split(raw, "\n"), nil
+	return strings.Split(normalized, "\n"), nil
 }
 
 // ConfigGet returns one configured value, or "" when unset.

@@ -141,19 +141,21 @@ for known-format detection). Explicitly:
   binary is preserved. A pinned, checksum-verified sidecar binary is a fallback
   only if in-process integration cannot meet the structured-field or
   single-binary needs; never a floating/auto-updated dependency on user
-  machines, and no upstream contributions are a v1 dependency. The current
-  capture implementation remains future work behind the capture interface.
+  machines, and no upstream contributions are a v1 dependency. (The
+  "remains future work" status in this paragraph is superseded by the issue
+  #50 implementation amendment below.)
 
 ### 2026-12-28 — issue #50 implementation: vendored subset, field adaptation, override
 
 - **Chosen dependency approach (vendored subset over direct module):** issue
   #50 vendors a minimal adapted subset of SpecStory CLI `v2.17.0` (tag commit
-  `7f45c94839e725957adc67bb4bd6f02fa9ebac0c`) under `internal/capture` with
-  Apache-2.0 `LICENSE` and `NOTICE.md` attribution and an upgrade path. A
+  `7f45c94839e725957adc67bb4bd6f02fa9ebac0c`) as Go files in `internal/capture`
+  (the `internal/capture/specstory/` directory holds only the upstream
+  Apache-2.0 `LICENSE` and `NOTICE.md` attribution) with an upgrade path. A
   direct module import of `pkg/providers/{opencode,copilotide}` was rejected
   because those packages compile `pkg/analytics` (PostHog) and pull the
   upstream CLI/watcher/exec/markdown/debug-raw/telemetry/cloud surface; the
-  vendored subset removes analytics/cloud/telemetry/watchers/exec/debug-raw/
+  adapted subset removes analytics/cloud/telemetry/watchers/exec/debug-raw/
   markdown output and adds only our mapper/redaction/schema/watermark logic.
   `modernc.org/sqlite v1.61.1` (upstream's pinned version) is a normal
   checksummed pure-Go module dependency; no CGO/network at runtime.
@@ -174,7 +176,25 @@ for known-format detection). Explicitly:
   storage; missing/unreadable overrides or invisible storage in a remote
   container warn loudly as a missing log. This is machine topology config like
   `excludeConversation`, not a layered behavior setting.
-- Evidence: issue #50; `internal/capture`; `docs/capture-evaluation.md` §15;
-  `docs/schema-proposal.md` §8;
+- **Provider seam (ADR 0002 one-replacement contract):** `internal/capture`
+  defines the `Provider` interface (`Name`, `Capture`, `Inspect`) with a
+  default registry and shared generic `ProviderOptions`/`ProviderResult`/
+  `ProviderInspection`. Provider-owned per-conversation cursors live opaquely
+  in `ConversationState.Cursor` and provider-level identity state in
+  `Watermark.Providers[name]`; shared `Sync`, watermark, doctor and CLI code
+  loop over registered providers without interpreting provider state or
+  switching on source ids. Adding or replacing a provider requires only its
+  implementation plus a registry entry; doctor `ProviderInfo` is normalized/
+  generic. The interface contract is documented on `Provider` in
+  `internal/capture/types.go`.
+- **Read-only/bounded local reads and path safety:** providers read harness
+  stores read-only (OpenCode SQLite `mode=ro`, verified not to modify the
+  database), cap local reads (session files/workspace metadata/pending/
+  watermark), and reject Windows UNC/device namespace paths before filesystem
+  access. Timeout cancellation is cooperative at provider/entry checkpoints,
+  not preemptive mid-syscall (ADR 0005 amendment).
+- Evidence: issue #50; `internal/capture`;
+  [capture-evaluation.md](../capture-evaluation.md) §15;
+  [schema-proposal.md](../schema-proposal.md) §8;
   [configuration.md](../configuration.md#harness-session-discovery-and-remote-ssh--dev-container-override);
   `internal/capture/specstory/NOTICE.md`.

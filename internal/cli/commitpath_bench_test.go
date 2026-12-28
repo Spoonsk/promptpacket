@@ -9,8 +9,8 @@ import (
 
 func logCommitPathFixture(tb testing.TB, f *commitPathFixture) {
 	tb.Helper()
-	tb.Logf("fixture %s: repo_history_commits=%d workspace_session_files=%d workspace_session_entries=%d pending_raw_entries=%d pending_stored_entries=%d guards=%s rules=%s",
-		f.name, f.historyCommits, f.sessionFiles, f.sessionEntries, f.pendingRaw, f.storedExpected,
+	tb.Logf("fixture %s: repo_history_commits=%d workspace_session_units=%d workspace_session_entries=%d warmup_captured_entries=%d pending_raw_entries=%d pending_stored_entries=%d guards=%s rules=%s",
+		f.name, f.historyCommits, f.sessionFiles, f.sessionEntries, len(f.expectedCaptureIDs), f.pendingRaw, f.storedExpected,
 		map[bool]string{true: "exclusion+stale+orchestrator+future-skew+reflog attribution", false: "exclusion config read+reflog attribution"}[f.large],
 		map[bool]string{true: "committed repo rules + cached org rules", false: "built-ins only"}[f.large])
 }

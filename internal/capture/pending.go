@@ -15,14 +15,20 @@ import (
 // using the same multi-container stream format as the transport pending reader.
 // It validates every existing entry before capture will append to it, so a
 // corrupt or invalid spool is preserved untouched rather than clobbered.
+// maxPendingSpoolBytes bounds the local pending spool read on the commit path.
+const maxPendingSpoolBytes = 32 << 20
+
 func readPendingSpool(path string) (entries []logschema.Entry, exists bool, err error) {
 	if path == "" {
 		return nil, false, errors.New("pending spool path is unavailable")
 	}
-	data, err := os.ReadFile(path)
+	data, err := readFileBounded(path, maxPendingSpoolBytes)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, false, nil
+		}
+		if errors.Is(err, errFileTooLarge) {
+			return nil, true, fmt.Errorf("pending spool exceeds bounded read size")
 		}
 		return nil, false, fmt.Errorf("pending spool could not be read")
 	}

@@ -2,8 +2,9 @@
 
 *Evaluation for issue #3, evidence checked 2026-12-26. Decision recorded in
 [ADR 0002](adr/0002-capture-integration.md), **Accepted 2026-12-26**, amended
-2026-12-28 for image policy and dependency shape. This
-document does not start capture implementation.*
+2026-12-28 for image policy, dependency shape and the issue #50 implementation
+field check (§15). This document records the evaluation; the implemented
+capture slice and live field check are in §15.*
 
 ## Recommendation in brief
 
@@ -522,11 +523,13 @@ and field-check results below.
 
 ## 15. Issue #50 implementation field check and dependency approach (2026-12-28)
 
-**Dependency approach chosen: minimal vendored subset under
-`internal/capture/specstory/` pinned to SpecStory CLI tag `v2.17.0` commit
-`7f45c94839e725957adc67bb4bd6f02fa9ebac0c`**, with the upstream Apache-2.0
-license text and attribution in `internal/capture/specstory/LICENSE` and
-`NOTICE.md`. A direct module dependency on
+**Dependency approach chosen: minimal adapted vendored subset of SpecStory CLI
+tag `v2.17.0` (commit `7f45c94839e725957adc67bb4bd6f02fa9ebac0c`) in
+`internal/capture/*.go`**, with the upstream Apache-2.0 license text and
+attribution in `internal/capture/specstory/LICENSE` and
+`internal/capture/specstory/NOTICE.md` (that directory holds only attribution
+files; the adapted provider Go code lives in `internal/capture`). A direct
+module dependency on
 `github.com/specstoryai/getspecstory/specstory-cli` was rejected for this
 slice because importing `pkg/providers/{opencode,copilotide}` compiles their
 `provider.go` files, which import `pkg/analytics` (PostHog) and pull the
@@ -621,10 +624,14 @@ SpecStory name not used in user-facing branding or to imply endorsement.
   and E2E tests cover the topology.
 - **Azure DevOps two-repo live workspace:** the two-sibling-repo multi-root
   targeting path is covered by a real-git E2E test with installed hooks; this
-  Windows pass had no `az` CLI and no Azure DevOps PAT environment, so a live
-  Azure DevOps workspace check on Windows remains for the orchestrator/device
-  pass (no PAT/credentials used here).
+  Windows verification pass had no `az` CLI and no Azure DevOps PAT environment,
+  so a live Azure DevOps workspace check on Windows remains for a separate
+  verification pass on a machine with those credentials (no PAT/credentials
+  used here).
 - **Remaining unverified / follow-up:** Claude Code provider, live
   remote/container host, VS Code Insiders/VSCodium variants, and a real Azure
   DevOps workspace remain follow-up/unverified; full-reasoning bounded suffix
-  is an implementation contract note for D4.
+  is an implementation contract note for D4, including the documented residual
+  for an unusually long secret straddling the raw-suffix cut (see
+  [schema-proposal.md](schema-proposal.md) §8 and
+  [configuration.md](configuration.md)).

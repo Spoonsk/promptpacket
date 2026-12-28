@@ -115,6 +115,15 @@ Notes on settings with deferred or partial wiring:
   reasoning before that suffix could never be stored after truncation, and the
   retained suffix is still redacted before truncation (see
   [capture-evaluation.md](capture-evaluation.md) and schema-proposal D4 notes).
+  **Documented residual:** a single secret that straddles the raw-suffix cut is
+  redacted only by its suffix portion, and a prefix-anchored pattern could miss
+  it if that portion also survives into the stored tail; the cut-to-tail margin
+  is at least `N+512` runes for large `N` (or `1024-N` for small `N`), so this
+  requires an unusually long secret, and the entropy tier still covers
+  high-entropy suffixes. Prompt text is never suffix-cut; `0` or `-1` redacts
+  the whole reasoning text with no cut. See
+  [schema-proposal.md](schema-proposal.md) §8 and
+  [ADR 0004](adr/0004-prompt-log-schema-and-versioning.md).
 - **`orgRulesFetchTimeoutSeconds`** is wired into `init`'s pinned `orgRules`
   and `orgPolicy` `git fetch` (local git executable; timeout from the effective
   value known before the policy fetch, repo/machine override applied). It does
@@ -183,7 +192,11 @@ canonical settings table and do not use environment overrides):
   workspace entries by direct path or remote-URI folder basename. A configured
   override that is missing/unreadable, or a remote/container environment where
   no storage is visible and no override is configured, produces a loud
-  missing-log warning (capture never silently passes). `promptreceipts init`
+  missing-log warning (capture never silently passes). Windows UNC/device
+  paths (leading `\\`/`//`, including `\\?\`) are rejected for session,
+  workspace and evidence paths before any filesystem access; only local paths
+  are accepted. Session-file reads are size-bounded (see fixed constants below)
+  so a malformed/oversized file cannot unbounded the commit path. `promptreceipts init`
   itself does not write this key; set it per clone inside the container/remote
   checkout.
 
@@ -433,7 +446,9 @@ Fixed non-configurable constants (not behavior settings) audited from the code:
 | Review-table short conversation identifier truncation | `maxRunes = 12` | `internal/reviewtable/reviewtable.go` | Fixed review-table presentation contract (short conversation id column), not a behavior/time setting; full ids remain in the note. |
 | Reflog timestamp resolution | 1 second (Git reflog format) | `internal/transport/branch.go` | Inherent Git reflog one-second timestamp granularity; attribution is conservative and resolves same-second ambiguity to explicit `unknown` (no configurable clock). |
 | Warning token/list bounds | `maxTokenRunes = 128`, `maxListed = 10` | `internal/transport/filters.go` | Value-free warning output bound; formatting safety, not behavior. |
-| Capture reasoning raw suffix bound (positive tail) | `max(2*reasoningTailLength+512, 1024)` runes | `internal/capture/mapper.go` | Bounds commit-path redaction work on megabyte-scale full reasoning; stored `reasoningTail` remains redacted-then-truncated and never stores raw reasoning. |
+| Capture reasoning raw suffix bound (positive tail) | `max(2*reasoningTailLength+512, 1024)` runes | `internal/capture/mapper.go` | Bounds commit-path redaction work on megabyte-scale full reasoning; stored `reasoningTail` remains redacted-then-truncated and never stores raw reasoning. Residual: a very long secret straddling the raw-suffix cut could evade a prefix-anchored rule in the retained tail (margin ≥ `N+512` runes for large `N`); see the `reasoningTailLength` note above. |
+| Capture local read bounds | Copilot session file 32 MiB; `workspace.json` 1 MiB; `.code-workspace` 4 MiB; pending spool 32 MiB; watermark 16 MiB; SQLite busy timeout 1s | `internal/capture/copilot_format.go`, `internal/capture/copilot_workspace.go`, `internal/capture/pending.go`, `internal/capture/watermark.go`, `internal/capture/opencode.go` | Bounds commit-path local reads/SQLite waits; oversized files are skipped with value-free missing-log warnings where applicable. Not behavior tuning. |
+| Capture path locality | Windows UNC/device namespace paths rejected (`\\...`, `//...`, `\\?\...`, `\\.\...`) | `internal/capture/provider_util.go`, `internal/capture/path.go` | Prevents filesystem access to network shares/devices on the commit path; local drive paths only. |
 | Capture pending/watermark durability | temp file + fsync + atomic rename | `internal/capture/watermark.go` | Durability ordering: pending spool write completes before the per-clone watermark advances. |
 | Git child pipe wait guards | `commandWaitDelay = 250ms`, `orgFetchWaitDelay = 2s` | `internal/gitutil/git.go`, `internal/rulelayers/org.go` | Bounded `WaitDelay` after a cancelled/killed git child so inherited pipes cannot hang; cleanup safety after the configurable hook/fetch timeout fires. |
 | Org fetch pin syntax / integrity | full 40-char lowercase commit SHA, `sha256:<64 hex>`, strict pointer fields | `internal/rulelayers/org.go` | Pin integrity and credential-free config; fixed security format. |

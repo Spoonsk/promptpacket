@@ -19,40 +19,40 @@ import (
 // contract. No markdown/debug/raw files are written and no analytics/cloud/exec
 // code is present.
 
-func captureCopilot(ctx context.Context, pOpts ProvidersOptions) (ProviderResult, error) {
+type copilotProvider struct{}
+
+func (copilotProvider) Name() string { return SourceCopilot }
+
+func (copilotProvider) Capture(ctx context.Context, opts ProviderOptions) (ProviderResult, error) {
+	return captureCopilot(ctx, opts)
+}
+
+func (copilotProvider) Inspect(ctx context.Context, opts ProviderOptions) (ProviderInspection, error) {
+	return inspectCopilot(ctx, opts)
+}
+
+type copilotFileStamp struct {
+	size        int64
+	modUnixNano int64
+}
+
+func captureCopilot(ctx context.Context, pOpts ProviderOptions) (ProviderResult, error) {
 	var res ProviderResult
 	res.Info.Source = SourceCopilot
+	if err := ctx.Err(); err != nil {
+		return res, err
+	}
 	repoRoot := normalizeAbs(pOpts.RepoRoot)
-	if repoRoot == "" {
+	if repoRoot == "" || isNonLocalWindowsPath(repoRoot) {
 		return res, nil
 	}
-	roots, missingOverrides, _ := CopilotWorkspaceStorageRoots(pOpts.CopilotUserDataDirs)
-	res.Info.StorageRoots = roots
-	overrideConfigured := len(pOpts.CopilotUserDataDirs) > 0
-	if len(missingOverrides) > 0 {
-		res.Info.MissingOverridePaths = append(res.Info.MissingOverridePaths, missingOverrides...)
-		for _, p := range missingOverrides {
-			res.Warnings = append(res.Warnings, "copilotide: configured VS Code user-data override path is missing or unreadable: "+p+" (missing log for this source; mount the host User-data directory and set "+CopilotUserDataDirConfigKey+")")
-		}
-	}
-	var searchRoots []string
-	for _, r := range roots {
-		if missingOverrides != nil {
-			skip := false
-			for _, m := range missingOverrides {
-				if pathsEqual(m, r) {
-					skip = true
-					break
-				}
-			}
-			if skip {
-				continue
-			}
-		}
-		searchRoots = append(searchRoots, r)
-	}
+	discovery := discoverCopilotLocations(ctx, pOpts)
+	res.Info.Locations = discovery.roots
+	res.Info.Present = len(discovery.roots) > 0
+	res.Warnings = append(res.Warnings, discovery.warnings...)
+	searchRoots := discovery.searchRoots()
 	if len(searchRoots) == 0 {
-		if !overrideConfigured && appLooksRemoteContainer() {
+		if !discovery.overrideConfigured && !discovery.defaultRootRejected && appLooksRemoteContainer() {
 			res.Warnings = append(res.Warnings, "copilotide: VS Code workspaceStorage is not visible in this Remote-SSH/dev-container environment; mount the host VS Code user-data directory (the parent of User) and set "+CopilotUserDataDirConfigKey+" to capture Copilot sessions (missing log for this source)")
 		}
 		return res, nil
@@ -65,26 +65,41 @@ func captureCopilot(ctx context.Context, pOpts ProvidersOptions) (ProviderResult
 		return res, err
 	}
 	res.Warnings = append(res.Warnings, wsWarnings...)
-	res.Info.WorkspacesMatched = len(matches)
 	if len(matches) == 0 {
-		if overrideConfigured {
+		if discovery.overrideConfigured && len(discovery.missingOverrides) == 0 {
 			res.Warnings = append(res.Warnings, "copilotide: configured VS Code user-data override did not match a workspace for this repository; check "+CopilotUserDataDirConfigKey+" (missing log for this source)")
-		} else if appLooksRemoteContainer() {
+		} else if !discovery.overrideConfigured && appLooksRemoteContainer() {
 			res.Warnings = append(res.Warnings, "copilotide: VS Code workspaceStorage has no workspace matching this repository in this Remote-SSH/dev-container environment; mount the host VS Code user-data directory and set "+CopilotUserDataDirConfigKey+" (missing log for this source)")
 		}
 		return res, nil
 	}
-	readHook := pOpts.onCopilotRead
+
+	// Build an unchanged-file index from persisted opaque cursors once.
+	unchanged := map[string]copilotFileStamp{}
+	for _, st := range pOpts.Conversations {
+		if st.Source != "" && st.Source != SourceCopilot {
+			continue
+		}
+		if len(st.Cursor) == 0 {
+			continue
+		}
+		var c copilotCursor
+		if json.Unmarshal(st.Cursor, &c) != nil || c.FilePath == "" || isNonLocalWindowsPath(c.FilePath) {
+			continue
+		}
+		unchanged[pathKey(c.FilePath)] = copilotFileStamp{size: c.FileSize, modUnixNano: c.FileModTimeUnixNano}
+	}
+
 	for _, match := range matches {
 		if err := ctx.Err(); err != nil {
 			return res, err
 		}
 		files, listErr := listCopilotSessionFiles(match.Dir)
 		if listErr != nil {
-			res.Info.StorageUnavailableReasons = append(res.Info.StorageUnavailableReasons, "workspace chatSessions unavailable")
+			res.Info.Notes = append(res.Info.Notes, "workspace chatSessions unavailable")
 			continue
 		}
-		res.Info.SessionFilesVisible += len(files)
+		res.Info.VisibleCount += len(files)
 		workspaceBase := ""
 		if len(match.WorkspaceRoots) > 0 && (match.Direct || len(match.WorkspaceRoots) == 1) {
 			workspaceBase = match.WorkspaceRoots[0]
@@ -93,13 +108,15 @@ func captureCopilot(ctx context.Context, pOpts ProvidersOptions) (ProviderResult
 			if err := ctx.Err(); err != nil {
 				return res, err
 			}
-			if pOpts.Watermark != nil && pOpts.Watermark.copilotFileUnchanged(file.Path, file.Size, file.ModTimeNano) {
+			if stamp, ok := unchanged[pathKey(file.Path)]; ok &&
+				stamp.size == file.Size && stamp.modUnixNano == file.ModTimeNano {
 				continue // unchanged session file: not parsed/rescanned
 			}
-			res.Info.SessionFilesParsed++
-			if readHook != nil {
-				readHook(file.Path)
+			if file.Size > maxSessionFileBytes {
+				res.Warnings = append(res.Warnings, "copilotide: skipped oversized session file "+filepath.Base(file.Path)+" (exceeds bounded read size; missing log for that session)")
+				continue
 			}
+			res.Info.ScannedCount++
 			composer, perr := LoadCopilotSessionFile(file.Path)
 			if perr != nil {
 				res.Warnings = append(res.Warnings, "copilotide: skipped unreadable or malformed session file "+filepath.Base(file.Path)+" (missing log for that session)")
@@ -115,13 +132,15 @@ func captureCopilot(ctx context.Context, pOpts ProvidersOptions) (ProviderResult
 			if sessionID == "" {
 				continue
 			}
-			key := conversationKey(SourceCopilot, sessionID)
-			var prevCursor *CopilotCursor
-			var prevState ConversationState
-			if pOpts.Watermark != nil {
-				if st, ok := pOpts.Watermark.Conversations[key]; ok {
-					prevState = st
-					prevCursor = st.Copilot
+			var prevCursor *copilotCursor
+			if pOpts.Conversations != nil {
+				if st, ok := pOpts.Conversations[sessionID]; ok {
+					if len(st.Cursor) > 0 {
+						var c copilotCursor
+						if json.Unmarshal(st.Cursor, &c) == nil {
+							prevCursor = &c
+						}
+					}
 				}
 			}
 			resetCursor := false
@@ -129,25 +148,6 @@ func captureCopilot(ctx context.Context, pOpts ProvidersOptions) (ProviderResult
 				resetCursor = true
 				res.Warnings = append(res.Warnings, "copilotide: session file has fewer requests than the watermark cursor (file truncated or replaced); reprocessing conversation safely (at-least-once; transport deduplicates)")
 				prevCursor = nil
-				prevState = ConversationState{}
-			}
-			nextState := ConversationState{
-				Source:         SourceCopilot,
-				ConversationID: sessionID,
-				Copilot: &CopilotCursor{
-					FilePath:            file.Path,
-					FileSize:            file.Size,
-					FileModTimeUnixNano: file.ModTimeNano,
-				},
-			}
-			if prevState.LastEntryID != "" {
-				nextState.LastEntryID = prevState.LastEntryID
-			}
-			if prevState.LastSequence != 0 {
-				nextState.LastSequence = prevState.LastSequence
-			}
-			if prevState.LastTimestamp != "" {
-				nextState.LastTimestamp = prevState.LastTimestamp
 			}
 			lastSeq := 0
 			lastRequestID := ""
@@ -187,13 +187,16 @@ func captureCopilot(ctx context.Context, pOpts ProvidersOptions) (ProviderResult
 					EntryID:        reqID,
 					Sequence:       seq,
 					Prompt:         req.Message.Text,
-					PromptOrigin:   PromptOriginHuman,
-					Timestamp:      copilotTimestamp(req.Timestamp, composer.CreationDate),
-					Model:          copilotModelID(req),
-					MessageModels:  nil,
-					Reasoning:      extractCopilotThinking(req.Result.Metadata),
-					PathHints:      nil,
-					FilesChanged:   nil,
+					// VS Code Copilot request entries are user chat turns; the
+					// copilotide format exposes no parent/orchestrator signal (see
+					// schema-proposal §8), so captured requests are labelled human.
+					PromptOrigin:  PromptOriginHuman,
+					Timestamp:     copilotTimestamp(req.Timestamp, composer.CreationDate),
+					Model:         copilotModelID(req),
+					MessageModels: nil,
+					Reasoning:     extractCopilotThinking(req.Result.Metadata),
+					PathHints:     nil,
+					FilesChanged:  nil,
 				}
 				if req.Timestamp <= 0 {
 					rec.TimestampBasis = "exchange"
@@ -209,9 +212,16 @@ func captureCopilot(ctx context.Context, pOpts ProvidersOptions) (ProviderResult
 				rec.PathHints = hints
 				session.Prompts = append(session.Prompts, rec)
 			}
-			nextState.Copilot.LastSequence = lastSeq
-			nextState.Copilot.LastRequestID = lastRequestID
-			session.Cursor = nextState
+			nextCursor := copilotCursor{
+				FilePath:            file.Path,
+				FileSize:            file.Size,
+				FileModTimeUnixNano: file.ModTimeNano,
+				LastRequestID:       lastRequestID,
+				LastSequence:        lastSeq,
+			}
+			if cursorJSON, merr := json.Marshal(nextCursor); merr == nil {
+				session.Cursor = cursorJSON
+			}
 			res.Sessions = append(res.Sessions, session)
 		}
 	}
@@ -462,7 +472,11 @@ func extractCopilotEvidence(req VSCodeRequestBlock, workspaceBase string) (chang
 			if p == "" || strings.Contains(p, "://") {
 				continue
 			}
-			if !filepath.IsAbs(filepath.FromSlash(p)) {
+			p = filepath.FromSlash(p)
+			if isNonLocalWindowsPath(p) {
+				continue
+			}
+			if !filepath.IsAbs(p) {
 				if workspaceBase == "" {
 					continue
 				}

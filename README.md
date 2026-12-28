@@ -110,11 +110,19 @@ The `commit-msg` and `post-commit` hooks, hook-time `capture`, `redact`,
 `config`, extraction, `review-table` and `rules` run locally without network
 access (org rules and org policy are served from per-clone caches; refresh
 stays in `init`; capture reads local OpenCode SQLite and VS Code workspace
-storage read-only with no analytics/cloud/telemetry). Commit
-hooks are also bounded by a hard internal timeout per hook from the effective
-`hookTimeoutSeconds` setting (built-in default 5s): a stuck hook warns once and
-exits 0 rather than stalling the commit
-([docs/transport.md](docs/transport.md#commit-path-performance-budget-issue-27)).
+storage read-only with no analytics/cloud/telemetry; session reads are
+size-bounded and Windows UNC/device paths are rejected before filesystem
+access). Commit hooks are bounded by the configured hook timeout
+(`hookTimeoutSeconds`, built-in default 5s): timeout cancellation is
+cooperative at checkpoints between bounded local reads and for child git
+processes (a blocking local filesystem/SQLite call finishes or hits its own
+bound before the hook stops — not preemptive mid-syscall); a stuck hook warns
+once and exits 0 rather than stalling the commit
+([docs/transport.md](docs/transport.md#hard-internal-commit-path-timeout)). The
+`promptreceipts capture --json` (`promptreceipts-capture/0.1`) and
+`promptreceipts redact --json` (`promptreceipts-redact/0.1`) report shapes are
+documented in
+[docs/transport.md](docs/transport.md#manual-capture-and-redact-json-shapes).
 Behavior settings, their defaults, override layers (default -> committed repo
 config -> per-machine user config -> org policy bounds/locks) and the
 `promptreceipts config` inspection command are documented in

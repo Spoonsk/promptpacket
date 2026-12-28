@@ -141,8 +141,7 @@ func TestCopilotSyncCapturesRedactsAndIsIncremental(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	opts.OpenCodeDBPath = filepath.Join(t.TempDir(), "no-opencode.db")
-	opts.CopilotUserDataDirs = []string{userDataDir}
+	setTestProviderLocations(&opts, filepath.Join(t.TempDir(), "no-opencode.db"), []string{userDataDir})
 	res, err := Sync(context.Background(), opts)
 	if err != nil {
 		t.Fatalf("Sync copilot: %v (warnings %v)", err, res.Warnings)
@@ -224,7 +223,7 @@ func TestCopilotSyncCapturesRedactsAndIsIncremental(t *testing.T) {
 	if res2.CapturedEntries != 0 || res2.PendingWritten || res2.WatermarkUpdated {
 		t.Errorf("unchanged second sync = %+v", res2)
 	}
-	if len(res2.Providers) < 2 || res2.Providers[1].SessionFilesParsed != 0 {
+	if len(res2.Providers) < 2 || res2.Providers[1].ScannedCount != 0 {
 		t.Errorf("unchanged session file was parsed again: %+v", res2.Providers)
 	}
 	wmAfter, _ := os.ReadFile(wmPath)
@@ -269,8 +268,8 @@ func TestCopilotRemoteDevContainerTopologyAndMissingOverrideWarning(t *testing.T
 	}
 	repo, common, pending := newCaptureRepoAt(t, repoDir)
 	opts := testOptions(t, repo, common, pending)
-	opts.OpenCodeDBPath = filepath.Join(t.TempDir(), "no-opencode.db")
 	userDataDir := t.TempDir()
+	setTestProviderLocations(&opts, filepath.Join(t.TempDir(), "no-opencode.db"), []string{"copilotide:" + userDataDir})
 	// A dev-container workspace URI whose container path (/workspaces/repo) does
 	// not equal the host temp checkout but has the matching folder basename.
 	chatDir := writeCopilotWorkspace(t, userDataDir, "ws-devcontainer", `{"folder":"vscode-remote://dev-container%2Bsynthetichex/workspaces/repo"}`)
@@ -295,7 +294,6 @@ func TestCopilotRemoteDevContainerTopologyAndMissingOverrideWarning(t *testing.T
 	if err := os.WriteFile(filepath.Join(chatDir, sessionID+".jsonl"), []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	opts.CopilotUserDataDirs = []string{"copilotide:" + userDataDir}
 	res, err := Sync(context.Background(), opts)
 	if err != nil {
 		t.Fatalf("remote Sync: %v warnings=%v", err, res.Warnings)
@@ -315,7 +313,10 @@ func TestCopilotRemoteDevContainerTopologyAndMissingOverrideWarning(t *testing.T
 	// captures nothing (never silently passes).
 	missingUserData := filepath.Join(t.TempDir(), "not-mounted")
 	opts2 := opts
-	opts2.CopilotUserDataDirs = []string{missingUserData}
+	opts2.ProviderLocations = map[string][]string{
+		SourceOpenCode: opts.ProviderLocations[SourceOpenCode],
+		SourceCopilot:  {missingUserData},
+	}
 	opts2.PendingPath = filepath.Join(t.TempDir(), "pending.json")
 	res2, err := Sync(context.Background(), opts2)
 	if err != nil {
@@ -340,7 +341,9 @@ func TestCopilotRemoteDevContainerTopologyAndMissingOverrideWarning(t *testing.T
 			t.Setenv("XDG_CONFIG_HOME", emptyConfig)
 		}
 		opts3 := opts
-		opts3.CopilotUserDataDirs = nil
+		opts3.ProviderLocations = map[string][]string{
+			SourceOpenCode: opts.ProviderLocations[SourceOpenCode],
+		}
 		opts3.PendingPath = filepath.Join(t.TempDir(), "pending.json")
 		res3, err := Sync(context.Background(), opts3)
 		if err != nil {
@@ -356,8 +359,8 @@ func TestCopilotRemoteDevContainerTopologyAndMissingOverrideWarning(t *testing.T
 func TestCopilotCursorAheadResetWarnsAndReprocesses(t *testing.T) {
 	repo, common, pending := newCaptureRepo(t)
 	opts := testOptions(t, repo, common, pending)
-	opts.OpenCodeDBPath = filepath.Join(t.TempDir(), "no-opencode.db")
 	userDataDir := t.TempDir()
+	setTestProviderLocations(&opts, filepath.Join(t.TempDir(), "no-opencode.db"), []string{userDataDir})
 	chatDir := writeCopilotWorkspace(t, userDataDir, "ws-trunc", `{"folder":"`+testFileURI(repo.Root)+`"}`)
 	sessionID := "trunc-session"
 	filePath := filepath.Join(chatDir, sessionID+".jsonl")
@@ -368,7 +371,6 @@ func TestCopilotCursorAheadResetWarnsAndReprocesses(t *testing.T) {
 	if err := os.WriteFile(filePath, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	opts.CopilotUserDataDirs = []string{userDataDir}
 	if res, err := Sync(context.Background(), opts); err != nil || res.CapturedEntries != 2 {
 		t.Fatalf("initial trunc sync: res=%+v err=%v", res, err)
 	}

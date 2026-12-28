@@ -216,26 +216,34 @@ no session history rescan runs on the commit path.
   commit, and `git commit --allow-empty` driven through the hooks. The timed
   value includes git plus both hook processes (what a developer waits for);
   staging the pending spool file is excluded from the timed region.
-- **Small fixture (typical):** short repo history (1 commit), 1 synthetic
-  workspace session file with 2 synthetic entries, pending spool of 2
+- **Small fixture (typical):** short repo history (1 commit), explicitly
+  configured discoverable synthetic provider sessions (one OpenCode SQLite
+  session with 2 prompts and one Copilot `.jsonl` session with 2 requests,
+  outside the repo; `OPENCODE_DB` and local
+  `promptreceipts.copilotideUserDataDir` point at them), pending spool of 2
   synthetic already-redacted prompts (~200 characters each), one local
   `promptreceipts.excludeConversation` config entry read (unmatched),
-  attach-time reflog branch attribution active, built-in redaction only; 2
-  stored entries.
+  attach-time reflog branch attribution active, built-in redaction only; the
+  warmup commit captures the 4 fixture prompts, and steady commits attach the
+  2 pending entries (capture skips unchanged providers via the watermark).
 - **Large-history/guards fixture:** 25 synthetic historical commits before
-  init (long-lived HEAD reflog), a synthetic workspace with 300 session files
-  across `opencode` and `copilot` and 6,000 synthetic session entries (in a
-  temp workspace outside the repo), pending spool of 12 raw entries exercising
-  every #26 guard category (7 ordinary human entries across 3 conversations,
-  1 duplicate triple, 1 locally excluded conversation, 1
-  `promptOrigin: "orchestrator"`, 1 stale >30 days, 1 future-skew +2h) plus
-  committed repo redaction rules and a valid pinned org-rules cache in the
-  per-clone common git dir (the synthetic pointer source is unreachable; the
-  cache is pre-seeded so the hook reads it locally and never fetches). Net 8
-  stored entries: duplicate deduped, excluded/orchestrator/stale dropped,
-  future-skew kept with explicit unknown branch and count-only warning,
-  ordinary entries attributed `main`/`reflog`. All fixture data is synthetic
-  (fake session ids/prompts/redaction placeholders; no real prompt or secret).
+  init (long-lived HEAD reflog), a synthetic discovery-isolated workspace with
+  150 OpenCode sessions (one SQLite DB) and 150 Copilot `.jsonl` session files
+  (300 session units / 6,000 historical synthetic prompts) plus a pre-seeded
+  per-clone capture watermark and one newly appended prompt per provider
+  (warmup captures only those 2 new incremental prompts; steady commits attach
+  pending entries), pending spool of 12 raw entries exercising every #26 guard
+  category (7 ordinary human entries across 3 conversations, 1 duplicate
+  triple, 1 locally excluded conversation, 1 `promptOrigin: "orchestrator"`,
+  1 stale >30 days, 1 future-skew +2h) plus committed repo redaction rules and
+  a valid pinned org-rules cache in the per-clone common git dir (the synthetic
+  pointer source is unreachable; the cache is pre-seeded so the hook reads it
+  locally and never fetches). Net 8 stored pending entries per steady commit:
+  duplicate deduped, excluded/orchestrator/stale dropped, future-skew kept with
+  explicit unknown branch and count-only warning, ordinary entries attributed
+  `main`/`reflog`. All fixture data is synthetic (fake session ids/prompts/
+  redaction placeholders; no real prompt or secret); ambient host discovery is
+  isolated in the E2E environment.
 - **Reporting:** `go test ./internal/cli -run '^$' -bench '^BenchmarkCommitPath$' -benchtime=3x -v`
   runs `BenchmarkCommitPath/small` and
   `BenchmarkCommitPath/large_history_guards`, prints fixture facts and `ns/op`
@@ -255,31 +263,34 @@ no session history rescan runs on the commit path.
   checkout reported:
   - baseline `git commit --allow-empty` with no hooks installed: ~107 ms median
     (5 commits);
-  - small fixture: median **~864 ms**, mean ~863 ms (min ~852 ms, max ~873 ms);
-  - large-history/guards fixture: median **~909 ms**, mean ~904 ms (min
-    ~869 ms, max ~954 ms);
-  - benchmark `ns/op` across `-benchtime=3x`/`2x` runs: small ~839–886 ms,
-    large ~858–928 ms (run-to-run variance).
-  The large-history/guards fixture adds only ~45 ms (~5%) over the small case:
-  the 300 session files / 6,000 history entries are never scanned, and the
-  #25/#26 guards plus rule layers are bounded work. The ~0.9 s local total is
-  dominated by Windows process startup / child-git process launches (concern
-  #3 in issue #27), not by history or guards. CI timings differ by runner and
-  are reported per run by the CI benchmark step (a Windows CI runner has
-  reported a lower number than this local measurement; do not extrapolate
-  either direction); **Windows latency on a real work machine remains
-  unmeasured** (deferred, requires a maintainer work-machine measurement; no
-  work-machine polish promise).
+  - small fixture: median **~915 ms**, mean ~917 ms (min ~903 ms, max ~931 ms);
+  - large-history/guards fixture: median **~957 ms**, mean ~965 ms (min
+    ~948 ms, max ~997 ms);
+  - benchmark `ns/op` varies run-to-run.
+  The large-history/guards fixture adds only ~42 ms (~4.5%) over the small
+  case: the 6,000 pre-seeded history prompts are not scanned (only the 2
+  appended prompts are captured during warmup, and steady commits skip
+  unchanged providers), and the #25/#26 guards plus rule layers are bounded
+  work. The ~0.9 s local total is dominated by Windows process startup /
+  child-git process launches (concern #3 in issue #27), not by history or
+  guards. CI timings differ by runner and are reported per run by the CI
+  benchmark step (a Windows CI runner has reported a lower number than this
+  local measurement; do not extrapolate either direction); **Windows latency
+  on a real work machine remains unmeasured** (deferred, requires a maintainer
+  work-machine measurement; no work-machine polish promise).
 
 ### What the commit path actually does (bounded work)
 
 - **`commit-msg`:** rule-layer filesystem reads plus one
-  `git rev-parse --git-common-dir` lookup; hook-time capture (`opencode`
-  read-only SQLite metadata/new rows and `copilot` workspace storage stat/list
-  with watermark skip, redaction over prompts and bounded reasoning suffix,
-  atomic pending merge and watermark write only after the merge); pending-spool
-  read/parse (tens of entries); #26 filters in memory; validation +
-  built-in/custom redaction over prompt kilobytes; branch attribution (below);
+  `git rev-parse --git-common-dir` lookup; hook-time capture (registered
+  providers—OpenCode read-only SQLite metadata/new rows and Copilot workspace
+  storage stat/list with watermark skip; session/workspace metadata reads are
+  size-bounded, Windows UNC/device paths are rejected, SQLite uses a 1s busy
+  timeout and the hook context; redaction over prompts and a bounded reasoning
+  suffix; opaque watermark validation/merge; atomic pending merge and watermark
+  write only after the merge); pending-spool read/parse (bounded; tens of
+  entries); #26 filters in memory; validation + built-in/custom redaction over
+  prompt kilobytes; branch attribution (below);
   up to two `git config --get core.commentString` / `core.commentChar` lookups
   when pending entries normalize; one `git interpret-trailers` run reading the
   candidate message from stdin; one message-file write only after success.
@@ -317,12 +328,22 @@ no session history rescan runs on the commit path.
   count, this worktree's HEAD reflog length, prompt kilobytes and only new
   session rows appended since the per-clone watermark (live OpenCode sessions
   can hold megabytes of full reasoning; capture redacts only a bounded suffix
-  when a positive `reasoningTailLength` is configured). There is one local
+  when a positive `reasoningTailLength` is configured, with the documented
+  long-secret-straddling-cut residual in
+  [configuration.md](configuration.md#canonical-settings-table)). Local file
+  reads are capped (Copilot session file 32 MiB, `workspace.json` 1 MiB,
+  `.code-workspace` 4 MiB, pending spool 32 MiB, watermark 16 MiB); oversized
+  Copilot session files are skipped with a value-free missing-log warning.
+  Windows UNC/device paths (`\\...`, `//...`, `\\?\...`, `\\.\...`) are
+  rejected before any filesystem access for session, workspace and evidence
+  paths. SQLite uses a 1s busy timeout and query contexts so a locked database
+  fails into a warn-only missing log rather than stalling. There is one local
   exclusion-config call per hook, one single-commit `rev-list`, no commit
   history traversal, no total session-history rescan and no network. The
   measured small-to-large fixture delta above is what the #25/#26 guards and
   rule layers cost with all of them active; live hook-time capture timing on
-  Windows is exercised by the fixture E2E tests (`internal/cli/capture_e2e_test.go`).
+  Windows is exercised by the fixture E2E tests (`internal/cli/capture_e2e_test.go`)
+  and the wired commit-path fixture (`internal/cli/commitpath_fixture_test.go`).
 
 ### Hard internal commit-path timeout
 
@@ -350,9 +371,17 @@ no session history rescan runs on the commit path.
   warning naming only the hook and timeout (for example
   `commit-msg hook exceeded the 5s internal commit-path timeout; ... the
   commit message is unchanged and the commit succeeds; warn-only`), cancels
-  pending git child commands, stops at the next in-memory checkpoint, and
-  returns nil so the installed shim exits 0. No prompt text, secrets, entry
-  content, branch/config values or model text appear in the warning.
+  pending git child commands, stops at the next in-memory capture/provider
+  checkpoint, and returns nil so the installed shim exits 0. No prompt text,
+  secrets, entry content, branch/config values or model text appear in the
+  warning. Capture cancellation is **cooperative, not preemptive**: `Sync`
+  checks `ctx` before/after each provider and at each prompt-entry mapping,
+  passes `ctx` to SQLite query calls (with the 1s busy timeout) and caps local
+  session/workspace/spool/watermark reads. A blocking local filesystem read or
+  SQLite internal operation is not interrupted mid-call; it finishes or hits
+  its bound before the hook observes cancellation at the next checkpoint, so
+  "stops promptly" means bounded by those caps/checkpoints, not real-time
+  preemption.
   - `commit-msg` builds the trailer output with a single
     `git interpret-trailers` call over an in-memory candidate (stdin) and
     writes the message file once only after success; a timeout leaves the
@@ -383,7 +412,8 @@ no session history rescan runs on the commit path.
 - **Documented limitations:** the commit itself has already succeeded (or
   continues) and cannot be rolled back; timeout cancellation is observed at
   the next checkpoint or git process kill, so a single bounded local file
-  read/regex call can finish before the hook returns (bounded in practice by
+  read, SQLite busy wait (1s cap), regex call or provider blocking read can
+  finish before the hook returns (bounded in practice by the fixed caps above,
   tens of spool entries, prompt kilobytes and this worktree's reflog; "stops
   promptly" means no further phases run after the timeout is observed, not
   preemptive interruption mid-syscall/mid-regex); a timeout after the note
@@ -651,19 +681,26 @@ implements these obligations:
   uncommitted watermark lives at
   `<common-git-dir>/promptreceipts/capture-watermark.json` (beside org caches,
   never committed) and records per `(source, conversation.id)` the last
-  captured entry id/sequence/timestamp plus provider scan cursor/file identity.
-  On each sync only new appended session data is read: an unchanged session
-  skips message reads (OpenCode signature) or file parsing (Copilot file
-  identity), an unchanged OpenCode database/WAL file identity skips reopening
-  SQLite entirely, and a commit with no new prompts leaves the pending spool and
-  watermark untouched. The watermark advances only after new redacted entries
-  are durably written (temp + fsync + atomic rename) to the per-worktree
-  pending spool; a failed pending write leaves the watermark unchanged, and a
-  failed watermark write after a pending write is warned (at-least-once absorbed
-  by transport triple dedupe). Pending entries are validated and merged
-  preserving existing spool entries; a corrupt/invalid existing spool is left
-  untouched and warned. Covered by `internal/capture` tests and the CLI E2E
-  hook test.
+  captured entry id/sequence/timestamp plus opaque provider-owned cursor JSON,
+  and per provider an opaque identity JSON under `providers.<source>` (for
+  example OpenCode database/WAL file identity). Shared watermark/doctor code
+  never interprets provider cursor/identity JSON, so adding or replacing a
+  provider behind the `Provider` (`Name`/`Capture`/`Inspect`) interface does
+  not change shared sync/watermark/doctor/CLI logic. On each sync only new
+  appended session data is read: an unchanged session skips message reads
+  (OpenCode signature) or file parsing (Copilot file identity), an unchanged
+  OpenCode database/WAL file identity skips reopening SQLite entirely, and a
+  commit with no new prompts leaves the pending spool and watermark untouched.
+  The watermark advances only after new redacted entries are durably written
+  (temp + fsync + atomic rename) to the per-worktree pending spool; a failed
+  pending write leaves the watermark unchanged, and a failed watermark write
+  after a pending write is warned (at-least-once absorbed by transport triple
+  dedupe). Pending entries are validated and merged preserving existing spool
+  entries; a corrupt/invalid existing spool is left untouched and warned.
+  OpenCode SQLite reads use `mode=ro` and a read-only connection (verified not
+  to modify the database); local reads are size-bounded and Windows UNC/device
+  paths are rejected. Covered by `internal/capture` tests and the CLI E2E hook
+  test.
 - **Capture-time branch stamping (`branchBasis: "capture"`) remains future
   work:** capture does not watch/persist at prompt time; attach-time reflog
   attribution still stamps the branch as documented below.
@@ -821,6 +858,70 @@ container format to the per-worktree spool:
   spool intact for the next ordinary commit.
 - The note is authoritative; author edits to the note are trust-based, as
   documented in [architecture.md](architecture.md).
+
+## Manual capture and redact JSON shapes
+
+Both manual commands print value-free JSON when `--json` is passed; prompts
+and reasoning are never printed to stderr. Shapes are stable at version `0.1`:
+
+**`promptreceipts capture [--dry-run] --json`** (`promptreceipts-capture/0.1`):
+
+```json
+{
+  "schemaVersion": "promptreceipts-capture/0.1",
+  "dryRun": false,
+  "capturedEntries": 1,
+  "pendingEntries": 2,
+  "pendingWritten": true,
+  "watermarkUpdated": true,
+  "excludedCount": 0,
+  "warnings": ["value-free warning text"],
+  "providers": [
+    {
+      "source": "opencode",
+      "present": true,
+      "locations": ["/home/me/.local/share/opencode/opencode.db"],
+      "visibleCount": 3,
+      "scannedCount": 1,
+      "cachedSkip": false,
+      "notes": ["value-free provider note"]
+    }
+  ]
+}
+```
+
+- `capturedEntries` is the number of new redacted entries mapped in this run
+  (for a `--dry-run`, what would be captured); `pendingEntries` is the total
+  pending spool size after a write (0 for a dry run); `pendingWritten` and
+  `watermarkUpdated` report durable writes; `excludedCount` counts classified
+  or non-target records.
+- `warnings` and `providers` are omitted when empty. `providers` follows the
+  registered provider order; each `ProviderInfo` has the generic normalized
+  fields shown (`source`, `present`, `locations`, `visibleCount`,
+  `scannedCount`, `cachedSkip`, `notes`) and never contains prompt or session
+  content. Provider-specific diagnostics stay in value-free warning/note text.
+- `--dry-run` performs read/redaction/mapping but writes neither pending spool
+  nor watermark. Exit codes: 0 success, 1 capture/config error, 2 usage error.
+
+**`promptreceipts redact --json < prompt.txt`** (`promptreceipts-redact/0.1`):
+
+```json
+{
+  "schemaVersion": "promptreceipts-redact/0.1",
+  "redacted": "Example with [REDACTED:api-key]",
+  "placeholders": { "api-key": 1 },
+  "totalPlaceholders": 1,
+  "summary": "api-key=1"
+}
+```
+
+- `redacted` is the idempotent redaction result using the built-in engine plus
+  additive repo/org-cache/local rule layers; `placeholders` maps placeholder
+  type names to counts; `totalPlaceholders` is their sum; `summary` is a
+  value-free `type=count, ...` list (omitted when no placeholder matched). On
+  redaction failure the command writes no JSON
+  to stdout (exit 1, value-free stderr). Plain `redact` (without `--json`)
+  writes only the redacted text and no trailing newline.
 
 ## Trailer format
 

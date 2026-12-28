@@ -123,7 +123,7 @@ One **entry** = one prompt event in one conversation (a top-level/human prompt b
 | `schemaVersion` | string | Version of the entry schema: current writer stamps `promptreceipts-log/0.2` (2026-12-27, issue #25); legacy `promptreceipts-log/0.1` (approved 2026-12-26) remains accepted without warning; see §6 and V1 in §7. Stamped on every entry; readers parse each entry by its own version. |
 | `entryId` | string | Stable identifier of the prompt entry **within its conversation** (not guaranteed globally unique). Use the source-native prompt/exchange/message id when exposed; otherwise a deterministic id derived from conversation + sequence (e.g. `conversationId#sequence`). The entry identity used for ordering ties and de-duplication is the full triple `(conversation.source, conversation.id, entryId)`, never `entryId` alone. |
 | `conversation` | object | Grouping identity: `source` = harness/provider id (`copilot`, `opencode`, `claude-code`, distribution-qualified if relevant); `id` = native session id; optional `parentId` = native parent conversation id only when the source exposes a reliable link (§5). |
-| `sequence` | integer >= 1 | Normalized 1-based ordinal position of this prompt within its conversation, following the source's authoritative conversation order (no timestamp sorting; contiguous ordinals, not native sparse sequence numbers). Ordering key within a conversation. |
+| `sequence` | integer >= 1 | Normalized 1-based ordinal position of this prompt within its conversation in the source's authoritative conversation order (no timestamp sorting). Ordering key within a conversation. OpenCode emitted prompts are contiguous within captured conversation state; Copilot uses the 1-based source `requests[]` position, so gaps are accepted when empty/excluded requests or entries not attributed to this repository are skipped (see §8). Sequence values are stable source-order positions, never renumbered per repository note. |
 | `timestamp` | string | RFC 3339 UTC timestamp of the prompt, at millisecond precision when the source has milliseconds. Where the source exposes no prompt-level time, the enclosing exchange/checkpoint time is used and flagged with optional `timestampBasis` (see D7). |
 | `prompt` | string | The **redacted** prompt text. Raw prompt text is never stored; the mapper redacts in memory before producing the entry. Placeholder format below. |
 | `model` | object | Primary display model: the model of the first/primary assistant message answering the prompt. `name`: required non-empty human-readable display name (e.g. `Claude Sonnet`, `GPT-4o`), except when `unresolved: true` it holds the raw source id verbatim (e.g. `copilot/auto`). `version`: required non-empty when the version is separable from the name and `unresolved` is not true (e.g. `4.5`); omitted when the version is embedded in `name` (e.g. `GPT-4o`) or when `unresolved: true`. `rawId` (required, always written): source identifier verbatim. `unresolved` (optional boolean): true only when no human-readable mapping exists; then `version` is omitted and rendering must visibly mark the model unresolved. Model is recorded per message/step (D2); `model` is the entry's display model, `messageModels` holds the per-message sequence when exposed. Mapping raw ids to name/version is a per-harness mapper concern (D1). |
@@ -169,7 +169,7 @@ representation is D8; per-field population rules are below.
 | `filesChanged` | array of strings | Repo-relative paths of files written/edited/deleted in response to the prompt, when cheaply derivable from write/edit tool data or an explicit list; reads/existing `pathHints` alone do not qualify. Semantics/session fallback decided in D5. | Entire `FilesTouched` (session-level), OpenCode edit tool metadata, VS Code edit ops, Claude tool calls, SpecStory tool/path-hint aggregation |
 | `usage` | object: optional integer fields `inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `reasoningTokens`, and an unambiguous context metric if one exists | Only fields the source actually reports are present; never zero-filled; no cross-source summing. Missing/per-vendor fields stay absent. Names/granularity/scope label decided in D6; cost stays out of v1. | OpenCode assistant step tokens/cost; Claude `message.usage`; SpecStory `Message.usage` where present; Entire checkpoint/session token usage |
 | `outcomes` | array/object of bite-size facts (e.g. tests passed, merged clean, rework) | Only if a source or hook produces it for free; never synthesized from AI summaries or turn-lifecycle status. Decided: absent throughout v1 (D12). | None yet found |
-| `promptOrigin` | string enum, proposed `human` / `orchestrator` | Optional orchestration label: set when the source lets the mapper distinguish a human-typed prompt from an orchestrator/subagent-generated prompt; absent when unknown. Nested/deeper prompts are excluded by default per D10 and only included when configured. Transport excludes entries labelled `promptOrigin: "orchestrator"` from attach by default with a count/source warning (issue #26); entries with `human` or absent still attach. | OpenCode child sessions (`parent_id`), Claude Code sidechain/subagent records; absent elsewhere |
+| `promptOrigin` | string enum, proposed `human` / `orchestrator` | Optional orchestration label: set when the source lets the mapper distinguish a human-typed prompt from an orchestrator/subagent-generated prompt; absent when unknown. Nested/deeper prompts are excluded by default per D10 and only included when configured. Transport excludes entries labelled `promptOrigin: "orchestrator"` from attach by default with a count/source warning (issue #26); entries with `human` or absent still attach. Copilot request entries are labelled `human` (user chat turns; the format exposes no parent/orchestrator signal, see §8). | OpenCode child sessions (`parent_id`), Claude Code sidechain/subagent records; VS Code request entries carry `human` with no orchestrator signal in the format |
 | `timestampBasis` | string enum, proposed `prompt` / `exchange` / `checkpoint` | Optional fidelity marker set when core `timestamp` is not the prompt-submission time but the enclosing exchange or checkpoint time (D7); omitted when the timestamp is the prompt's own. | Entire metadata (checkpoint only) and any source lacking prompt-level times |
 | `branch` | string (short git branch name, e.g. `main`, `feature/x`) | Optional per-entry branch active when the prompt was typed, set only when known. Attach-time correlation from this worktree's HEAD reflog stamps `branchBasis: "reflog"`; future capture-time stamping uses `branchBasis: "capture"`. Omitted when unknown/absent — never `null` (D8). Validation: trimmed, non-empty, no control chars/whitespace, reasonable git branch shape; errors never echo the value. | Reflog correlation at attach time (D13); capture-time watcher is deferred future capture work |
 | `branchBasis` | string enum `reflog` / `capture` / `unknown` | Provenance/marker for `branch`: `reflog` = correlated from this worktree's HEAD reflog at attach time; `capture` = reserved for future capture-time stamping; `unknown` = attribution was attempted and ambiguous/unavailable (first-class value, distinguishable from old logs that omit both). `unknown` requires `branch` absent; `reflog`/`capture` require a valid non-empty `branch`; `branch` without a non-unknown basis is invalid; `branchBasis: "unknown"` alone is valid. Old 0.1 logs omit both fields and parse unchanged. | Issue #25 (D13) |
@@ -655,7 +655,14 @@ sessions in issue #50 (details in
   raw suffix (`max(2*N+512, 1024)` runes) and then truncates to the last N
   redacted runes; leading reasoning can never be stored and the retained
   suffix still preserves redact-then-truncate. `0`/`-1` keeps whole redacted
-  reasoning. Never stores full/raw reasoning.
+  reasoning. Never stores full/raw reasoning. **Documented residual:** a
+  secret that straddles the raw-suffix cut is redacted only by its suffix
+  portion; a prefix-anchored pattern could miss it if that portion also reaches
+  the stored tail (the cut-to-tail margin is at least N+512 runes for large N
+  and 1024-N for small N, so this requires an unusually long secret), while the
+  entropy tier still covers high-entropy suffixes. The full prompt is always
+  redacted without a suffix cut; `0`/`-1` reasoning has no cut. This bounded
+  suffix trade-off is also recorded in `docs/configuration.md`.
 - **Files/path mapper notes:** `filesChanged` = write/edit/create/delete tool
   or `textEditGroup` paths only, repo-relative, filtered to the repo being
   captured, deduped; read/search/glob/grep path inputs and shell/workdir path
@@ -672,11 +679,16 @@ sessions in issue #50 (details in
   images/attachments are never captured. Child sessions (`parent_id`) are
   orchestrator-classified and excluded without reading their message history.
 - **Copilot prompt record classification:** request `message.text` with usable
-  text is human; whitespace/empty requests are skipped while retaining their
-  source request position (`sequence` has gaps only when source records were
-  dropped; still 1-based source order, never timestamp sorted); editing-only
-  sessions with no requests produce no entries; no parent/orchestrator signal
-  exists in Copilot chat sessions.
+  text is user-authored chat prompt text; whitespace/empty requests are skipped
+  while retaining their source request position. `sequence` is the 1-based
+  source request index, so gaps are accepted when empty/excluded requests or
+  entries not attributed to this repository are skipped (source order is still
+  authoritative, never timestamp sorted). Because VS Code Copilot's
+  `chatSessions` request format exposes no parent/subagent/orchestrator signal,
+  every captured request entry is labelled `promptOrigin: "human"` (these are
+  the user chat turns in `requests[]`, not agent-internal turns); no child
+  conversation is emitted. Editing-only sessions with no requests produce no
+  entries.
 - **Message-level models:** OpenCode assistant steps can switch models within a
   prompt; `model` is the first step and `messageModels` lists distinct model
   ids in order only when more than one distinct model appears (a single model

@@ -107,7 +107,7 @@ func TestE2ECaptureOpenCodeHookAttachesRedactedNoteExtractReviewDoctor(t *testin
 	if strings.Contains(res.stderr, e2eCaptureSecret) || strings.Contains(res.stderr, "E2E hook prompt") {
 		t.Errorf("commit stderr leaked prompt/secret:\n%s", res.stderr)
 	}
-	if !strings.Contains(res.stderr, "capture") && strings.Contains(res.stderr, "warning: capture") {
+	if strings.Contains(res.stderr, "warning: capture") {
 		// Any capture warning in this fixture is unexpected (all paths readable).
 		t.Errorf("unexpected capture warning:\n%s", res.stderr)
 	}

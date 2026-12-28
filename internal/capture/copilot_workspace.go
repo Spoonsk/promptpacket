@@ -44,6 +44,10 @@ func findCopilotWorkspaces(ctx context.Context, storageRoots []string, repoRoot 
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
+		if isNonLocalWindowsPath(root) {
+			warnings = append(warnings, "copilotide: skipped a workspace storage root that is a non-local UNC/device path")
+			continue
+		}
 		entries, err := os.ReadDir(root)
 		if err != nil {
 			warnings = append(warnings, "copilotide: workspace storage path is not readable: "+root)
@@ -58,7 +62,7 @@ func findCopilotWorkspaces(ctx context.Context, storageRoots []string, repoRoot 
 			}
 			wsDir := filepath.Join(root, entry.Name())
 			wsJSONPath := filepath.Join(wsDir, "workspace.json")
-			data, rerr := os.ReadFile(wsJSONPath)
+			data, rerr := readFileBounded(wsJSONPath, maxWorkspaceMetadataBytes)
 			if rerr != nil {
 				continue
 			}
@@ -71,6 +75,10 @@ func findCopilotWorkspaces(ctx context.Context, storageRoots []string, repoRoot 
 				uri = strings.TrimSpace(ws.Folder)
 			}
 			if uri == "" {
+				continue
+			}
+			if decoded, derr := decodeURI(uri); derr == nil && isNonLocalWindowsPath(decoded) {
+				warnings = append(warnings, "copilotide: skipped a workspace entry whose path is a non-local UNC/device path")
 				continue
 			}
 			matched, direct, roots := matchCopilotWorkspaceURI(uri, repoRoot)
@@ -98,6 +106,9 @@ func matchCopilotWorkspaceURI(uri, repoRoot string) (matched, direct bool, roots
 	remote := isRemoteVSCodeURI(uri)
 	decoded, err := decodeURI(uri)
 	if err != nil || strings.TrimSpace(decoded) == "" {
+		return false, false, nil
+	}
+	if isNonLocalWindowsPath(decoded) || isNonLocalWindowsPath(repoRoot) {
 		return false, false, nil
 	}
 	if remote {
@@ -129,7 +140,14 @@ func matchCopilotWorkspaceURI(uri, repoRoot string) (matched, direct bool, roots
 	// plain path); read a saved .code-workspace file when present.
 	workspaceRoots, ok := copilotWorkspaceFileFolders(decoded)
 	if ok {
-		allInside := true
+		var localRoots []string
+		for _, root := range workspaceRoots {
+			if root != "" && !isNonLocalWindowsPath(root) {
+				localRoots = append(localRoots, root)
+			}
+		}
+		workspaceRoots = localRoots
+		allInside := len(workspaceRoots) > 0
 		for _, root := range workspaceRoots {
 			if root == "" || !isWithin(repoRoot, root) {
 				allInside = false
@@ -170,11 +188,14 @@ func matchCopilotWorkspaceURI(uri, repoRoot string) (matched, direct bool, roots
 }
 
 func copilotWorkspaceFileFolders(path string) ([]string, bool) {
+	if isNonLocalWindowsPath(path) {
+		return nil, false
+	}
 	p := normalizeAbs(path)
 	if !strings.HasSuffix(strings.ToLower(p), ".code-workspace") {
 		return nil, false
 	}
-	data, err := os.ReadFile(p)
+	data, err := readFileBounded(p, maxWorkspaceFileBytes)
 	if err != nil {
 		return nil, false
 	}
@@ -250,6 +271,9 @@ func slashPathContains(root, child string) bool {
 }
 
 func listCopilotSessionFiles(workspaceDir string) ([]copilotSessionFile, error) {
+	if isNonLocalWindowsPath(workspaceDir) {
+		return nil, errCopilotNoSessionsDir
+	}
 	chatDir := filepath.Join(workspaceDir, "chatSessions")
 	entries, err := os.ReadDir(chatDir)
 	if err != nil {

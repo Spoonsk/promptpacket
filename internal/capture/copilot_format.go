@@ -4,18 +4,32 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 )
+
+// maxSessionFileBytes bounds one Copilot chat session read on the commit path;
+// oversized session files are skipped with a value-free missing-log warning.
+const maxSessionFileBytes int64 = 32 << 20
+
+// maxWorkspaceMetadataBytes bounds VS Code workspace.json metadata reads.
+const maxWorkspaceMetadataBytes int64 = 1 << 20
+
+// maxWorkspaceFileBytes bounds .code-workspace folder-list reads.
+const maxWorkspaceFileBytes int64 = 4 << 20
 
 // LoadCopilotSessionFile reads and parses one VS Code Copilot chat session file
 // (.json snapshot or .jsonl incremental envelope stream). Adapted from
 // SpecStory's copilotide loader.go (Apache-2.0, pinned tag v2.17.0; see
 // specstory/NOTICE.md), with the upstream debug/raw side-file paths removed so
-// this package only ever returns in-memory data.
+// this package only ever returns in-memory data. Reads are bounded and Windows
+// UNC/device paths are rejected.
 func LoadCopilotSessionFile(path string) (*VSCodeComposer, error) {
-	data, err := os.ReadFile(path)
+	return loadCopilotSessionFileWithLimit(path, maxSessionFileBytes)
+}
+
+func loadCopilotSessionFileWithLimit(path string, maxBytes int64) (*VSCodeComposer, error) {
+	data, err := readFileBounded(path, maxBytes)
 	if err != nil {
 		return nil, fmt.Errorf("could not read Copilot session file")
 	}

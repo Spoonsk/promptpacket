@@ -104,12 +104,11 @@ type DoctorOptions struct {
 	// (same test seam pattern as init). A nil detector uses the built-in API.
 	VisibilityDetector func(ctx context.Context, identity RemoteIdentity) Visibility
 
-	// OpenCodeDBPath and CopilotUserDataDirs are explicit harness location
-	// seams (tests and controlled setups). The CLI leaves them empty: doctor
-	// honors the same OPENCODE_DB/default and local promptreceipts.copilotideUserDataDir
+	// ProviderLocations maps capture provider source ids to explicit local
+	// discovery locations (tests and controlled setups). The CLI leaves it
+	// empty: doctor honors the same OPENCODE_DB/local-config/OS-default
 	// discovery the commit hooks use.
-	OpenCodeDBPath      string
-	CopilotUserDataDirs []string
+	ProviderLocations map[string][]string
 
 	visibilityAPI *visibilityAPI
 	binaryProbe   func(path string) (string, error)
@@ -852,7 +851,7 @@ func doctorCaptureCheck(r gitutil.Repo, base doctorBase, opts DoctorOptions) Doc
 	chk := DoctorCheck{ID: DoctorCheckCapture, Title: "Prompt capture"}
 	spool := base.spool
 	chk.Details = append(chk.Details, fmt.Sprintf("stale-entry window (attachStaleWindowDays): %d days (source: %s)", spool.staleWindowDays, spool.staleSource))
-	chk.Details = append(chk.Details, "capture integration: active (opencode + copilotide providers read local session data at hook time; no daemon/watch and no network on the commit path)")
+	chk.Details = append(chk.Details, "capture integration: active (registered providers read local session data at hook time; no daemon/watch and no network on the commit path)")
 
 	ctx := context.Background()
 	if base.hookProbeTimeout > 0 {
@@ -861,38 +860,18 @@ func doctorCaptureCheck(r gitutil.Repo, base doctorBase, opts DoctorOptions) Doc
 		defer cancel()
 	}
 	inspect := capture.InspectForDoctor(ctx, capture.DoctorInspectOptions{
-		Repo:                r,
-		CommonGitDir:        base.commonGitDir,
-		Now:                 base.now,
-		StaleWindowDays:     spool.staleWindowDays,
-		OpenCodeDBPath:      opts.OpenCodeDBPath,
-		CopilotUserDataDirs: opts.CopilotUserDataDirs,
+		Repo:              r,
+		CommonGitDir:      base.commonGitDir,
+		Now:               base.now,
+		StaleWindowDays:   spool.staleWindowDays,
+		ProviderLocations: opts.ProviderLocations,
 	})
 
-	// Harness session locations and recent sessions visible.
-	openCodeLoc := inspect.OpenCodePath
-	if openCodeLoc == "" {
-		openCodeLoc = "(unresolved)"
+	// Provider-owned value-free discovery details (harness session locations,
+	// recent sessions, overrides and config-specific wording).
+	for _, provider := range inspect.Providers {
+		chk.Details = append(chk.Details, provider.Details...)
 	}
-	switch {
-	case inspect.OpenCodeFound && !inspect.OpenCodeUnreadable:
-		chk.Details = append(chk.Details, fmt.Sprintf("opencode session database: %s (present; %d top-level session(s) visible for this repository, %d updated in the last 24h)", openCodeLoc, inspect.OpenCodeVisibleSessions, inspect.OpenCodeRecentSessions))
-	case inspect.OpenCodeUnreadable:
-		chk.Details = append(chk.Details, fmt.Sprintf("opencode session database: %s (unreadable: %s)", openCodeLoc, inspect.OpenCodeUnreadableReason))
-	case inspect.OpenCodeMissingConfigured:
-		chk.Details = append(chk.Details, fmt.Sprintf("opencode session database: %s (configured path missing or inaccessible)", openCodeLoc))
-	default:
-		chk.Details = append(chk.Details, fmt.Sprintf("opencode session database: %s (not found; OpenCode not installed or not used on this machine)", openCodeLoc))
-	}
-	if len(inspect.CopilotStorageRoots) == 0 {
-		chk.Details = append(chk.Details, "VS Code Copilot workspaceStorage: no location found (VS Code not installed or storage not visible)")
-	} else {
-		chk.Details = append(chk.Details, fmt.Sprintf("VS Code Copilot workspaceStorage: %s (override(s) configured: %s)", strings.Join(inspect.CopilotStorageRoots, ", "), boolLabel(inspect.CopilotOverridesConfigured)))
-	}
-	for _, m := range inspect.CopilotMissingOverridePaths {
-		chk.Details = append(chk.Details, "configured VS Code user-data override missing/unreadable: "+m)
-	}
-	chk.Details = append(chk.Details, fmt.Sprintf("copilotide workspaces matching this repository: %d; session files visible: %d (%d updated in the last 24h)", inspect.CopilotWorkspacesMatched, inspect.CopilotSessionFiles, inspect.CopilotRecentSessionFiles))
 
 	// Capture watermark state sane / not stuck / not ahead of reality.
 	switch {
@@ -915,16 +894,12 @@ func doctorCaptureCheck(r gitutil.Repo, base doctorBase, opts DoctorOptions) Doc
 	}
 
 	// Pending spool validity/count and staleness cutoff (no prompt content).
-	var issues []string
-	issues = append(issues, inspect.Warnings...)
-	var fixParts []string
-	spoolBroken := false
+	issues := append([]string(nil), inspect.Warnings...)
+	fixParts := append([]string(nil), inspect.Fixes...)
 	switch {
 	case spool.parseErr:
-		spoolBroken = true
 		chk.Details = append(chk.Details, "pending spool: present but not a valid promptreceipts container")
 	case spool.exists && spool.invalidCount > 0:
-		spoolBroken = true
 		chk.Details = append(chk.Details, fmt.Sprintf("pending spool: present, %d valid, %d invalid entries", spool.validCount, spool.invalidCount))
 		if spool.firstEntryErr != "" {
 			chk.Details = append(chk.Details, "first invalid entry: "+spool.firstEntryErr)
@@ -948,25 +923,6 @@ func doctorCaptureCheck(r gitutil.Repo, base doctorBase, opts DoctorOptions) Doc
 		chk.Details = append(chk.Details, fmt.Sprintf("stale entries: none older than the %d-day stale window", spool.staleWindowDays))
 	}
 
-	if inspect.OpenCodeUnreadable {
-		fixParts = append(fixParts, "Make the OpenCode session database readable (OpenCode 2.0.14+ session_v2/session_message schema) or fix OPENCODE_DB/the path; capture captures no raw prompt and attaches nothing when the database is unreadable")
-	}
-	if inspect.OpenCodeMissingConfigured {
-		fixParts = append(fixParts, "Point OPENCODE_DB (or the installed OpenCode data directory) at an existing readable opencode.db")
-	}
-	if len(inspect.CopilotMissingOverridePaths) > 0 || (inspect.CopilotOverridesConfigured && inspect.CopilotWorkspacesMatched == 0) || (len(inspect.CopilotStorageRoots) == 0 && len(inspect.Warnings) > 0) {
-		fixParts = append(fixParts, fmt.Sprintf("Mount the host VS Code user-data directory (the parent of User) and set local config: git config --local --add %s <mount>/Code; in a dev container or Remote-SSH checkout the hooks read that mount for workspaceStorage", capture.CopilotUserDataDirConfigKey))
-	}
-	if inspect.WatermarkInvalid {
-		fixParts = append(fixParts, fmt.Sprintf("Remove or repair the invalid capture watermark at %s to reset capture cursors (the next capture reprocesses safely; transport deduplicates); doctor --fix never edits local capture state", inspect.WatermarkPath))
-	}
-	if inspect.WatermarkStale {
-		fixParts = append(fixParts, "Make a new commit after an agent prompt to refresh capture; if no prompts are being captured, check the harness session locations above and the capture hook")
-	}
-	if inspect.WatermarkAhead {
-		fixParts = append(fixParts, fmt.Sprintf("If the session store was reset/replaced, remove the capture watermark at %s to reset cursors (transport deduplicates); otherwise check the clock and session database", inspect.WatermarkPath))
-	}
-
 	switch {
 	case spool.parseErr:
 		chk.Status = DoctorStatusBroken
@@ -979,21 +935,28 @@ func doctorCaptureCheck(r gitutil.Repo, base doctorBase, opts DoctorOptions) Doc
 	case len(issues) > 0:
 		chk.Status = DoctorStatusWarn
 		chk.Summary = "Prompt capture needs attention: " + strings.Join(issues, "; ") + "."
-		chk.Fix = strings.Join(fixParts, "; ") + "."
-	case spoolBroken:
-		chk.Status = DoctorStatusBroken
+		if len(fixParts) > 0 {
+			chk.Fix = strings.Join(fixParts, "; ") + "."
+		} else {
+			chk.Fix = "Review the capture warning(s) above and fix the named harness session path or capture state, then retry `promptreceipts doctor`."
+		}
 	default:
 		chk.Status = DoctorStatusOK
-		chk.Summary = fmt.Sprintf("Prompt capture is healthy: harness session locations are readable, %d recent OpenCode and %d recent Copilot session(s) are visible, the capture watermark is %s, and pending entries are within the %d-day attach window.", inspect.OpenCodeRecentSessions, inspect.CopilotRecentSessionFiles, watermarkHealthLabel(inspect), spool.staleWindowDays)
+		presentLocations := 0
+		recentSessions := 0
+		for _, provider := range inspect.Providers {
+			if provider.Present {
+				presentLocations++
+			}
+			recentSessions += provider.RecentCount
+		}
+		if presentLocations == 0 {
+			chk.Summary = fmt.Sprintf("Prompt capture is healthy: no local harness session locations were found (harnesses not installed or not used here), the capture watermark is %s, and pending entries are within the %d-day attach window.", watermarkHealthLabel(inspect), spool.staleWindowDays)
+		} else {
+			chk.Summary = fmt.Sprintf("Prompt capture is healthy: %d harness session location(s) found and readable (%d recent session(s) visible), the capture watermark is %s, and pending entries are within the %d-day attach window.", presentLocations, recentSessions, watermarkHealthLabel(inspect), spool.staleWindowDays)
+		}
 	}
 	return chk
-}
-
-func boolLabel(v bool) string {
-	if v {
-		return "yes"
-	}
-	return "no"
 }
 
 func watermarkHealthLabel(inspect capture.DoctorInspection) string {
@@ -1389,7 +1352,7 @@ func doctorLastCommitCheck(r gitutil.Repo, base doctorBase, hooksStatus, notesSt
 			chk.Fix = "If the hooks and git-notes configuration are wired, make a new ordinary commit (pending entries stay for the next commit) or re-run with `promptreceipts doctor --fix` if a hook/config repair is listed above."
 		default:
 			chk.Status = DoctorStatusWarn
-			chk.Summary = "HEAD has no prompt log attached (no note and no trailer). Hooks and git-notes configuration are not the named cause here: capture found no new human prompts in the readable harness session locations for this repository (or no OpenCode/Copilot session data is visible here), and there is nothing in the pending spool."
+			chk.Summary = "HEAD has no prompt log attached (no note and no trailer). Hooks and git-notes configuration are not the named cause here: capture found no new human prompts in the readable harness session locations for this repository (or no harness session data is visible here), and there is nothing in the pending spool."
 			chk.Fix = "No configuration repair is needed for this cause: make the next commit after an OpenCode or Copilot prompt for this repository; see the capture check above for session locations, and configure promptreceipts.copilotideUserDataDir for a Remote-SSH/dev-container checkout if the VS Code user-data directory is not visible."
 		}
 	}

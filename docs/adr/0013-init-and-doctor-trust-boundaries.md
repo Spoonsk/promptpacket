@@ -143,6 +143,13 @@ Details live in [init-design.md](../init-design.md), [doctor.md](../doctor.md),
   `--fix` still only repairs managed hooks and per-clone notes config. Missing
   configured visibility warns loudly as a missing log (degraded), never a
   silent healthy pass.
-- Evidence: issue #50; [doctor.md](../doctor.md); `internal/setup/doctor.go`,
-  `internal/capture/doctor.go`, `internal/setup/doctor_test.go`,
-  `internal/cli/doctor_e2e_test.go`.
+- Provider diagnostics are normalized into generic `ProviderInspection`
+  details/warnings/fixes and aggregated without provider-specific switches;
+  the healthy summary does not claim harness locations are readable when both
+  providers are absent (it says no local harness locations were found), and
+  warnings carry real value-free fixes (empty/malformed Copilot override,
+  `OPENCODE_DB=:memory:`, invalid/missing-timestamp watermark, etc.) rather
+  than a bare `"."` fix. The dead `spoolBroken` fallback was removed.
+- Evidence: issue #50; [doctor.md](../doctor.md);
+  `internal/setup/doctor.go`, `internal/capture/doctor.go`,
+  `internal/setup/doctor_test.go`, `internal/cli/doctor_e2e_test.go`.

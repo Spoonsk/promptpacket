@@ -118,7 +118,8 @@ settings. Issue #31 decided retention (ADR 0010).
 
 ### Commit-path performance, timeout and no-network contract
 
-- Commit-path work (both commit hooks, including capture sync when it lands,
+- Commit-path work (both commit hooks, including capture sync implemented in
+  the 2026-12-28 issue #50 amendment below,
   redaction, attribution and pollution guards) targets **~500ms typical**. A
   slow hook must degrade to "no new trailer/note attached" and exit 0, never to
   a visibly stalled commit.
@@ -142,8 +143,8 @@ settings. Issue #31 decided retention (ADR 0010).
   watermark of captured session entries and read only new appended data; a
   commit with no new prompts must not rescan history or workspace. Advance the
   watermark only after redacted entries are durably written to the per-worktree
-  spool; triple dedupe absorbs the at-least-once crash window. This is a
-  documented capture-slice contract, not shipped capture code.
+  spool; triple dedupe absorbs the at-least-once crash window. This is
+  implemented by the 2026-12-28 issue #50 amendment below.
 
 ## Consequences
 
@@ -156,8 +157,9 @@ settings. Issue #31 decided retention (ADR 0010).
   skipped logs are diagnosed by `doctor` (ADR 0013).
 - Some pollution vectors have accepted residuals; the capture obligations
   previously deferred are implemented by the #50 amendment.
-- Commit-path latency is budgeted, bounded and audited offline; capture
-  watermark and real work-machine latency remain open (#27).
+- Commit-path latency is budgeted, bounded and audited offline; the capture
+  watermark is implemented by the #50 amendment and real work-machine latency
+  measurement remains open (#27).
 
 ## Decision record
 
@@ -203,6 +205,20 @@ settings. Issue #31 decided retention (ADR 0010).
 - **Missing visibility:** configured override failures and Remote-SSH/dev
   container storage invisibility warn loudly as missing logs; capture failures
   are warn-only and never store raw/partial-unredacted entries.
-- Evidence: issue #50; `internal/capture`, `internal/transport/hooks.go`;
-  [transport.md](../transport.md#capture-time-obligations-implemented-in-issue-50);
-  `internal/cli/capture_e2e_test.go`.
+- **Timeout/evidence honesty:** capture timeout cancellation is cooperative at
+  provider/entry checkpoints plus SQLite query contexts with a 1s busy timeout;
+  local file reads are size-bounded and Windows UNC/device paths are rejected
+  before filesystem access. A blocking local read/SQLite operation is not
+  preempted mid-syscall, so the commit-path timeout is a bounded cooperative
+  guard, not a real-time preemption claim. The commit-path benchmark/test
+  fixture now wires real synthetic OpenCode SQLite and Copilot workspaceStorage
+  fixtures through explicit isolated discovery (`OPENCODE_DB` + local
+  `promptreceipts.copilotideUserDataDir`), pre-seeds a watermark for the large
+  history and captures only new appended prompts on warmup; steady commits skip
+  unchanged providers. `internal/capture` tests prove cancellation, fail-closed
+  redaction, read-only OpenCode DB access and bounded reads.
+- Evidence: issue #50; `internal/capture`, `internal/transport/hooks.go`,
+  `internal/cli/commitpath_fixture_test.go`,
+  `internal/cli/capture_e2e_test.go`;
+  [transport.md](../transport.md#commit-path-performance-budget-issue-27);
+  [transport.md](../transport.md#hard-internal-commit-path-timeout).

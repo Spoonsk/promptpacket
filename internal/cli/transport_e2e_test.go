@@ -85,14 +85,32 @@ func newE2EEnv(t testing.TB) []string {
 	if err := os.MkdirAll(configDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	env := make([]string, 0, len(os.Environ())+4)
+	homeDir := filepath.Join(t.TempDir(), "home")
+	if err := os.MkdirAll(homeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dataDir := filepath.Join(t.TempDir(), "userdata")
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env := make([]string, 0, len(os.Environ())+10)
 	for _, kv := range os.Environ() {
 		key := kv
 		if idx := strings.Index(kv, "="); idx >= 0 {
 			key = kv[:idx]
 		}
 		upper := strings.ToUpper(key)
-		if strings.HasPrefix(upper, "GIT_") || upper == "PROMPTRECEIPTS_PRE_PUSH_ACTIVE" || upper == "GIT_TERMINAL_PROMPT" || upper == "PROMPTRECEIPTS_RULES_FILE" || upper == "APPDATA" || upper == "XDG_CONFIG_HOME" {
+		if strings.HasPrefix(upper, "GIT_") ||
+			strings.HasPrefix(upper, "PROMPTRECEIPTS_") ||
+			upper == "OPENCODE_DB" ||
+			upper == "APPDATA" ||
+			upper == "HOME" ||
+			upper == "USERPROFILE" ||
+			upper == "XDG_CONFIG_HOME" ||
+			upper == "XDG_DATA_HOME" ||
+			upper == "REMOTE_CONTAINERS" ||
+			upper == "DEVCONTAINER" ||
+			upper == "VSCODE_REMOTE_NAME" {
 			continue
 		}
 		env = append(env, kv)
@@ -101,7 +119,15 @@ func newE2EEnv(t testing.TB) []string {
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL="+global,
 		"GIT_TERMINAL_PROMPT=0",
+		// Isolate all capture/doctor harness discovery from ambient host stores.
+		"XDG_DATA_HOME="+dataDir,
+		"REMOTE_CONTAINERS=",
+		"DEVCONTAINER=",
+		"VSCODE_REMOTE_NAME=",
 	)
+	if runtime.GOOS != "darwin" {
+		env = append(env, "XDG_CONFIG_HOME="+configDir, "HOME="+homeDir, "USERPROFILE="+homeDir)
+	}
 	env = append(env, configDirEnv(configDir)...)
 	return env
 }
@@ -111,7 +137,7 @@ func newE2EEnv(t testing.TB) []string {
 func configDirEnv(dir string) []string {
 	switch runtime.GOOS {
 	case "windows":
-		return []string{"AppData=" + dir}
+		return []string{"APPDATA=" + dir}
 	case "darwin":
 		return []string{"HOME=" + dir}
 	default:

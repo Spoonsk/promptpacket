@@ -39,9 +39,11 @@ Two environments to support, but if one borrowed capture layer covers both, capt
 - **OpenCode.**
 - **Also planned:** Claude Code (needs a tester who uses it).
 
-The integration reads each harness's local session data (via the borrowed
-provider subset pinned in `internal/capture/specstory/NOTICE.md`) and
-normalizes it into one shared schema. Existing open-source capture tools
+The integration reads each harness's local session data (through the
+`capture.Provider` interface and built-in providers adapted from the pinned
+SpecStory subset; adapted code lives in `internal/capture`, attribution in
+`internal/capture/specstory/NOTICE.md`) and normalizes it into one shared
+schema. Existing open-source capture tools
 (Entire, SpecStory) already solve much of the capture half and both redact
 secrets by default; SpecStory's open CLI covers OpenCode and, via its
 `copilotide` provider, VS Code Copilot session files directly, and lists native
@@ -67,7 +69,11 @@ reasoning suffix are redacted with our engine before any pending write, mapped
 to `promptreceipts-log/0.2`, and merged into the per-worktree pending spool;
 the per-clone watermark advances only after that durable write. Upstream
 analytics/cloud/telemetry, CLI markdown output and debug/raw paths are not
-vendored.
+vendored. Providers are registered behind an internal `Provider` interface
+(`Name`/`Capture`/`Inspect`) with opaque JSON cursor/identity state in the
+watermark, so adding or replacing a provider does not change shared
+sync/watermark/doctor/CLI logic; local session reads are size-bounded and
+Windows UNC/device paths are rejected before filesystem access.
 
 **What counts as a prompt:** anything a human types in — initial requests, follow-ups, corrections, retries. Prompts from the same conversation stay grouped together, because the conversational chain is the context: a follow-up like "you used the wrong database" only makes sense after the prompt that pointed at a server and asked the agent to find the database.
 
@@ -79,17 +85,22 @@ vendored.
 
 **Incremental capture (issue #27, implemented in issue #50):**
 capture keeps a per-clone, uncommitted watermark of what session entries were
-already captured (per `(source, conversation.id)` cursor plus provider scan
-signature/file identity) under `<common-git-dir>/promptreceipts/capture-watermark.json`
-and reads only new session data appended after it. It does not rescan total
+already captured (per `(source, conversation.id)` cursor plus opaque
+provider-owned scan signature/file identity) under
+`<common-git-dir>/promptreceipts/capture-watermark.json` and reads only new
+session data appended after it. It does not rescan total
 chat history or every session file on each commit; a commit with no new
 prompts leaves the pending spool untouched and exits quickly. The watermark
 advances only after new redacted entries are durably written to the
 per-worktree pending spool (transport triple dedupe absorbs an at-least-once
 crash window). Capture runs at `commit-msg` hook time (no daemon/watch, no
 network); the commit-path budget benchmark
-([transport.md](transport.md#commit-path-performance-budget-issue-27)) covers
-the hook path with the bundled capture provider present.
+([transport.md](transport.md#commit-path-performance-budget-issue-27)) wires
+real synthetic provider fixtures into capture discovery and covers the hook
+path with capture skipping pre-seeded history incrementally. Timeout
+cancellation for capture is cooperative at provider/entry checkpoints and
+bounded local reads/SQLite waits, not preemptive mid-syscall; details are in
+[transport.md](transport.md#hard-internal-commit-path-timeout).
 
 **Optional fields** (filled in when cheaply exposed; absent otherwise, never blocking): reasoning effort, reasoning tail (last ~180 chars, configurable, redacted like prompts), per-message model sequence (`messageModels`), files changed, token/context metrics, outcomes. Each log entry also carries its own **schema version** — notes outlive binaries. The schema leaves room for these from day one so adding them later is an extension, not a redesign. Model *availability* doesn't need capturing — in both environments we know exactly which models people can pick, so "used a weak model" is a fair, checkable critique.
 
@@ -116,7 +127,7 @@ in [ADR 0010](adr/0010-notes-retention-keep-forever-default.md); privacy and
 pollution exclusions in [ADR 0008](adr/0008-privacy-visibility-and-network-boundary.md).
 
 - A **post-commit hook** (installed per repo) takes the prompt log entries since the author's previous commit on the branch and attaches them to the new commit. The commit message itself stays clean: a trailer carries identifiers (session IDs, model, prompt count, hash), and the full redacted transcript lives in **git notes** (`refs/notes/promptreceipts`) alongside the commit. Notes chosen over shadow refs (2026-12-25): one note per commit matches the model, native tooling keeps v1 small; shadow refs only if notes-ref push conflicts prove real.
-- **Hook mechanics (implemented for #5, see [transport.md](transport.md)):** a true `post-commit` hook cannot edit the commit message without rewriting the commit (hash change and hook recursion), so the installed `commit-msg` hook writes the identifier trailer before the commit object is created and the `post-commit` hook attaches the note. The `pre-push` hook pushes the notes ref explicitly. Hooks are warn-only, never fail a commit or push, and preserve/chains existing user hooks. Pollution filters (issue #26 below) run identically in both commit hooks; merge commits and automatic cherry-pick/revert/rebase-pick commits skip attach with a count-only warning and keep pending entries in the spool for the next ordinary commit. Manual conflict-resolution `git commit`s during cherry-pick/revert/rebase run both hooks and attach normally; a `git commit` resolving a merge conflict is still a multi-parent merge commit and is skipped. Commit hooks make no network calls (org rules and org policy come from per-clone caches) and are bounded by a hard internal timeout per hook from the effective `hookTimeoutSeconds` setting (built-in default 5s; issue #27; overridable at repo/machine/org-policy layers, see [configuration.md](configuration.md)): a stuck hook warns value-free and exits 0 rather than stalling the commit. A real commit-path benchmark fixture (small and large synthetic long-lived workspace/history with all guards active) runs in CI and reports latency ([transport.md](transport.md#commit-path-performance-budget-issue-27)).
+- **Hook mechanics (implemented for #5, see [transport.md](transport.md)):** a true `post-commit` hook cannot edit the commit message without rewriting the commit (hash change and hook recursion), so the installed `commit-msg` hook writes the identifier trailer before the commit object is created and the `post-commit` hook attaches the note. The `pre-push` hook pushes the notes ref explicitly. Hooks are warn-only, never fail a commit or push, and preserve/chains existing user hooks. Pollution filters (issue #26 below) run identically in both commit hooks; merge commits and automatic cherry-pick/revert/rebase-pick commits skip attach with a count-only warning and keep pending entries in the spool for the next ordinary commit. Manual conflict-resolution `git commit`s during cherry-pick/revert/rebase run both hooks and attach normally; a `git commit` resolving a merge conflict is still a multi-parent merge commit and is skipped. Commit hooks make no network calls (org rules and org policy come from per-clone caches) and are bounded by a hard internal timeout per hook from the effective `hookTimeoutSeconds` setting (built-in default 5s; issue #27; overridable at repo/machine/org-policy layers, see [configuration.md](configuration.md)): a stuck hook warns value-free and exits 0 rather than stalling the commit. Timeout enforcement is cooperative between bounded local reads/checkpoints and child-git kills (blocking local filesystem/SQLite calls finish or hit their own bounds before cancellation is observed); see [transport.md](transport.md#hard-internal-commit-path-timeout). A real commit-path benchmark fixture (small and large synthetic long-lived workspace/history with all guards active) runs in CI and reports latency ([transport.md](transport.md#commit-path-performance-budget-issue-27)).
 - Notes are pushed/fetched explicitly: `init` wires the fetch refspec (forced `+refs/notes/promptreceipts:refs/notes/promptreceipts`), sets `notes.rewriteRef` and `notes.rewriteMode concatenate` so amend/rebase copy notes to rewritten commits, and installs the warn-only `pre-push` notes push helper. That config is per-clone and not committable, so `init` owns it and the README documents manual setup. Local squash concatenates multiple notes landing on one commit (native notes concatenation of containers; readers parse and deduplicate). Squash merge server-side leaves no note on the merge commit (accepted v1; prompts live in the PR). Branch deletion is safe (notes live on the notes ref); worktrees share notes. Cherry-pick/revert note copying is Git-version/config dependent (newer Git copies notes with `notes.rewriteRef` when cherry-picking/reverting; older Git does not) and has no custom note-copy wiring in v1 (accepted open limitation); automatic cherry-pick/revert/rebase-pick commits run `post-commit` without `commit-msg` and the transport skips pending attach, warning accurately about copied trailer/note state; orphaned-note retention follows the notes-retention decision (keep-forever default; no cleanup ships in v1 — see [Decisions (2026-12-28)](#decisions-2026-12-28)).
 - **Notes retention (decided 2026-12-28):** keep notes forever by default; after the note-size/growth measurement ([transport.md](transport.md#note-size-and-growth)) no fetch-side notes fetching, archive or prune implementation ships in v1 (document-and-stop). The reserved `notesRetentionDays` setting (default 0 = keep forever, range 0..36500; [configuration.md](configuration.md)) is validated/inspectable only and performs no cleanup. Options and future sequencing are recorded under [Decisions (2026-12-28)](#decisions-2026-12-28).
 - **Missing log = a finding.** If a PR arrives with no prompt log, that's something to follow up on with the engineer — usually an install/hook problem. The hook should at minimum warn in the terminal when prompts aren't being stored. Company-wide this is opt-in culture; a team can enforce it manually at review time.

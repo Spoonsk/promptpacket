@@ -1,6 +1,6 @@
 # ADR 0003: Redaction security model and immutable built-in floor
 
-Status: Accepted (2026-12-28)
+Status: Accepted (2026-12-28); amended (2026-12-28)
 
 ## Context
 
@@ -115,8 +115,9 @@ mechanics live in [redaction-rules.md](../redaction-rules.md),
   private org repository rather than a public repo rules file.
 - Redaction failures degrade to "no log attached" with loud value-free
   warnings, never to raw data storage.
-- Capture implementation remains future work; its mappers must produce only
-  redacted fields and must run this redaction layer before emitting entries.
+- Capture implementation landed in issue #50 (see amendment below); its
+  mappers produce only redacted fields and run this redaction layer before
+  emitting entries.
 
 ## Decision record
 
@@ -135,3 +136,30 @@ mechanics live in [redaction-rules.md](../redaction-rules.md),
   [ADR 0004](0004-prompt-log-schema-and-versioning.md),
   [ADR 0007](0007-layered-configuration-and-org-policy.md),
   [ADR 0011](0011-strict-parsing-and-value-free-diagnostics.md).
+
+## Amendments
+
+### 2026-12-28 — issue #50 capture-time redaction implementation
+
+- The capture mapper in `internal/capture` runs this deterministic engine (plus
+  additive repo/org/local rule layers loaded by the caller, never any borrowed
+  redaction library or network) over raw prompt text, reasoning text and
+  changed-file paths in memory before any pending-spool write. A redaction
+  failure aborts the whole capture run fail-closed: tests prove no pending write,
+  no watermark advance and no raw prompt/secret in errors (`redaction failure
+  tests` in `internal/capture`). Raw prompt/reasoning/tool output is never
+  written to disk or logs.
+- For reasoning, a positive `reasoningTailLength` redacts a bounded raw suffix
+  before truncating to the last N redacted runes (performance bound for
+  megabyte-scale live reasoning); `0`/`-1` redacts the whole reasoning. The
+  residual for an unusually long secret straddling the raw-suffix cut is
+  explicitly documented in
+  [ADR 0004](0004-prompt-log-schema-and-versioning.md) (2026-12-28 amendment),
+  [configuration.md](../configuration.md#canonical-settings-table) and
+  [schema-proposal.md](../schema-proposal.md) §8.
+- Capture reads local session stores read-only (OpenCode SQLite `mode=ro`,
+  verified DB-unmodified), bounds local reads and rejects Windows UNC/device
+  paths before filesystem access; see [ADR 0002](0002-capture-integration.md)
+  and [ADR 0005](0005-git-notes-transport-and-commit-path-contract.md)
+  amendments. Evidence: issue #50; `internal/capture`; `docs/capture-evaluation.md`
+  §15.

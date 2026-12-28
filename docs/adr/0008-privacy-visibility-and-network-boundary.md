@@ -133,5 +133,9 @@ consideration, ADR 0010).
   Missing configured Remote-SSH/dev-container storage visibility warns loudly
   as a missing log; `doctor` capture diagnostics are local reads only and never
   print prompt/session content.
-- Evidence: issue #50; `internal/capture`; `internal/capture/specstory/NOTICE.md`;
-  [capture-evaluation.md](../capture-evaluation.md) §15.
+- Local reads are size-bounded and Windows UNC/device namespace paths are
+  rejected before any filesystem access for session/workspace/evidence paths;
+  OpenCode SQLite uses `mode=ro` and is verified not to modify the database.
+  Evidence: issue #50; `internal/capture`; `internal/capture/specstory/NOTICE.md`;
+  [capture-evaluation.md](../capture-evaluation.md) §15;
+  [configuration.md](../configuration.md#security-floor-and-fixed-constants).

@@ -29,6 +29,15 @@ func newTempRepo(t *testing.T) gitutil.Repo {
 	configDir := filepath.Join(t.TempDir(), "userconfig")
 	t.Setenv("AppData", configDir)
 	t.Setenv("XDG_CONFIG_HOME", configDir)
+	// Isolate capture/provider discovery from ambient host session stores.
+	homeDir := filepath.Join(t.TempDir(), "home")
+	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(t.TempDir(), "userdata"))
+	t.Setenv("OPENCODE_DB", "")
+	t.Setenv("REMOTE_CONTAINERS", "")
+	t.Setenv("DEVCONTAINER", "")
+	t.Setenv("VSCODE_REMOTE_NAME", "")
 	dir := t.TempDir()
 	cmd := exec.Command("git", "init", "-q", dir)
 	if out, err := cmd.CombinedOutput(); err != nil {

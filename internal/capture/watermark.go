@@ -19,32 +19,13 @@ const WatermarkSchemaVersion = "promptreceipts-capture-watermark/0.1"
 // other per-clone local caches (org rules/policy) and is never committed.
 const watermarkFileName = "capture-watermark.json"
 
-// OpenCodeCursor is the per-conversation incremental cursor/scan signature for
-// an OpenCode SQLite session. The signature fields let an unchanged session be
-// skipped without reading its message history; LastRowSeq is the highest
-// session_message.seq already consumed.
-type OpenCodeCursor struct {
-	LastRowSeq        int64 `json:"lastRowSeq"`
-	MessageCount      int64 `json:"messageCount"`
-	LastMessageUpdate int64 `json:"lastMessageUpdate"`
-	LastMessageSeq    int64 `json:"lastMessageSeq"`
-	PartCount         int64 `json:"partCount,omitempty"`
-	LastPartUpdate    int64 `json:"lastPartUpdate,omitempty"`
-}
-
-// CopilotCursor is the per-conversation cursor/file identity for a VS Code
-// Copilot session file. FilePath is local-only (never prompt content).
-type CopilotCursor struct {
-	FilePath            string `json:"filePath,omitempty"`
-	FileSize            int64  `json:"fileSize,omitempty"`
-	FileModTimeUnixNano int64  `json:"fileModTimeUnixNano,omitempty"`
-	LastRequestID       string `json:"lastRequestId,omitempty"`
-	LastSequence        int    `json:"lastSequence,omitempty"`
-}
+// maxWatermarkBytes bounds the local watermark read on the commit path.
+const maxWatermarkBytes = 16 << 20
 
 // ConversationState is one per-(source, conversation.id) capture watermark
 // entry. It stores identity/cursor metadata only, never prompt, reasoning or
-// tool text.
+// tool text. Cursor is opaque provider-owned JSON so adding/replacing a provider
+// never changes this shared structure.
 type ConversationState struct {
 	Source         string          `json:"source"`
 	ConversationID string          `json:"conversationId"`
@@ -52,72 +33,59 @@ type ConversationState struct {
 	LastEntryID    string          `json:"lastEntryId,omitempty"`
 	LastSequence   int             `json:"lastSequence,omitempty"`
 	LastTimestamp  string          `json:"lastTimestamp,omitempty"`
-	OpenCode       *OpenCodeCursor `json:"opencode,omitempty"`
-	Copilot        *CopilotCursor  `json:"copilot,omitempty"`
+	Cursor         json.RawMessage `json:"cursor,omitempty"`
 	UpdatedAt      string          `json:"updatedAt,omitempty"`
-}
-
-// FileIdentity is the local metadata (path/size/modtime of the database and its
-// WAL sidecar) used to skip reopening an unchanged OpenCode database on a
-// commit with no new OpenCode activity. It contains no prompt/session content.
-type FileIdentity struct {
-	Path               string `json:"path"`
-	Size               int64  `json:"size"`
-	ModTimeUnixNano    int64  `json:"modTimeUnixNano"`
-	WALSize            int64  `json:"walSize,omitempty"`
-	WALModTimeUnixNano int64  `json:"walModTimeUnixNano,omitempty"`
 }
 
 // Watermark is the per-clone uncommitted capture cursor document. It records
 // what session entries were already captured so each commit reads only newly
-// appended session data.
+// appended session data. Providers holds opaque provider-level identity JSON
+// keyed by Provider.Name() (for example a database file identity); shared code
+// persists it without interpreting it.
 type Watermark struct {
 	SchemaVersion string                       `json:"schemaVersion"`
 	UpdatedAt     string                       `json:"updatedAt,omitempty"`
 	LastSyncAt    string                       `json:"lastSyncAt,omitempty"`
 	Conversations map[string]ConversationState `json:"conversations"`
-	OpenCodeDB    *FileIdentity                `json:"openCodeDb,omitempty"`
+	Providers     map[string]json.RawMessage   `json:"providers,omitempty"`
 }
 
-func openCodeFileIdentity(path string) *FileIdentity {
-	path = filepath.Clean(path)
-	info, err := os.Stat(path)
-	if err != nil {
+func cloneRawJSON(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
 		return nil
 	}
-	id := &FileIdentity{
-		Path:            path,
-		Size:            info.Size(),
-		ModTimeUnixNano: info.ModTime().UnixNano(),
-	}
-	if walInfo, werr := os.Stat(path + "-wal"); werr == nil {
-		id.WALSize = walInfo.Size()
-		id.WALModTimeUnixNano = walInfo.ModTime().UnixNano()
-	}
-	return id
-}
-
-func (f *FileIdentity) matches(path string) bool {
-	if f == nil {
-		return false
-	}
-	if !pathsEqual(f.Path, path) {
-		return false
-	}
-	cur := openCodeFileIdentity(path)
-	if cur == nil {
-		return false
-	}
-	return cur.Size == f.Size && cur.ModTimeUnixNano == f.ModTimeUnixNano &&
-		cur.WALSize == f.WALSize && cur.WALModTimeUnixNano == f.WALModTimeUnixNano
+	out := make(json.RawMessage, len(raw))
+	copy(out, raw)
+	return out
 }
 
 func newWatermark() *Watermark {
-	return &Watermark{SchemaVersion: WatermarkSchemaVersion, Conversations: map[string]ConversationState{}}
+	return &Watermark{
+		SchemaVersion: WatermarkSchemaVersion,
+		Conversations: map[string]ConversationState{},
+		Providers:     map[string]json.RawMessage{},
+	}
 }
 
 func conversationKey(source, id string) string {
 	return source + "/" + id
+}
+
+// conversationStatesForSource returns the persisted generic conversation states
+// owned by source, keyed by conversation id, for one provider run.
+func conversationStatesForSource(wm *Watermark, source string) map[string]ConversationState {
+	out := map[string]ConversationState{}
+	if wm == nil {
+		return out
+	}
+	for _, st := range wm.Conversations {
+		if st.Source != source || st.ConversationID == "" {
+			continue
+		}
+		st.Cursor = cloneRawJSON(st.Cursor)
+		out[st.ConversationID] = st
+	}
+	return out
 }
 
 // WatermarkPath returns the per-clone capture watermark path under the shared
@@ -135,7 +103,7 @@ func LoadWatermark(commonGitDir string) (wm *Watermark, exists bool, err error) 
 		return newWatermark(), false, nil
 	}
 	path := WatermarkPath(commonGitDir)
-	data, err := os.ReadFile(path)
+	data, err := readFileBounded(path, maxWatermarkBytes)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return newWatermark(), false, nil
@@ -152,6 +120,9 @@ func LoadWatermark(commonGitDir string) (wm *Watermark, exists bool, err error) 
 	if parsed.Conversations == nil {
 		parsed.Conversations = map[string]ConversationState{}
 	}
+	if parsed.Providers == nil {
+		parsed.Providers = map[string]json.RawMessage{}
+	}
 	return &parsed, true, nil
 }
 
@@ -167,6 +138,9 @@ func SaveWatermark(commonGitDir string, wm *Watermark) error {
 	if wm.Conversations == nil {
 		wm.Conversations = map[string]ConversationState{}
 	}
+	if wm.Providers == nil {
+		wm.Providers = map[string]json.RawMessage{}
+	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
@@ -176,31 +150,30 @@ func SaveWatermark(commonGitDir string, wm *Watermark) error {
 	return writeFileDurable(WatermarkPath(commonGitDir), buf.Bytes(), 0o644)
 }
 
-// mergeCursors applies provider cursor updates into the watermark. Existing
-// conversation state is replaced by the provider's updated state; LastEntryID/
-// LastSequence/LastTimestamp are filled by capture from the newest redacted
-// entry actually written for that conversation (when present).
-func mergeCursors(wm *Watermark, sessions []CapturedSession, now time.Time) {
+// mergeCursors applies provider conversation cursor updates and provider-level
+// identity updates into the watermark. Existing LastEntryID/LastSequence/
+// LastTimestamp are filled by capture from the newest redacted entry actually
+// written for that conversation (when present).
+func mergeCursors(wm *Watermark, states []ConversationState, providerStates map[string]json.RawMessage, now time.Time) {
 	if wm == nil {
 		return
 	}
 	if wm.Conversations == nil {
 		wm.Conversations = map[string]ConversationState{}
 	}
+	if wm.Providers == nil {
+		wm.Providers = map[string]json.RawMessage{}
+	}
 	stamp := formatTimestampUTC(now)
-	for _, s := range sessions {
-		if s.ConversationID == "" {
+	for _, state := range states {
+		if state.ConversationID == "" || state.Source == "" {
 			continue
 		}
-		key := conversationKey(s.Source, s.ConversationID)
-		state := s.Cursor
-		state.Source = s.Source
-		state.ConversationID = s.ConversationID
-		if s.ParentID != "" && state.ParentID == "" {
-			state.ParentID = s.ParentID
-		}
-		state.UpdatedAt = stamp
+		key := conversationKey(state.Source, state.ConversationID)
 		prev := wm.Conversations[key]
+		if state.ParentID == "" {
+			state.ParentID = prev.ParentID
+		}
 		if state.LastEntryID == "" {
 			state.LastEntryID = prev.LastEntryID
 		}
@@ -210,7 +183,19 @@ func mergeCursors(wm *Watermark, sessions []CapturedSession, now time.Time) {
 		if state.LastTimestamp == "" {
 			state.LastTimestamp = prev.LastTimestamp
 		}
+		if len(state.Cursor) == 0 {
+			state.Cursor = cloneRawJSON(prev.Cursor)
+		} else {
+			state.Cursor = cloneRawJSON(state.Cursor)
+		}
+		state.UpdatedAt = stamp
 		wm.Conversations[key] = state
+	}
+	for name, raw := range providerStates {
+		if strings.TrimSpace(name) == "" || len(raw) == 0 {
+			continue
+		}
+		wm.Providers[name] = cloneRawJSON(raw)
 	}
 	wm.UpdatedAt = stamp
 	wm.LastSyncAt = stamp
@@ -227,25 +212,6 @@ func updateCursorEntry(state *ConversationState, entryID string, sequence int, t
 		state.LastEntryID = entryID
 		state.LastTimestamp = timestamp
 	}
-}
-
-// copilotFileUnchanged reports whether a session file at path with size/modTime
-// was already parsed and recorded in the watermark. This lets a hook skip
-// parsing unchanged session files entirely.
-func (wm *Watermark) copilotFileUnchanged(path string, size, modUnixNano int64) bool {
-	if wm == nil {
-		return false
-	}
-	for _, st := range wm.Conversations {
-		if st.Copilot == nil {
-			continue
-		}
-		if st.Copilot.FilePath != "" && pathsEqual(st.Copilot.FilePath, path) &&
-			st.Copilot.FileSize == size && st.Copilot.FileModTimeUnixNano == modUnixNano {
-			return true
-		}
-	}
-	return false
 }
 
 // writeFileDurable writes data to a temp file in the destination directory,

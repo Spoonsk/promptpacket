@@ -28,6 +28,11 @@ func redactText(input string, sets []*redaction.RuleSet) (redaction.Result, erro
 	return redaction.RedactWithRules(input, sets...)
 }
 
+// redactionApply is the capture mapper's redaction call seam (package tests
+// inject a failure to prove fail-closed behavior). Production always uses the
+// deterministic built-in + additive rule engine.
+var redactionApply = redactText
+
 // boundedReasoningSuffix keeps a raw reasoning suffix large enough for the
 // configured tail plus a redaction/precision margin. Positive tail lengths only
 // ever keep the final N runes of the redacted text, so dropping remote leading
@@ -67,16 +72,19 @@ func isPromptTextUsable(s string) bool {
 // inside the repo root; otherwise it is skipped so prompts never leak across
 // sibling repositories. filesChanged is returned repo-relative.
 func targetPromptForRepo(rec PromptRecord, session CapturedSession, repoRoot string) (include bool, filesChanged []string, reason string) {
+	if isNonLocalWindowsPath(repoRoot) {
+		return false, nil, "repository path is non-local on Windows"
+	}
 	evidenceInRepo := false
 	for _, p := range rec.PathHints {
-		if isWithin(repoRoot, p) {
+		if !isNonLocalWindowsPath(p) && isWithin(repoRoot, p) {
 			evidenceInRepo = true
 			break
 		}
 	}
 	if !evidenceInRepo {
 		for _, p := range rec.FilesChanged {
-			if isWithin(repoRoot, p) {
+			if !isNonLocalWindowsPath(p) && isWithin(repoRoot, p) {
 				evidenceInRepo = true
 				break
 			}
@@ -93,14 +101,17 @@ func targetPromptForRepo(rec PromptRecord, session CapturedSession, repoRoot str
 }
 
 func repoRelativePaths(repoRoot string, paths []string) []string {
-	if len(paths) == 0 {
+	if len(paths) == 0 || isNonLocalWindowsPath(repoRoot) {
 		return nil
 	}
 	seen := map[string]bool{}
 	var out []string
 	for _, p := range paths {
+		if isNonLocalWindowsPath(p) {
+			continue
+		}
 		abs := normalizeAbs(p)
-		if abs == "" || !isWithin(repoRoot, abs) {
+		if abs == "" || isNonLocalWindowsPath(abs) || !isWithin(repoRoot, abs) {
 			continue
 		}
 		rel, err := relativeInside(repoRoot, abs)
@@ -114,9 +125,10 @@ func repoRelativePaths(repoRoot string, paths []string) []string {
 }
 
 // mapPromptEntry redacts a normalized prompt record and maps it to the
-// promptreceipts-log/0.2 schema. Redaction runs on the raw prompt and the full
-// raw reasoning text before truncation; the raw values are never returned in an
-// entry or in an error message. ok=false means the record was intentionally
+// promptreceipts-log/0.2 schema. Redaction runs on the raw prompt and the raw
+// reasoning text before truncation (a bounded raw suffix for positive
+// reasoningTailLength; full text for 0/-1); the raw values are never returned in
+// an entry or in an error message. ok=false means the record was intentionally
 // dropped (empty/binary prompt, orchestrator origin) without error.
 func mapPromptEntry(rec PromptRecord, filesChanged []string, opts Options) (entry logschema.Entry, ok bool, redactedCounts map[redaction.Type]int, err error) {
 	if rec.PromptOrigin == PromptOriginOrchestrator {
@@ -130,7 +142,7 @@ func mapPromptEntry(rec PromptRecord, filesChanged []string, opts Options) (entr
 	}
 	// Redaction happens at capture time, before any pending write. A redaction
 	// failure aborts the whole capture run (never store raw, attach nothing).
-	promptRes, rerr := redactText(rec.Prompt, opts.RuleSets)
+	promptRes, rerr := redactionApply(rec.Prompt, opts.RuleSets)
 	if rerr != nil {
 		return logschema.Entry{}, false, nil, fmt.Errorf("redaction failed for %s/%s; no raw prompt was stored", rec.Source, rec.ConversationID)
 	}
@@ -155,7 +167,7 @@ func mapPromptEntry(rec PromptRecord, filesChanged []string, opts Options) (entr
 		if opts.ReasoningTailLength > 0 {
 			rawReasoning = boundedReasoningSuffix(rawReasoning, opts.ReasoningTailLength)
 		}
-		reasRes, rerr := redactText(rawReasoning, opts.RuleSets)
+		reasRes, rerr := redactionApply(rawReasoning, opts.RuleSets)
 		if rerr != nil {
 			return logschema.Entry{}, false, nil, fmt.Errorf("redaction failed for %s/%s reasoning; no raw reasoning was stored", rec.Source, rec.ConversationID)
 		}
@@ -220,7 +232,7 @@ func mapPromptEntry(rec PromptRecord, filesChanged []string, opts Options) (entr
 	if len(filesChanged) > 0 {
 		redacted := make([]string, 0, len(filesChanged))
 		for _, p := range filesChanged {
-			res, rerr := redactText(p, opts.RuleSets)
+			res, rerr := redactionApply(p, opts.RuleSets)
 			if rerr != nil {
 				return logschema.Entry{}, false, nil, fmt.Errorf("redaction failed for a changed-file path")
 			}

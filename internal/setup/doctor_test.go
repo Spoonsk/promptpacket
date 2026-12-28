@@ -144,6 +144,9 @@ func TestDoctorHealthyRepoDiagnosesAllLinks(t *testing.T) {
 	if !strings.Contains(capture.Summary, "Prompt capture is healthy") {
 		t.Errorf("capture summary does not report healthy capture: %q", capture.Summary)
 	}
+	if !strings.Contains(capture.Summary, "no local harness session locations were found") {
+		t.Errorf("healthy capture summary must not claim locations are readable when both providers are absent: %q", capture.Summary)
+	}
 	joinedCapture := strings.Join(capture.Details, "\n")
 	for _, want := range []string{
 		"stale-entry window (attachStaleWindowDays): 30 days (source: default)",
@@ -1236,6 +1239,12 @@ func TestDoctorCaptureChecksWatermarkStatesOverridesAndLocations(t *testing.T) {
 		repo, _ := newDoctorFixture(t)
 		stamp := fixedNow.Add(-time.Minute).Format(time.RFC3339)
 		missingFile := filepath.Join(t.TempDir(), "gone-session.jsonl")
+		copilotCursor, err := json.Marshal(map[string]any{
+			"filePath": missingFile, "fileSize": 10, "lastSequence": 1,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
 		writeDoctorWatermark(t, repo, capture.Watermark{
 			SchemaVersion: capture.WatermarkSchemaVersion,
 			UpdatedAt:     stamp,
@@ -1243,7 +1252,7 @@ func TestDoctorCaptureChecksWatermarkStatesOverridesAndLocations(t *testing.T) {
 			Conversations: map[string]capture.ConversationState{
 				"copilot/session-gone": {
 					Source: "copilot", ConversationID: "session-gone", UpdatedAt: stamp,
-					Copilot: &capture.CopilotCursor{FilePath: missingFile, FileSize: 10, LastSequence: 1},
+					Cursor: copilotCursor,
 				},
 			},
 		})
@@ -1311,6 +1320,12 @@ func TestDoctorCaptureChecksWatermarkStatesOverridesAndLocations(t *testing.T) {
 			t.Fatal(err)
 		}
 		stamp := fixedNow.Add(-time.Minute).Format(time.RFC3339)
+		openCodeCursor, err := json.Marshal(map[string]any{
+			"lastRowSeq": 5, "messageCount": 1, "lastMessageUpdate": nowMs, "lastMessageSeq": 5,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
 		writeDoctorWatermark(t, repo, capture.Watermark{
 			SchemaVersion: capture.WatermarkSchemaVersion,
 			UpdatedAt:     stamp,
@@ -1318,12 +1333,12 @@ func TestDoctorCaptureChecksWatermarkStatesOverridesAndLocations(t *testing.T) {
 			Conversations: map[string]capture.ConversationState{
 				"opencode/ses_ahead": {
 					Source: "opencode", ConversationID: "ses_ahead", UpdatedAt: stamp,
-					OpenCode: &capture.OpenCodeCursor{LastRowSeq: 5, MessageCount: 1, LastMessageUpdate: nowMs, LastMessageSeq: 5},
+					Cursor: openCodeCursor,
 				},
 			},
 		})
 		opts := baseOpts()
-		opts.OpenCodeDBPath = dbPath
+		opts.ProviderLocations = map[string][]string{capture.SourceOpenCode: {dbPath}}
 		report := Doctor(repo, opts)
 		captureCheck := findDoctorCheck(t, report, DoctorCheckCapture)
 		if captureCheck.Status != DoctorStatusWarn || !strings.Contains(captureCheck.Summary, "ahead of reality") {
@@ -1339,7 +1354,7 @@ func TestDoctorCaptureChecksWatermarkStatesOverridesAndLocations(t *testing.T) {
 		repo, _ := newDoctorFixture(t)
 		missing := filepath.Join(t.TempDir(), "not-mounted-code")
 		opts := baseOpts()
-		opts.CopilotUserDataDirs = []string{missing}
+		opts.ProviderLocations = map[string][]string{capture.SourceCopilot: {missing}}
 		report := Doctor(repo, opts)
 		captureCheck := findDoctorCheck(t, report, DoctorCheckCapture)
 		if captureCheck.Status != DoctorStatusWarn || !strings.Contains(captureCheck.Summary, "missing log") {
@@ -1349,8 +1364,71 @@ func TestDoctorCaptureChecksWatermarkStatesOverridesAndLocations(t *testing.T) {
 		if !strings.Contains(joined, "configured VS Code user-data override missing") {
 			t.Errorf("missing override details = %v", captureCheck.Details)
 		}
-		if !strings.Contains(captureCheck.Fix, capture.CopilotUserDataDirConfigKey) {
+		if !strings.Contains(captureCheck.Fix, capture.CopilotUserDataDirConfigKey) || strings.TrimSpace(captureCheck.Fix) == "." {
 			t.Errorf("missing override fix = %q", captureCheck.Fix)
+		}
+	})
+
+	t.Run("empty Copilot user-data override produces warning and real fix", func(t *testing.T) {
+		repo, _ := newDoctorFixture(t)
+		setupGitRun(t, repo.Root, "config", "--local", "--add", capture.CopilotUserDataDirConfigKey, "")
+		report := Doctor(repo, baseOpts())
+		captureCheck := findDoctorCheck(t, report, DoctorCheckCapture)
+		if captureCheck.Status != DoctorStatusWarn || !strings.Contains(captureCheck.Summary, "empty value") {
+			t.Errorf("empty override check = %q (%q)", captureCheck.Status, captureCheck.Summary)
+		}
+		if strings.TrimSpace(captureCheck.Fix) == "." || !strings.Contains(captureCheck.Fix, capture.CopilotUserDataDirConfigKey) {
+			t.Errorf("empty override fix = %q, want real fix naming the config key", captureCheck.Fix)
+		}
+	})
+
+	t.Run("copilotide-only Copilot user-data override produces warning and real fix", func(t *testing.T) {
+		repo, _ := newDoctorFixture(t)
+		setupGitRun(t, repo.Root, "config", "--local", "--add", capture.CopilotUserDataDirConfigKey, "copilotide:")
+		report := Doctor(repo, baseOpts())
+		captureCheck := findDoctorCheck(t, report, DoctorCheckCapture)
+		if captureCheck.Status != DoctorStatusWarn || !strings.Contains(captureCheck.Summary, "empty value") {
+			t.Errorf("empty copilotide override check = %q (%q)", captureCheck.Status, captureCheck.Summary)
+		}
+		if strings.TrimSpace(captureCheck.Fix) == "." || !strings.Contains(captureCheck.Fix, capture.CopilotUserDataDirConfigKey) {
+			t.Errorf("empty copilotide override fix = %q, want real fix naming the config key", captureCheck.Fix)
+		}
+	})
+
+	t.Run("in-memory OpenCode shows in-memory detail and fix", func(t *testing.T) {
+		repo, _ := newDoctorFixture(t)
+		t.Setenv("OPENCODE_DB", ":memory:")
+		report := Doctor(repo, baseOpts())
+		captureCheck := findDoctorCheck(t, report, DoctorCheckCapture)
+		if captureCheck.Status != DoctorStatusWarn {
+			t.Errorf("in-memory capture status = %q (%q)", captureCheck.Status, captureCheck.Summary)
+		}
+		joined := strings.Join(captureCheck.Details, "\n")
+		if !strings.Contains(joined, "in-memory only") || !strings.Contains(joined, "OPENCODE_DB=:memory:") {
+			t.Errorf("in-memory detail missing: %v", captureCheck.Details)
+		}
+		if strings.TrimSpace(captureCheck.Fix) == "." || !strings.Contains(captureCheck.Fix, "OPENCODE_DB") {
+			t.Errorf("in-memory fix = %q, want real fix naming OPENCODE_DB", captureCheck.Fix)
+		}
+	})
+
+	t.Run("missing watermark timestamp produces warning and real fix", func(t *testing.T) {
+		repo, _ := newDoctorFixture(t)
+		writeDoctorWatermark(t, repo, capture.Watermark{
+			SchemaVersion: capture.WatermarkSchemaVersion,
+			Conversations: map[string]capture.ConversationState{},
+		})
+		report := Doctor(repo, baseOpts())
+		captureCheck := findDoctorCheck(t, report, DoctorCheckCapture)
+		if captureCheck.Status != DoctorStatusWarn || !strings.Contains(captureCheck.Summary, "no updated timestamp") {
+			t.Errorf("missing timestamp check = %q (%q)", captureCheck.Status, captureCheck.Summary)
+		}
+		joined := strings.Join(captureCheck.Details, "\n")
+		if !strings.Contains(joined, "(no timestamp)") {
+			t.Errorf("missing timestamp detail = %v", captureCheck.Details)
+		}
+		if strings.TrimSpace(captureCheck.Fix) == "." || !strings.Contains(captureCheck.Fix, "capture watermark") {
+			t.Errorf("missing timestamp fix = %q, want real fix naming capture watermark", captureCheck.Fix)
 		}
 	})
 }

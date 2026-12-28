@@ -40,7 +40,25 @@ func testOptions(t *testing.T, repo gitutil.Repo, common, pending string) Option
 		PendingPath:         pending,
 		ReasoningTailLength: 180,
 		Now:                 time.Date(2026, 12, 27, 23, 0, 0, 0, time.UTC),
+		ProviderLocations:   map[string][]string{},
 	}
+}
+
+func setTestProviderLocations(opts *Options, openCodePath string, copilotDirs []string) {
+	if opts.ProviderLocations == nil {
+		opts.ProviderLocations = map[string][]string{}
+	}
+	opts.ProviderLocations[SourceOpenCode] = []string{openCodePath}
+	opts.ProviderLocations[SourceCopilot] = append([]string(nil), copilotDirs...)
+}
+
+func emptyCopilotUserDataDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "User", "workspaceStorage"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
 
 func readPendingEntries(t *testing.T, path string) []logschema.Entry {
@@ -471,8 +489,7 @@ func TestOpenCodeSyncCapturesRedactsWatermarksAndSkipsUnchanged(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	opts.OpenCodeDBPath = dbPath
-	opts.CopilotUserDataDirs = []string{t.TempDir()}
+	setTestProviderLocations(&opts, dbPath, []string{emptyCopilotUserDataDir(t)})
 
 	res, err := Sync(context.Background(), opts)
 	if err != nil {
@@ -554,8 +571,12 @@ func TestOpenCodeSyncCapturesRedactsWatermarksAndSkipsUnchanged(t *testing.T) {
 		t.Fatalf("watermark JSON: %v", err)
 	}
 	st, ok := wm.Conversations[conversationKey(SourceOpenCode, sessionID)]
-	if !ok || st.OpenCode == nil || st.LastEntryID != "msg_u2" || st.LastSequence != 2 || st.OpenCode.LastRowSeq != 18 {
-		t.Errorf("watermark state = %+v (ok=%v)", st, ok)
+	var savedCursor openCodeCursor
+	if !ok || json.Unmarshal(st.Cursor, &savedCursor) != nil || st.LastEntryID != "msg_u2" || st.LastSequence != 2 || savedCursor.LastRowSeq != 18 {
+		t.Errorf("watermark state = %+v (ok=%v cursor=%+v)", st, ok, savedCursor)
+	}
+	if _, ok := wm.Providers[SourceOpenCode]; !ok {
+		t.Errorf("watermark missing OpenCode provider identity state")
 	}
 	if _, ok := wm.Conversations[conversationKey(SourceOpenCode, "ses_child_orchestrator")]; ok {
 		t.Errorf("orchestrator child session should not be watermarked/captured")
@@ -580,7 +601,7 @@ func TestOpenCodeSyncCapturesRedactsWatermarksAndSkipsUnchanged(t *testing.T) {
 	if string(wmAfter) != string(wmBefore) {
 		t.Errorf("no-new-prompts commit rewrote watermark")
 	}
-	if len(res2.Providers) == 0 || res2.Providers[0].SessionsScanned != 0 || !res2.Providers[0].CachedSkip {
+	if len(res2.Providers) == 0 || res2.Providers[0].ScannedCount != 0 || !res2.Providers[0].CachedSkip {
 		t.Errorf("unchanged OpenCode database/session should skip SQLite reopen and message scan: %+v", res2.Providers)
 	}
 
@@ -637,8 +658,7 @@ func TestOpenCodeIncompleteTurnWaitsForNextCommit(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	opts.OpenCodeDBPath = dbPath
-	opts.CopilotUserDataDirs = []string{t.TempDir()}
+	setTestProviderLocations(&opts, dbPath, []string{emptyCopilotUserDataDir(t)})
 	res, err := Sync(context.Background(), opts)
 	if err != nil {
 		t.Fatalf("Sync mid-turn: %v", err)
@@ -680,8 +700,7 @@ func TestSyncWatermarkNotAdvancedWhenPendingWriteFails(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	opts.OpenCodeDBPath = dbPath
-	opts.CopilotUserDataDirs = []string{t.TempDir()}
+	setTestProviderLocations(&opts, dbPath, []string{emptyCopilotUserDataDir(t)})
 
 	// Inject a failure immediately before the durable pending write.
 	opts.onBeforePendingWrite = func() error { return errors.New("injected pending write failure") }
@@ -711,12 +730,8 @@ func TestSyncMergesExistingPendingWithoutLossOrDuplicates(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	opts.OpenCodeDBPath = dbPath
-	emptyOverride := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(emptyOverride, "User", "workspaceStorage"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	opts.CopilotUserDataDirs = []string{emptyOverride}
+	emptyOverride := emptyCopilotUserDataDir(t)
+	setTestProviderLocations(&opts, dbPath, []string{emptyOverride})
 
 	existing := logschema.Entry{
 		SchemaVersion: logschema.SchemaVersion,
@@ -783,8 +798,7 @@ func TestSyncPreservesExistingPendingAndRefusesInvalidSpool(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	opts.OpenCodeDBPath = dbPath
-	opts.CopilotUserDataDirs = []string{t.TempDir()}
+	setTestProviderLocations(&opts, dbPath, []string{emptyCopilotUserDataDir(t)})
 
 	if err := os.MkdirAll(filepath.Dir(pending), 0o755); err != nil {
 		t.Fatal(err)
