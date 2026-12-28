@@ -40,16 +40,19 @@ throughout [configuration.md](../configuration.md),
   no query/fragment, no remote-helper specs, no leading dash), repo-relative
   forward-slash path rules; invalid committed config fails `init` loudly.
 - Invalid/malformed/unreadable security inputs never silently fall back to an
-  unsafe value: `init` and `config` fail loudly (exit 1) naming the setting/key
-  or value-free reason category for committed repo config/rules/pointer issues,
-  invalid settings/keys/policy conflicts and malformed org-policy pointers.
-  Commit hooks (`commit-msg`/`post-commit`) instead warn loudly naming the
-  setting/key and use safe built-in defaults (bounded by in-force org policy),
-  while commits stay warn-only. A missing/stale/invalid org-rules or org-policy
-  cache warns with `ORG REDACTION RULES ARE NOT IN FORCE` / `ORG POLICY IS NOT IN
-  FORCE`; policy is not applied and `config` still prints the effective config
-  with policy not in force (exit 0), while `init` stays warn-only on fetch
-  failure and fetches/verifies on a normal run.
+  unsafe value. `init` fails loudly (exit 1) on committed repo config, repo
+  rules and `orgRules`/`orgPolicy` pointer issues. `config` fails loudly
+  (exit 1) on invalid settings/keys, policy conflicts and malformed committed
+  `orgPolicy` pointer (it does not validate repo rules or `orgRules`). Commit
+  hooks (`commit-msg`/`post-commit`) instead warn loudly naming the setting/key
+  and use safe built-in defaults (bounded by in-force org policy), while commits
+  stay warn-only; redaction-layer problems (invalid repo rules, missing/stale/
+  invalid org-rules cache) warn `REPO REDACTION RULES ARE NOT IN FORCE` /
+  `ORG REDACTION RULES ARE NOT IN FORCE` in hooks and `doctor`. A missing/stale/
+  invalid org-policy cache warns `ORG POLICY IS NOT IN FORCE`; policy is not
+  applied, `config` still prints the effective config with policy not in force
+  (exit 0), and `init` fetches/verifies on a normal run (warn-only on fetch
+  failure). `config` does not check the org-rules cache.
 - Unrelated unknown top-level fields in committed `.promptreceipts.json` are
   preserved for additive forward compatibility; known-section unknown keys are
   validation errors. Schema validation (ADR 0004) validates core entry fields,

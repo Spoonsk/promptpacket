@@ -502,8 +502,7 @@ Alternatives considered:
    must reject/drop any binary field and record that images are not captured
    (never store raw image data).
 6. Resolved (2026-12-28): after redaction-library evaluation did not meet the
-   corpus bar, the hand-rolled deterministic engine was retained (maintainer
-   decision 2026-12-26; see
+   corpus bar, the hand-rolled deterministic engine was retained (see
    [ADR 0003](adr/0003-redaction-security-model-and-immutable-floor.md)).
    ADR 0002 still permits sensible dependency choices for future integration.
 

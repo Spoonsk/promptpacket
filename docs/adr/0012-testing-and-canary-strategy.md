@@ -114,8 +114,9 @@ items (capture watermark fixture/stale-watermark fixture) remain tracked on
   decision in issue #11 (2026-12-26, secret-gated now/secrets later maintainer
   decision, public canary repo switch 2026-12-27); implementation PR #24;
   pipeline fix/live status PR #36; redaction corpus/report in issue #1 / PR #16;
-  golden compatibility/compat tests added in issue #25 / PR #33, issue #26 /
-  PR #34 and issue #27 / PR #35.
+  golden fixture suite in PR #24; legacy-0.1 golden compat fixture in issue #25 /
+  PR #33; ephemeral-git/commit-path/no-network tests in issues #26/#27 / PRs
+  #34/#35.
 - Evidence: issues #1, #11, #25, #26, #27; PRs #16, #24, #33, #34, #35, #36;
   [integration-testing.md](../integration-testing.md),
   [canary.md](../canary.md), `.github/workflows/ci.yml`,

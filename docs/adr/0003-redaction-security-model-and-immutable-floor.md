@@ -26,8 +26,7 @@ mechanics live in [redaction-rules.md](../redaction-rules.md),
   review detail, while under-redaction leaks a credential.
 - **Rely on a third-party redaction library alone** — rejected. Redaction
   libraries evaluated against the corpus did not meet the bar, so the
-  hand-rolled deterministic engine was retained (maintainer decision
-  2026-12-26).
+  hand-rolled deterministic engine was retained.
 - **Per-machine environment-pointer custom rules** — rejected as the
   load-bearing mechanism. A machine without the variable has weaker redaction
   and reviewers cannot see which rules were in force (see
@@ -124,10 +123,11 @@ mechanics live in [redaction-rules.md](../redaction-rules.md),
 - Status: **Accepted** (2026-12-28), consolidating decisions dated 2026-12-24
   (redaction categories, typed placeholders, test bar), 2026-12-25 (aggressive
   all-tier redaction, no quarantine, recall over precision), 2026-12-26 (V1
-  placeholder approval; redaction library evaluation), 2026-12-27 (issue #1 /
-  PR #16 redaction engine and corpus; issue #14 custom additive layers / PR #23;
-  D9 typed placeholders only where cheap; issue #28 immutable security floor;
-  #30 trust-signal docs), and issue #30 non-English limit.
+  placeholder approval), 2026-12-27 (issue #1 / PR #16 redaction engine and
+  corpus; issue #14 custom additive layers / PR #23; D9 typed placeholders only
+  where cheap; issue #28 immutable security floor; #30 trust-signal docs), and
+  issue #30 non-English limit. The hand-rolled engine was retained after
+  redaction-library evaluation did not meet the corpus bar.
 - Evidence: issues #1, #14, #28, #30; PRs #16, #23, #32, #37; detailed docs
   linked above.
 - Related: [ADR 0002](0002-capture-integration.md) (redaction runs on captured
