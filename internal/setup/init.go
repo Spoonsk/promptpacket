@@ -3,7 +3,9 @@
 // ref/mode), warn-only hook installation, the public-repository lock
 // (best-effort visibility detection and typed acknowledgment), committed
 // reviewSkill/publicRepoAcknowledgment config and version-stamped review-skill
-// installation. Wrapper/pin installation remains planned.
+// installation. It also implements the read-only `promptreceipts doctor`
+// diagnostics and their safe, reversible hook/git-notes repairs. Wrapper/pin
+// installation remains planned.
 package setup
 
 import (

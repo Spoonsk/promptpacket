@@ -1,10 +1,11 @@
 // Package cli implements the promptreceipts command-line interface.
 //
 // init (git-notes wiring, hooks, public-repo lock, reviewSkill config and
-// review skill), extract, review-table and the internal hook entry point are
-// implemented. capture and redact remain stubs that report their planned
-// purpose and exit without side effects; capture and full redaction
-// integration are future work.
+// review skill), config (effective settings/source layers), doctor (read-only
+// diagnostics with safe reversible --fix repairs), extract, review-table,
+// rules and the internal hook entry point are implemented. capture and redact
+// remain stubs that report their planned purpose and exit without side
+// effects; capture and full redaction integration are future work.
 package cli
 
 import (
@@ -154,6 +155,79 @@ Exit codes: 0 valid effective config (including org policy not in force with a
 loud warning), 1 config/repository error, 2 usage errors.
 
 Configuration details and org policy JSON format: docs/configuration.md`,
+	},
+	{
+		name:        "doctor",
+		summary:     "Diagnose why a prompt log was not attached (read-only; --fix for safe reversible repairs)",
+		docs:        "docs/doctor.md",
+		implemented: true,
+		help: `promptreceipts doctor — diagnose why no prompt log was attached
+
+Usage:
+  promptreceipts doctor [--json] [--fix]
+
+Read-only by default: checks each link in the chain from prompts to a commit
+note and names the broken link and the fix in plain language. --json prints a
+structured report (schemaVersion "promptreceipts-doctor/0.1", status, exitCode,
+repoRoot, repositoryName, visibility, checks, fixes, deferred). Never prints
+prompt content, entry content, secrets, credentials or org/rules patterns.
+
+Checks (each has a status and a plain-language fix):
+  - Git hooks: commit-msg, post-commit and pre-push installed as managed shims,
+    existing user hooks preserved/chained, core.hooksPath respected, and the
+    binary path stamped in each shim exists and runs (version reported).
+  - Git notes configuration: notes fetch refspec on the selected remote
+    (+refs/notes/promptreceipts:refs/notes/promptreceipts), notes.rewriteRef
+    includes refs/notes/promptreceipts, notes.rewriteMode concatenate.
+  - Prompt capture: reports honestly that the capture integration is NOT
+    implemented yet (no session scanning, recent sessions or watermark exists);
+    reports pending spool validity/count without prompt content and shows the
+    effective attachStaleWindowDays setting.
+  - Redaction layers: built-in rules active (synthetic self-check), committed
+    repo rules valid or invalid (loud REPO REDACTION RULES ARE NOT IN FORCE),
+    org rules cache in force or loud ORG REDACTION RULES ARE NOT IN FORCE, and
+    the local PROMPTRECEIPTS_RULES_FILE debug override noted.
+  - Configuration: effective settings with source layers (default/repo/machine/
+    org-policy), org policy in force or not, invalid values/unknown keys/
+    policy conflicts named (see docs/configuration.md).
+  - Last commit: whether HEAD has a prompt log note attached, whether the
+    Promptreceipts trailer is present and its hash matches, and the pending
+    spool state; explains likely causes when no log is attached (hooks,
+    config, capture not installed, merge/cherry-pick/rebase skip).
+  - Repository visibility and public-repo acknowledgment: best-effort
+    visibility query (bounded by visibilityCheckTimeoutSeconds; optional
+    GITHUB_TOKEN/GH_TOKEN or AZURE_DEVOPS_EXT_PAT/AZURE_DEVOPS_PAT; offline or
+    unknown is treated as public), compared with the committed
+    publicRepoAcknowledgment. Read-only: never writes an acknowledgment.
+
+--fix applies only safe, reversible repairs, each announced and numbered:
+reinstall/repair managed hooks (preserving existing user hooks as
+<hook>.pre-promptreceipts and chaining them) and rewire per-clone git notes
+configuration (fetch refspec, notes.rewriteRef, notes.rewriteMode). The repair
+steps never use the network and never fetch org rules or org policy (the
+read-only visibility check described above still runs during diagnosis).
+--fix never writes committed config, org caches, review skill files,
+public-repo acknowledgment or visibility state, and never changes prompt data,
+spool, notes or history. Unsupported fixes are named but not applied (the
+output says no auto-fixable repairs remain).
+
+Exit codes:
+  0  healthy  (no warnings and no broken checks; deferred capture checks do
+               not degrade the result)
+  1  degraded (warning-only issues, for example org rules/policy not in force,
+               a stale-only pending spool, or no log attached with no broken
+               configuration)
+  2  usage error (unknown flag or unexpected argument)
+  3  broken   (a link that prevents prompt logs attaching, invalid committed
+               configuration/acknowledgment, or not inside a git work tree)
+
+Capture-dependent checks deferred until capture lands: harness session
+locations, recent sessions visible, capture watermark state, staleness cutoff
+excluding everything, and the stale-watermark fixture. Capture integration is
+not implemented yet in this build; doctor reports that honestly and never
+claims capture works.
+
+Details: docs/doctor.md`,
 	},
 	{
 		name:    "capture",
@@ -347,6 +421,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 			return runInit(args[1:], stdout, stderr)
 		case "config":
 			return runConfig(args[1:], stdout, stderr)
+		case "doctor":
+			return runDoctor(args[1:], stdout, stderr)
 		case "extract":
 			return runExtract(args[1:], stdout, stderr)
 		case "review-table":
@@ -678,6 +754,116 @@ func policyCachePathsText(status config.PolicyStatus) string {
 		return path
 	}
 	return fmt.Sprintf("; cache %s; meta %s", orUnavailable(status.CachePath), orUnavailable(status.MetaPath))
+}
+
+func runDoctor(args []string, stdout, stderr io.Writer) int {
+	jsonOutput := false
+	fix := false
+	for _, arg := range args {
+		switch {
+		case arg == "-h" || arg == "--help":
+			cmd, _ := lookup("doctor")
+			printCommandHelp(stdout, cmd)
+			return 0
+		case arg == "--json":
+			jsonOutput = true
+		case arg == "--fix":
+			fix = true
+		case strings.HasPrefix(arg, "-"):
+			fmt.Fprintf(stderr, "%s doctor: unknown flag %q\n", binaryName, arg)
+			return setup.DoctorExitUsage
+		default:
+			fmt.Fprintf(stderr, "%s doctor: unexpected argument %q\n", binaryName, arg)
+			return setup.DoctorExitUsage
+		}
+	}
+	repo, err := gitutil.Discover("")
+	if err != nil {
+		fmt.Fprintf(stderr, "%s doctor: not a git work tree: %v\n", binaryName, err)
+		return setup.DoctorExitBroken
+	}
+	report := setup.Doctor(repo, setup.DoctorOptions{Fix: fix})
+	if jsonOutput {
+		enc := json.NewEncoder(stdout)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(report); err != nil {
+			fmt.Fprintf(stderr, "%s doctor: failed to write output: %v\n", binaryName, err)
+			return setup.DoctorExitBroken
+		}
+		return report.ExitCode
+	}
+	printDoctorReport(stdout, report, fix)
+	return report.ExitCode
+}
+
+func printDoctorReport(w io.Writer, report setup.DoctorReport, fix bool) {
+	fmt.Fprintf(w, "%s doctor: repository %s\n", binaryName, report.RepoRoot)
+	if report.RepositoryName != "" {
+		vis := report.Visibility
+		if report.Visibility == string(setup.VisibilityUnknown) {
+			vis = "unknown (treated as public)"
+		}
+		fmt.Fprintf(w, "Repository: %s (visibility: %s)\n", report.RepositoryName, vis)
+	}
+	broken, warn, deferred, ok := 0, 0, 0, 0
+	for _, c := range report.Checks {
+		switch c.Status {
+		case setup.DoctorStatusBroken:
+			broken++
+		case setup.DoctorStatusWarn:
+			warn++
+		case setup.DoctorStatusDeferred:
+			deferred++
+		default:
+			ok++
+		}
+	}
+	fmt.Fprintf(w, "Overall: %s (%d broken, %d degraded, %d deferred, %d ok)\n\n", strings.ToUpper(report.Status), broken, warn, deferred, ok)
+	autoFixable := 0
+	for _, c := range report.Checks {
+		fmt.Fprintf(w, "[%s] %s: %s\n", c.Status, c.Title, c.Summary)
+		for _, d := range c.Details {
+			fmt.Fprintf(w, "    - %s\n", d)
+		}
+		if c.Fix != "" {
+			fmt.Fprintf(w, "    fix: %s\n", c.Fix)
+		}
+		if c.AutoFixable {
+			autoFixable++
+		}
+		fmt.Fprintln(w)
+	}
+	if fix {
+		if len(report.Fixes) == 0 {
+			if report.Status == setup.DoctorOverallHealthy {
+				fmt.Fprintf(w, "Applied safe repairs: none were needed.\n")
+			} else {
+				fmt.Fprintf(w, "Applied safe repairs: none; the remaining issues are not auto-fixable (see the fix lines above).\n")
+			}
+		} else {
+			fmt.Fprintf(w, "Applied safe repairs:\n")
+			for _, f := range report.Fixes {
+				state := "applied"
+				if !f.Applied {
+					state = "failed"
+				}
+				fmt.Fprintf(w, "  %d. [%s] %s\n", f.Step, state, f.Description)
+				if f.Reason != "" {
+					fmt.Fprintf(w, "     reason: %s\n", f.Reason)
+				}
+			}
+		}
+		fmt.Fprintln(w)
+	} else if autoFixable > 0 {
+		fmt.Fprintf(w, "Safe repairs are available for %d check(s); run \"%s doctor --fix\" to apply them (safe, reversible, announced; no network, config, skill or acknowledgment writes).\n\n", autoFixable, binaryName)
+	}
+	if len(report.Deferred) > 0 {
+		fmt.Fprintf(w, "Deferred capture-dependent checks (capture integration not implemented yet):\n")
+		for _, d := range report.Deferred {
+			fmt.Fprintf(w, "  - %s\n", d)
+		}
+	}
 }
 
 func presenceLabel(present bool) string {
@@ -1145,7 +1331,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintf(w, "\nFlags:\n")
 	fmt.Fprintf(w, "  -h, --help     Show this help\n")
 	fmt.Fprintf(w, "  -v, --version  Print the version\n")
-	fmt.Fprintf(w, "\ninit (git-notes wiring, hooks, public-repo lock, reviewSkill config, review skill, redaction layers, org policy pinning), config (effective settings and source layers), rules (rules-file validation/test), extract, review-table and hook are implemented. capture and redact are still stubs that report their planned purpose and exit without doing work.\n")
+	fmt.Fprintf(w, "\ninit (git-notes wiring, hooks, public-repo lock, reviewSkill config, review skill, redaction layers, org policy pinning), config (effective settings and source layers), doctor (read-only diagnostics with safe reversible --fix repairs), rules (rules-file validation/test), extract, review-table and hook are implemented. capture and redact are still stubs that report their planned purpose and exit without doing work.\n")
 }
 
 func printCommandHelp(w io.Writer, cmd command) {

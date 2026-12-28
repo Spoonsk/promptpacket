@@ -77,7 +77,7 @@ policy`, `locked/forced to true|false by org policy`).
 | `hookTimeoutSeconds` | integer (seconds) | 5 | 1..300 | default, repo, machine, org-policy | Hard internal timeout for each commit-msg and post-commit hook run; on timeout the hook warns value-free, stops promptly and exits 0 (the commit succeeds). | Smaller bounds stall less but may skip trailer/note attach on slow machines; larger tolerates slow machines while stalling a commit longer. |
 | `reasoningTailLength` | integer (characters) | 180 | -1..10000 (0 or -1 = whole) | default, repo, machine, org-policy | Length of the optional reasoning tail: positive keeps the last N characters (after redaction; redact-then-truncate); 0 or -1 keeps the whole reasoning text untruncated. Capture is a stub; the value is validated, inspectable and a pure truncation helper is wired, with capture wiring deferred. | Shorter tails reduce stored text, review tokens and redaction surface; whole text widens both. |
 | `orgRulesFetchTimeoutSeconds` | integer (seconds) | 30 | 1..600 | default, repo, machine, org-policy | Timeout for init's pinned git fetch of the orgRules and orgPolicy sources (local git executable, bounded wait; no network on the commit path). | Shorter fails faster on slow or offline networks; longer tolerates slow networks while delaying init. |
-| `visibilityCheckTimeoutSeconds` | integer (seconds) | 5 | 1..300 | default, repo, machine, org-policy | HTTP timeout for init's best-effort forge visibility check; timeout or error maps to unknown visibility (treated as public). | Shorter fails closed to unknown/public faster; longer waits for slow forge APIs. |
+| `visibilityCheckTimeoutSeconds` | integer (seconds) | 5 | 1..300 | default, repo, machine, org-policy | HTTP timeout for init's (and doctor's) best-effort forge visibility check; timeout or error maps to unknown visibility (treated as public). | Shorter fails closed to unknown/public faster; longer waits for slow forge APIs. |
 | `localLogRetentionDays` | integer (days) | 30 | 1..3650 | default, repo, machine, org-policy | Local log retention target (~30-day architecture retention decision). No local log store exists yet (capture is a stub); reserved, validated and inspectable for the local log store when it lands. | Shorter local retention limits local exposure; longer keeps local debugging data. |
 | `reviewSkill` | boolean | true | true or false | default, repo (top-level reviewSkill), machine (settings), org-policy | Whether init installs or updates the embedded version-stamped review skill; init --review-skill and --no-review-skill update the committed repo layer. | Disabling keeps skill files out of the repository; enabling keeps reviewers on the skill matched to the pinned binary version. |
 <!-- promptreceipts-settings-table:end -->
@@ -98,7 +98,9 @@ Notes on settings with deferred or partial wiring:
   known (to locate the per-clone org policy cache); it is bounded by the
   built-in default/test seam timeout, after which the wrapper deducts elapsed
   time and enforces the configured timeout on the remaining hook budget and
-  phases. See the hook-timeout detail in [transport.md](transport.md#hard-internal-commit-path-timeout).
+  phases. `promptreceipts doctor` also bounds its hook-binary version probe
+  with the effective value ([doctor.md](doctor.md)). See the hook-timeout
+  detail in [transport.md](transport.md#hard-internal-commit-path-timeout).
 - **`reasoningTailLength`** semantics: positive truncates the reasoning tail to
   the last N characters after redaction (`redact-then-truncate`, D4); `0` or
   `-1` keeps the whole reasoning text untruncated; values below `-1` or above
@@ -114,7 +116,8 @@ Notes on settings with deferred or partial wiring:
   not apply to hooks: hooks never fetch.
 - **`visibilityCheckTimeoutSeconds`** is wired into `init`'s visibility HTTP
   query and context deadline (cached org-policy bounds included when a valid
-  cache is present).
+  cache is present) and into `promptreceipts doctor`'s read-only visibility
+  check ([doctor.md](doctor.md)).
 - **`localLogRetentionDays`** reflects the architecture decision (~30 days
   local logs need not live longer). No local log store exists yet (capture is
   a stub); the setting is reserved, validated, overridable and inspectable for
@@ -295,7 +298,8 @@ setting/key (exit 1); an unavailable/stale/invalid org policy warns loudly
 `ORG POLICY IS NOT IN FORCE` on stderr and still prints the effective config
 with policy not in force (exit 0). Unknown flags/arguments exit 2; outside a
 git work tree exits 1. `init` and hooks use the same effective-config loader
-(shared with future diagnostics such as a doctor command).
+(shared with diagnostics such as `promptreceipts doctor`; see
+[doctor.md](doctor.md)).
 
 JSON shape (`promptreceipts-config/0.1`): `schemaVersion`,
 `repoConfigPath`, `repoConfigPresent`, `machineConfigPath`,
