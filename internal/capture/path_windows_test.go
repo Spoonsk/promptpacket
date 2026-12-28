@@ -60,9 +60,10 @@ func TestWindowsShortPathCaseAndSeparatorNormalization(t *testing.T) {
 
 	// OpenCode stores forward-slash paths; a lower-case drive short path must
 	// normalize to the same canonical root.
+	canonicalRoot := normalizeAbs(root)
 	ocDir := strings.ToLower(filepath.ToSlash(shortRoot))
-	if got := normalizeOpenCodeDir(ocDir); pathKey(got) != pathKey(root) {
-		t.Errorf("normalizeOpenCodeDir(%q) = %q, want %q", ocDir, got, normalizeAbs(root))
+	if got := normalizeOpenCodeDir(ocDir); pathKey(got) != pathKey(canonicalRoot) {
+		t.Errorf("normalizeOpenCodeDir(%q) = %q, want %q", ocDir, got, canonicalRoot)
 	}
 
 	// Outside-repo safety: a short-path sibling must remain outside the root.
@@ -87,7 +88,7 @@ func TestWindowsShortPathCaseAndSeparatorNormalization(t *testing.T) {
 	}
 	// Session classification with short directory and long canonical root (and
 	// direct provider options) matches without losing the missing leaf.
-	if dir, relevant, direct := openCodeSessionDirectory(shortRoot, root, root); !relevant || !direct || pathKey(dir) != pathKey(root) {
+	if dir, relevant, direct := openCodeSessionDirectory(shortRoot, root, canonicalRoot); !relevant || !direct || pathKey(dir) != pathKey(canonicalRoot) {
 		t.Errorf("openCodeSessionDirectory(shortRoot,longRoot) = %q relevant=%v direct=%v", dir, relevant, direct)
 	}
 }
