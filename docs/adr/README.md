@@ -10,8 +10,8 @@ duplicating them.
 
 | ADR | Status | Decision |
 | --- | --- | --- |
-| [0001](0001-single-binary-core-thin-ecosystem-wrappers.md) | Accepted (2026-12-24) | Single static Go binary core with thin pinned per-ecosystem wrappers; `init` wires wrapper/pin, hooks and config. |
-| [0002](0002-capture-integration.md) | Accepted (2026-12-26), amended (2026-12-28) | Borrow SpecStory providers in-process behind one capture interface; per-harness fallback; image policy and dependency shape amended. |
+| [0001](0001-single-binary-core-thin-ecosystem-wrappers.md) | Accepted (2026-12-24); amended (2026-12-25) | Single static Go binary core with thin pinned per-ecosystem wrappers; `init` wires wrapper/pin, hooks and config. |
+| [0002](0002-capture-integration.md) | Accepted (2026-12-26); amended (2026-12-28) | Borrow SpecStory providers in-process behind one capture interface; per-harness fallback; image policy and dependency shape amended. |
 | [0003](0003-redaction-security-model-and-immutable-floor.md) | Accepted (2026-12-28) | Capture-time deterministic redaction, never store raw, aggressive/no quarantine, corpus, immutable built-in floor and additive repo/org/local rule layers. |
 | [0004](0004-prompt-log-schema-and-versioning.md) | Accepted (2026-12-28) | Entry-level normalized prompt-log schema, D1–D13 decisions, independent per-entry `promptreceipts-log/0.x` versioning and compatibility rules. |
 | [0005](0005-git-notes-transport-and-commit-path-contract.md) | Accepted (2026-12-28) | Git-notes transport (`refs/notes/promptreceipts`), warn-only split hooks, spool, rewrite/squash behavior, pollution guards, branch attribution, commit-path timeout/no-network contract. |
@@ -54,7 +54,8 @@ issue/PR for the maintainer to decide; do not silently skip the ADR step.
 
 - One Markdown file per decision: `NNNN-kebab-case-title.md`.
 - Keep a `Status:` line near the top (`Proposed`, `Accepted (YYYY-MM-DD)`,
-  `Superseded (YYYY-MM-DD)` / `Amended (YYYY-MM-DD)` as applicable).
+  or append `; amended (YYYY-MM-DD)` / `; superseded (YYYY-MM-DD)` as
+  applicable).
 - Include context/problem, the decision (bulleted and specific), consequences
   and a decision record with dates, issue/PR references and links to the
   detailed topic docs.

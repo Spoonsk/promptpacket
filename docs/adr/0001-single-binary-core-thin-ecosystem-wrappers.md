@@ -1,6 +1,6 @@
 # ADR 0001: Single static binary core, thin per-ecosystem wrappers
 
-Status: Accepted (2026-12-24)
+Status: Accepted (2026-12-24); amended (2026-12-25)
 
 ## Context
 

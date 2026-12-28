@@ -14,7 +14,9 @@ same hidden-weakness failure mode as per-machine redaction rules (ADR 0003).
 The canonical settings table, precedence, policy schema and examples live in
 [configuration.md](../configuration.md); the single source of definitions is
 `internal/config` with a drift test tying code defaults to the doc table. The
-maintainer principle was recorded in issue #28 and implemented in PR #37.
+maintainer principle was recorded in issue #28; the concrete precedence order,
+no-env-override rule and org-policy bounds/locks were implemented and recorded
+in PR #37.
 
 ## Decision
 
@@ -104,10 +106,11 @@ maintainer principle was recorded in issue #28 and implemented in PR #37.
 
 ## Decision record
 
-- Status: **Accepted** (2026-12-28), consolidating: maintainer principle and
-  layered precedence in issue #28 (2026-12-27), implementation in PR #37
-  (2026-12-28), reserved `notesRetentionDays` from issue #31 / PR #42, and
-  security-floor/general additive policy established with #14/#23 and #28.
+- Status: **Accepted** (2026-12-28), consolidating: maintainer principle in
+  issue #28 (2026-12-27); precedence order, no-env rule and org-policy
+  implementation in PR #37 (2026-12-28); reserved `notesRetentionDays` from issue
+  #31 / PR #42; and the security-floor/general additive policy established with
+  #14/#23 and #28.
 - Evidence: issue #28, PR #37; `internal/config`;
   [configuration.md](../configuration.md);
   [architecture.md](../architecture.md) §2–§3.

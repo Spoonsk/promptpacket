@@ -111,11 +111,13 @@ items (capture watermark fixture/stale-watermark fixture) remain tracked on
 ## Decision record
 
 - Status: **Accepted** (2026-12-28), consolidating: testing strategy and canary
-  decision issue #11 (2026-12-26, secret-gated now/secrets later maintainer
-  decision, public canary repo switch 2026-12-27), implementation PR #24,
-  pipeline fix/live status PR #36, redaction corpus/report in #1/#16, golden
-  compatibility/compat tests in #25/#26/#27.
-- Evidence: issue #11, #24, #36; PRs #16, #24, #35, #36;
+  decision in issue #11 (2026-12-26, secret-gated now/secrets later maintainer
+  decision, public canary repo switch 2026-12-27); implementation PR #24;
+  pipeline fix/live status PR #36; redaction corpus/report in issue #1 / PR #16;
+  golden fixture suite in PR #24; legacy-0.1 golden compat fixture in issue #25 /
+  PR #33; ephemeral-git/commit-path/no-network tests in issues #26/#27 / PRs
+  #34/#35.
+- Evidence: issues #1, #11, #25, #26, #27; PRs #16, #24, #33, #34, #35, #36;
   [integration-testing.md](../integration-testing.md),
   [canary.md](../canary.md), `.github/workflows/ci.yml`,
   `.github/workflows/canary.yml`, `canary/`.

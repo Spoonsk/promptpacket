@@ -144,7 +144,7 @@ evidence live in [schema-proposal.md](../schema-proposal.md).
   optional-additive bump rule, generic placeholder) recorded with ADR 0002 in
   PR #17; D1–D12 recorded 2026-12-27 (PR #18); D13 and 0.2 writer 2026-12-27
   (issue #25, PR #33).
-- Evidence: issues #2, #25, #30; PRs #12, #17, #18, #33; implementation in
+- Evidence: issues #2, #25; PRs #12, #17, #18, #33; implementation in
   `internal/logschema`, `internal/transport`, `internal/extract`,
   `internal/reviewtable`; [schema-proposal.md](../schema-proposal.md) §4–§10.
 - Related: [ADR 0002](0002-capture-integration.md),
