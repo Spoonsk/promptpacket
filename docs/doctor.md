@@ -161,8 +161,8 @@ Tests use real temporary git repositories and `httptest` forge API servers only
   zero-writes; missing/conflicting refspec; missing rewriteRef/wrong rewriteMode;
   dead hook path; pre-existing hook chain intact/damaged; foreign hook;
   invalid config setting; policy conflict naming setting/constraint; missing and
-  stale org policy cache without fetch; org rules missing cache/malformed
-  pointer/valid cache in force; invalid repo rules; local debug override;
+  stale org policy cache without fetch; org rules missing cache/stale cache/
+  malformed pointer/valid cache in force; invalid repo rules; local debug override;
   invalid/unreadable and invalid-entry pending spool; valid spool counts;
   all-stale spool; last commit note/trailer consistent/hash mismatch/note-only/
   trailer-only/malformed note/no-log/merge skip; visibility/ack public/unknown/

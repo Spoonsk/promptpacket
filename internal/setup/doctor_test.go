@@ -693,6 +693,44 @@ func TestDoctorOrgRulesCacheStates(t *testing.T) {
 		}
 	})
 
+	t.Run("stale org rules cache warns loudly and is not fetched", func(t *testing.T) {
+		repo, exe := newDoctorFixture(t)
+		rulesContent := setupValidRules("acme")
+		source, rel, commit, sha := newRulesFixtureRepo(t, rulesContent)
+		cachedPointer := rulelayers.OrgRulesPointer{Source: source, Path: rel, Commit: commit, SHA256: sha}
+		if err := rulelayers.WriteOrgCache(repo.CommonGitDir(), cachedPointer, []byte(rulesContent)); err != nil {
+			t.Fatalf("WriteOrgCache: %v", err)
+		}
+		staleCommit := strings.Repeat("d", 40)
+		body := `{"reviewSkill":true,"orgRules":{"source":"` + source + `","path":"` + rel + `","commit":"` + staleCommit + `","sha256":"` + sha + `"}}`
+		if err := os.WriteFile(filepath.Join(repo.Root, repoConfigFile), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		opts := doctorPrivateOptions()
+		opts.Executable = exe
+		report := Doctor(repo, opts)
+		redaction := findDoctorCheck(t, report, DoctorCheckRedaction)
+		if redaction.Status != DoctorStatusWarn {
+			t.Fatalf("stale org rules redaction status = %q, want warn (%q)", redaction.Status, redaction.Summary)
+		}
+		joined := redaction.Summary + "\n" + strings.Join(redaction.Details, "\n")
+		for _, want := range []string{"ORG REDACTION RULES ARE NOT IN FORCE", "stale pin"} {
+			if !strings.Contains(joined, want) {
+				t.Errorf("stale org rules detail missing %q:\n%s", want, joined)
+			}
+		}
+		if redaction.AutoFixable {
+			t.Errorf("stale org rules marked auto-fixable (doctor --fix must not fetch)")
+		}
+		rulesPath, metaPath := rulelayers.CachePaths(repo.CommonGitDir())
+		if got, err := os.ReadFile(rulesPath); err != nil || string(got) != rulesContent {
+			t.Errorf("doctor modified org rules cache file (err=%v)", err)
+		}
+		if _, err := os.Stat(metaPath); err != nil {
+			t.Errorf("doctor removed org rules cache metadata: %v", err)
+		}
+	})
+
 	t.Run("valid cache in force", func(t *testing.T) {
 		repo, exe := newDoctorFixture(t)
 		rulesContent := setupValidRules("acme")
