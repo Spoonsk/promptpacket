@@ -112,7 +112,7 @@ var settingDefs = []SettingDef{
 		Max:        10000,
 		Unit:       "characters",
 		Layers:     "default, repo, machine, org-policy",
-		Effect:     "Length of the optional reasoning tail: positive keeps the last N characters (after redaction; redact-then-truncate); 0 or -1 keeps the whole reasoning text untruncated. Capture is a stub; the value is validated, inspectable and a pure truncation helper is wired, with capture wiring deferred.",
+		Effect:     "Length of the optional reasoning tail: positive keeps the last N characters of the redacted reasoning text in memory (redact-then-truncate; capture bounds the raw reasoning suffix it redacts to keep the commit path fast); 0 or -1 keeps the whole redacted reasoning text untruncated.",
 		Tradeoff:   "Shorter tails reduce stored text, review tokens and redaction surface; whole text widens both.",
 	},
 	{
@@ -145,7 +145,7 @@ var settingDefs = []SettingDef{
 		Max:        3650,
 		Unit:       "days",
 		Layers:     "default, repo, machine, org-policy",
-		Effect:     "Local log retention target (~30-day architecture retention decision). No local log store exists yet (capture is a stub); reserved, validated and inspectable for the local log store when it lands.",
+		Effect:     "Local log retention target (~30-day architecture retention decision). No local log store exists yet; capture writes only the redacted per-worktree pending spool and the per-clone uncommitted watermark, so this setting stays reserved, validated and inspectable until a local log store lands.",
 		Tradeoff:   "Shorter local retention limits local exposure; longer keeps local debugging data.",
 	},
 	{

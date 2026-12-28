@@ -39,12 +39,15 @@ policy, and installs the embedded, version-stamped review skill into supported
 harnesses (opt-out); `config` shows effective behavior settings with their
 source layer and org policy state; `doctor` diagnoses why a prompt log was not
 attached (read-only by default, safe reversible `--fix` repairs for hooks and
-per-clone notes wiring; it reports capture honestly as not implemented yet);
-`extract` reads the prompt log for a commit
-range, `review-table` renders the prompt/model table and explicit review states,
-`rules` validates and tests custom redaction rules files, and `hook` is the
-internal hook entry point the installed shims call. `capture` and `redact` are still stubs that report their planned purpose
-and exit without doing work. Tagged releases publish the static CLI binaries
+per-clone notes wiring; capture-dependent checks are live: harness session
+locations, recent sessions, capture watermark state/overrides and pending
+spool); `capture` reads local OpenCode and VS Code/Copilot session data at hook
+time and writes only redacted entries into the per-worktree pending spool,
+`redact` applies the capture-time redaction engine to stdin; `extract` reads the
+prompt log for a commit range, `review-table` renders the prompt/model table and
+explicit review states, `rules` validates and tests custom redaction rules
+files, and `hook` is the internal hook entry point the installed shims call.
+Installed commit hooks capture automatically at `commit-msg` time. Tagged releases publish the static CLI binaries
 on GitHub Releases with `SHA256SUMS` — the first release, `v0.1.0`, is
 published (see [Installing a release
 binary](#installing-a-release-binary) and [Try it in a workspace
@@ -103,13 +106,25 @@ network traffic is the git/forge traffic your configured workflow requires:
   `refs/notes/promptreceipts` to the remote you are pushing to (warn-only;
   skip one push with `PROMPTRECEIPTS_PRE_PUSH_ACTIVE=1`).
 
-The `commit-msg` and `post-commit` hooks, `config`, redaction, `extract`,
-`review-table` and `rules` run locally without network access (org rules and
-org policy are served from per-clone caches; refresh stays in `init`). Commit
-hooks are also bounded by a hard internal timeout per hook from the effective
-`hookTimeoutSeconds` setting (built-in default 5s): a stuck hook warns once and
-exits 0 rather than stalling the commit
-([docs/transport.md](docs/transport.md#commit-path-performance-budget-issue-27)).
+The `commit-msg` and `post-commit` hooks, hook-time `capture`, `redact`,
+`config`, extraction, `review-table` and `rules` run locally without network
+access (org rules and org policy are served from per-clone caches; refresh
+stays in `init`; capture reads local OpenCode SQLite and VS Code workspace
+storage read-only with no analytics/cloud/telemetry; Copilot session files and
+workspace metadata are byte-capped, OpenCode SQLite queries are bounded by
+query context/1s busy timeout/incremental cursors rather than a per-row byte
+cap, and Windows UNC/device paths are rejected before filesystem access).
+Commit hooks are bounded by the configured hook timeout
+(`hookTimeoutSeconds`, built-in default 5s): timeout cancellation is
+cooperative at checkpoints between local file/SQLite reads and child git
+processes (byte-capped reads, the SQLite busy timeout/query context, or a
+blocking call can finish before the hook stops — not preemptive mid-syscall); a
+stuck hook warns once and exits 0 rather than stalling the commit
+([docs/transport.md](docs/transport.md#hard-internal-commit-path-timeout)). The
+`promptreceipts capture --json` (`promptreceipts-capture/0.1`) and
+`promptreceipts redact --json` (`promptreceipts-redact/0.1`) report shapes are
+documented in
+[docs/transport.md](docs/transport.md#manual-capture-and-redact-json-shapes).
 Behavior settings, their defaults, override layers (default -> committed repo
 config -> per-machine user config -> org policy bounds/locks) and the
 `promptreceipts config` inspection command are documented in
@@ -140,9 +155,10 @@ go test ./...
 `init` (git-notes wiring, hooks, public-repo lock, `reviewSkill` config,
 review skill and redaction-layer/org-policy validation and pinning), `config`
 (effective settings and source layers), `doctor` (read-only diagnostics with
-safe reversible `--fix` repairs), `rules` (rules-file validation/test),
-`extract`, `review-table` and `hook` are implemented; `capture` and `redact` are
-still stubs that print their planned purpose and exit without doing work. CI
+safe reversible `--fix` repairs and live capture checks), `capture` (hook-time
+OpenCode/Copilot capture into the redacted pending spool), `redact`
+(capture-time redaction on stdin), `rules` (rules-file validation/test),
+`extract`, `review-table` and `hook` are implemented. CI
 builds, vets and tests on Linux and Windows and cross-compiles static
 `CGO_ENABLED=0` binaries for linux/darwin/windows on amd64/arm64. Pushing a
 `v*` release tag runs
@@ -326,15 +342,26 @@ promptreceipts doctor
 `config` shows effective settings with their source layers. `doctor` is
 read-only and names why a prompt log is not attached (exit `0` healthy, `1`
 degraded warnings, `3` broken; `promptreceipts doctor --fix` applies safe,
-reversible hook/notes repairs). Capture is still a stub, so the deferred
-capture checks in `doctor` are expected. Re-run `init` in every fresh clone:
-the notes wiring and hooks are per-clone and not committed.
+reversible hook/notes repairs). Capture is active: after an OpenCode or VS
+Code/Copilot session for this repository has persisted a prompt, the next
+ordinary commit captures and redacts it automatically through the installed
+hooks. Re-run `init` in every fresh clone: the notes wiring and hooks are
+per-clone and not committed.
 
-### Step 3: write a synthetic pending entry
+### Step 3: make a commit and inspect the captured log
 
-Capture is still a stub, so write one already-redacted entry to the
-per-worktree pending spool (`git rev-parse --git-path
-promptreceipts/pending.json`; in a normal clone this is
+For the real path, open an OpenCode or VS Code/Copilot conversation in this
+repository, then make an ordinary commit after the turn finishes; the installed
+`commit-msg` hook captures only newly appended session data into the redacted
+pending spool and `post-commit` attaches the trailer and git note. Use
+`promptreceipts extract HEAD`, `promptreceipts review-table HEAD`, and
+`promptreceipts doctor` to inspect the result (`promptreceipts capture --dry-run`
+previews what would be captured; `promptreceipts capture` runs the same sync
+manually).
+
+To exercise the hook path without harness session data, write one synthetic
+already-redacted entry to the per-worktree pending spool (`git rev-parse
+--git-path promptreceipts/pending.json`; in a normal clone this is
 `.git/promptreceipts/pending.json`). The entry is a v0.2 `{"entries":[...]}`
 container with `schemaVersion` `promptreceipts-log/0.2`, `entryId`,
 `conversation.source`, `conversation.id`, `sequence` (>= 1), an RFC 3339
@@ -537,12 +564,29 @@ per-clone fetch refspec, rewrite configuration and warn-only hooks (details in
     non-zero exit status is intentionally discarded (`|| true`), so a failing
     pre-existing hook never blocks a commit or push after `init`. Re-running
     `init` replaces only its own structurally matched shim and is idempotent.
-- **Pending spool:** until the capture integration lands, already-redacted
-  entries are supplied via `.git/promptreceipts/pending.json` (per-worktree
-  git dir), a JSON container `{"entries":[...]}` with entries following the
-  v0.2 schema (`schemaVersion: "promptreceipts-log/0.2"`; legacy
-  `"promptreceipts-log/0.1"` pending entries are accepted and upgraded on
-  attach). Transport applies the warn-only, value-free pollution filters before
+- **Capture reads persisted local session data at hook time:** `opencode`
+  (OpenCode 2.x SQLite read-only) and `copilot` (VS Code/Copilot
+  `workspaceStorage/chatSessions`) prompts are captured automatically by the
+  installed `commit-msg` hook before the pending spool is drained, redacted at
+  capture time with the built-in plus repo/org/local rule layers, and merged
+  into `.git/promptreceipts/pending.json`. No daemon/watch, no network on the
+  commit path, no raw prompt/reasoning/tool-output side files. Only newly
+  appended session data is read via the per-clone watermark
+  (`<common-git-dir>/promptreceipts/capture-watermark.json`); prompt review
+  stays advisory. `promptreceipts doctor` covers harness session locations,
+  recent sessions, watermark sanity/staleness, Remote-SSH/dev-container
+  overrides and the stale-watermark fixture. For Remote-SSH/dev containers,
+  mount the host VS Code user-data directory and set
+  `git config --local --add promptreceipts.copilotideUserDataDir copilotide:<mount>/Code`
+  (see [docs/configuration.md](docs/configuration.md#harness-session-discovery-and-remote-ssh--dev-container-override)).
+  `promptreceipts capture --dry-run` previews a capture without writing; the
+  synthetic pending spool below remains useful for tests and fallback.
+- **Pending spool:** capture and fixtures write already-redacted entries to
+  `.git/promptreceipts/pending.json` (per-worktree git dir), a JSON container
+  `{"entries":[...]}` with entries following the v0.2 schema
+  (`schemaVersion: "promptreceipts-log/0.2"`; legacy `"promptreceipts-log/0.1"`
+  pending entries are accepted and upgraded on attach). To exercise the hook
+  path without harness session data, write a synthetic entry by hand (below). Transport applies the warn-only, value-free pollution filters before
   validation: locally excluded conversations (`git config --local --add
   promptreceipts.excludeConversation <source>/<id>`), `promptOrigin:
   "orchestrator"` entries by default, and entries older than the stale window
@@ -566,8 +610,9 @@ per-clone fetch refspec, rewrite configuration and warn-only hooks (details in
   entries for the next ordinary commit; a warn-only spanning-switch banner
   fires once in post-commit when pending entries span a branch switch or
   include off-branch entries. Capture-time branch stamping (`branchBasis:
-  "capture"`) is a deferred capture-time obligation; no split/hold of
-  off-branch entries exists yet (they attach, no prompts dropped). See
+  "capture"`) remains future work (capture runs at hook time without a
+  prompt-time watcher); no split/hold of off-branch entries exists yet (they
+  attach, no prompts dropped). See
   [docs/transport.md](docs/transport.md#log-pollution-filters-privacy-and-authorship-issue-26)
   for the ten-vector audit and privacy/authorship limitations.
 - **Branch attribution:** see [docs/transport.md](docs/transport.md#branch-attribution-schema-v02-issue-25)
@@ -637,12 +682,13 @@ promptreceipts doctor --fix    # safe, reversible, announced repairs
 - **Value-free:** doctor never prints prompt content, entry content, secrets,
   credentials or rules patterns; pending spool entries and notes are counted or
   field-validated only.
-- **Capture is still a stub:** doctor reports honestly that capture integration
-  is not implemented yet and lists the deferred capture-dependent checks
-  (harness session locations, recent sessions, capture watermark state,
-  staleness cutoff excluding everything, stale-watermark fixture). Pending spool
-  validity/count and the effective `attachStaleWindowDays` setting are shown.
-  Full check details, JSON shape, visibility behavior and test fixtures are in
+- **Capture checks are live:** doctor checks harness session locations
+  (OpenCode SQLite database and VS Code Copilot workspaceStorage overrides),
+  recent sessions, the per-clone capture watermark state (sane / stale / ahead
+  of reality / invalid), configured Remote-SSH/dev-container overrides (missing
+  visibility warns loudly as a missing log), pending spool validity/count and
+  the effective `attachStaleWindowDays` staleness cutoff. Full check details,
+  JSON shape, visibility behavior and test fixtures are in
   [docs/doctor.md](docs/doctor.md).
 
 ## Review skill and review table

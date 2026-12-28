@@ -1,10 +1,10 @@
 # `doctor` — diagnosing why no prompt log was attached
 
-*Status: implemented (issue #29). Doctor diagnoses every link in the existing
-chain: git hooks, per-clone git-notes configuration, redaction layers,
+*Status: implemented (issue #29; capture checks implemented in issue #50).
+Doctor diagnoses every link in the existing chain: git hooks, per-clone
+git-notes configuration, prompt capture (harness session locations, recent
+sessions, watermark state, overrides and pending spool), redaction layers,
 configuration, the last commit and the public-repository acknowledgment.
-Capture is still a stub, so the capture-dependent checks are reported honestly
-as deferred (see [Capture-dependent checks](#capture-dependent-checks-deferred)).
 Related: [architecture.md](architecture.md), [transport.md](transport.md),
 [configuration.md](configuration.md), [redaction-rules.md](redaction-rules.md),
 [init-design.md](init-design.md). Recorded in
@@ -12,7 +12,8 @@ Related: [architecture.md](architecture.md), [transport.md](transport.md),
 
 A missing prompt log is a finding. When a commit or PR has no prompt log, the
 engineer needs to know *why*: the installer, the hooks, the notes configuration,
-the capture stub or a rewrite skip. `promptreceipts doctor` checks each link,
+missing harness session visibility, a stale/ahead capture watermark, the
+pending spool or a rewrite skip. `promptreceipts doctor` checks each link,
 names the broken one in plain language, and names the fix.
 
 ## Usage
@@ -52,15 +53,15 @@ Exit codes are distinct for scripting, and CLI usage errors keep exit code 2:
 
 | Code | Meaning | Examples |
 | --- | --- | --- |
-| `0` | **healthy** — no warnings and no broken checks | all links configured, last commit note/trailer consistent; deferred capture checks do not degrade the result |
-| `1` | **degraded** — warning-only issues | org rules or org policy configured but not in force, local debug override invalid, stale-only pending spool, no log attached with no broken configuration (for example capture not installed yet), no git remote, private repo acknowledgment mismatch |
+| `0` | **healthy** — no warnings and no broken checks | all links configured, last commit note/trailer consistent, capture locations/watermark/pending spool healthy |
+| `1` | **degraded** — warning-only issues | org rules or org policy configured but not in force, local debug override invalid, stale-only pending spool, a stale/invalid/ahead capture watermark, a configured Remote-SSH/dev-container user-data override that is missing or matches no workspace (missing log), an unreadable/unsupported OpenCode database, no log attached with no broken configuration, no git remote, private repo acknowledgment mismatch |
 | `2` | **usage error** | unknown flag or unexpected argument (unchanged CLI usage convention) |
 | `3` | **broken** — a link prevents log attach or committed config is invalid | missing/foreign hooks, dead hook binary path, missing/conflicting notes refspec or rewrite config, invalid committed config/policy conflict, missing/mismatched public-repo acknowledgment on a public/unknown repo, invalid pending spool, malformed note, note/trailer mismatch, not inside a git work tree |
 
-Statuses reported per check are `ok`, `warn`, `broken` and `deferred`;
-`deferred` means the check cannot run yet because the capture integration is
-not implemented, and it does not change the exit code. The overall `status` is
-`healthy`, `degraded` or `broken`.
+Statuses reported per check are `ok`, `warn`, `broken` and `deferred`
+(`deferred` remains in the report schema for future checks; capture has no
+deferred checks left). The overall `status` is `healthy`, `degraded` or
+`broken`.
 
 ## Checks
 
@@ -72,10 +73,10 @@ handler or stage names.
 | --- | --- | --- |
 | `hooks` | `commit-msg`, `post-commit` and `pre-push` are managed shims, respect `core.hooksPath`; preserved pre-existing hooks are intact and chained; the binary path stamped in each shim exists, runs and reports a version | missing hook, non-managed/foreign hook, dead hook binary path, damaged chain loop, non-executable shim or preserved hook. Fix: reinstall managed hooks with `promptreceipts doctor --fix` or `promptreceipts init` (existing user hooks preserved and chained). |
 | `git-notes-config` | per-clone notes wiring: remote fetch refspec `+refs/notes/promptreceipts:refs/notes/promptreceipts`, `notes.rewriteRef` includes `refs/notes/promptreceipts`, `notes.rewriteMode` is `concatenate` | missing/conflicting/duplicated fetch refspec (the fresh-clone failure mode), missing rewriteRef, wrong rewriteMode, no remote. Fix: `promptreceipts doctor --fix` rewires the local config safely (preserving other refspecs) or `promptreceipts init`; adding a remote is manual. |
-| `capture` | reports honestly that the capture integration is **not implemented yet**; shows the effective `attachStaleWindowDays` setting and source; inspects the pending spool for validity and count without prompt content | invalid/unreadable spool or invalid entries (broken; fix or remove the spool, doctor --fix never changes prompt data); all pending entries older than the stale window (warning with the configured N-day value). No watermark or session checks are invented. |
+| `capture` | live hook-time capture diagnostics: normalized provider details for harness session locations (OpenCode SQLite path and VS Code `workspaceStorage` roots/overrides), recent sessions visible (24h window), per-clone capture watermark state sane / stale / ahead / invalid, configured overrides, effective `attachStaleWindowDays` and pending spool validity/count without prompt content | invalid/unreadable spool or invalid entries (broken; fix or remove the spool, doctor --fix never changes prompt data); all pending entries older than the stale window (warning with the configured N-day value, staleness cutoff excluding everything); invalid/stale/ahead/missing-timestamp capture watermark (warning; fix names the watermark file reset/repair or new commit); empty/malformed or UNC/device `promptreceipts.copilotideUserDataDir` or missing override/no matched workspace in Remote-SSH/dev-container (warning, missing log; real fix names the config key); in-memory `OPENCODE_DB=:memory:` (warning with in-memory detail; real fix names OPENCODE_DB); unreadable/unsupported OpenCode database or missing configured `OPENCODE_DB` path (warning, missing log; fix names OpenCode 2.0.14+ / path). With no watermark yet and finite/absent/readable harness locations the check is `ok`; the healthy summary says no local harness session locations were found when both providers are absent rather than claiming locations are readable. |
 | `redaction` | built-in rules active (synthetic self-check); committed repo rules valid or loud `REPO REDACTION RULES ARE NOT IN FORCE`; org rules cache in force or loud `ORG REDACTION RULES ARE NOT IN FORCE` with value-free reason; local `PROMPTRECEIPTS_RULES_FILE` debug override noted | invalid repo rules (broken; fix or remove `.promptreceipts-rules.json`, validate with `rules test`), malformed orgRules pointer or unreadable committed config (broken), org rules configured but cache missing/stale/digest-mismatched/invalid (degraded with the loud banner; `promptreceipts init` fetches/pins, doctor --fix does not use the network), invalid local debug override (degraded). Advisory match-nothing rules warn. |
 | `configuration` | effective settings from #28 with value and source layer (`default`, `repo`, `machine`, `org-policy`), config paths presence, org policy configured/in-force state and reason, problems naming the setting/key, warnings | unknown keys, wrong types, out-of-range values, out-of-policy explicit overrides/policy conflicts (broken naming the setting and policy constraint; fix the config file — doctor --fix never edits config); org policy cache missing/stale/invalid (degraded with `ORG POLICY IS NOT IN FORCE`; `promptreceipts init` fetches/pins). |
-| `last-commit` | whether HEAD has a prompt log note, whether the `Promptreceipts-*` trailer is present and its hash matches the note body, pending spool state; plain explanation of likely causes when no log is attached | note without trailer or trailer without note (broken; likely commit-msg/post-commit hook gap or rewrite/copy; fix hooks with `doctor --fix`/`init`), malformed note (broken), hash mismatch or empty note (warning), no note and no trailer with pending entries (broken), merge/cherry-pick/revert/rebase skip explained (warning, pending entries stay for next ordinary commit), no note/trailer with no pending entries and healthy hooks/config explained as the capture stub (warning). Doctor never rewrites history or prints note content. |
+| `last-commit` | whether HEAD has a prompt log note, whether the `Promptreceipts-*` trailer is present and its hash matches the note body, pending spool state; plain explanation of likely causes when no log is attached | note without trailer or trailer without note (broken; likely commit-msg/post-commit hook gap or rewrite/copy; fix hooks with `doctor --fix`/`init`), malformed note (broken), hash mismatch or empty note (warning), no note and no trailer with pending entries (broken), merge/cherry-pick/revert/rebase skip explained (warning, pending entries stay for next ordinary commit), no note/trailer with no pending entries and healthy hooks/config explained as no new visible human prompts / missing visibility (warning, points at the capture check and the Remote-SSH/dev-container override). Doctor never rewrites history or prints note content. |
 | `visibility-acknowledgment` | best-effort visibility detection for the selected remote and comparison with committed `publicRepoAcknowledgment` | public/unknown visibility without a valid acknowledgment or with a mismatched repository name (broken; fix `promptreceipts init --accept-public-repo <name>`); malformed acknowledgment (broken); detectable private repository with no acknowledgment (ok) or mismatch (warning). Read-only: never writes an acknowledgment. |
 
 ### Visibility detection
@@ -92,20 +93,39 @@ unrecognized or local remotes map to `unknown`, which is treated exactly like
 and never sends prompt data. There is no environment variable bypass, and
 doctor never writes a `publicRepoAcknowledgment`.
 
-## Capture-dependent checks (deferred)
+## Capture-dependent checks (live)
 
-Capture is still a stub: there is no capture integration, no harness session
-scanning, and no watermark store. `doctor` reports that honestly (never
-claiming capture works) and lists these checks as deferred:
+Capture integration is implemented (issue #50), so the five original
+capture-dependent checks are live in the `capture` check instead of deferred:
 
-- harness session locations;
-- recent sessions visible;
-- capture watermark state sane (not stuck, not ahead of reality);
-- the staleness cutoff not excluding everything (the effective
-  `attachStaleWindowDays` setting is shown);
-- the stale-watermark fixture.
+- **harness session locations:** OpenCode session database path
+  (`XDG_DATA_HOME`/`OPENCODE_DB`/default) and VS Code Copilot
+  `workspaceStorage` root(s), including any configured
+  `promptreceipts.copilotideUserDataDir` override;
+- **recent sessions visible:** counts top-level OpenCode sessions for this
+  repository and Copilot session files in matched workspaces updated in the
+  last 24 hours (counts only, no session content);
+- **capture watermark state sane / not stuck / not ahead of reality:** reads
+  `<common-git-dir>/promptreceipts/capture-watermark.json` (invalid schema/JSON,
+  future timestamp or missing/truncated session files, OpenCode cursor ahead of
+  session data, stale last-sync older than the stale window);
+- **staleness cutoff not excluding everything:** pending entries all older than
+  the effective `attachStaleWindowDays` window warn with the configured N-day
+  value, and the window is shown in details;
+- **stale-watermark fixture:** covered by `internal/setup` doctor tests
+  (`TestDoctorCaptureChecksWatermarkStatesOverridesAndLocations`) and capture
+  provider tests.
 
-These remain open capture-dependent items; they are not guessed or faked.
+Missing configured visibility (a configured override that is missing or
+unreachable, an empty/malformed override, a Windows UNC/device override path,
+or a Remote-SSH/dev-container environment with no visible storage and no
+override) warns loudly as a missing log, never silently passing. Details are
+provider-generated value-free lines normalized into generic inspection results;
+warnings carry real value-free fixes (never a bare `"."`) and the healthy
+summary only claims locations are readable when at least one provider location
+is actually present/readable. `doctor` remains read-only: it writes nothing and
+never changes capture state; `--fix` still only reinstalls hooks and rewires
+git-notes config.
 
 ## Value-free output
 
@@ -143,15 +163,15 @@ untrusted values or credentials.
   "fixes": [
     { "step": 1, "checkId": "hooks", "description": "install commit-msg hook", "applied": true }
   ],
-  "deferred": ["harness session locations (deferred: ...)"]
+  "deferred": []
 }
 ```
 
 `checks` always appears in the order `hooks`, `git-notes-config`, `capture`,
 `redaction`, `configuration`, `last-commit`, `visibility-acknowledgment`.
 `fixes` is empty unless `--fix` applied repairs (or a repair failed with
-`"applied": false` and a value-free `reason`). `deferred` lists the
-capture-dependent checks above.
+`"applied": false` and a value-free `reason`). `deferred` is an empty list now
+that the capture-dependent checks are live.
 
 ## Testing and fixtures
 
@@ -169,12 +189,13 @@ Tests use real temporary git repositories and `httptest` forge API servers only
   trailer-only/malformed note/no-log/merge skip; visibility/ack public/unknown/
   private/mismatch/malformed with injected visibility and `httptest` API
   (token header) and configured timeout bounding; no prompt/secret/sentinel
-  leaks;
+  leaks; live capture check states (stale/invalid/future/ahead watermark,
+  configured override missing, harness location/recent-session details);
 - CLI end-to-end tests (`internal/cli/doctor_e2e_test.go`): healthy plain/JSON
   output and help/usage exit codes; read-only vs numbered/idempotent `--fix`
   repairs; broken fixtures (missing refspec, dead hook path, invalid config,
   invalid pending spool, missing public ack, org rules cache missing,
-  capture-not-installed/no-log, note without trailer, trailer without note)
+  no-new-prompts/no-log, note without trailer, trailer without note)
   diagnosed by name; sentinel prompt/secret leak checks; `--fix` never touches
   committed config, review skill files, public-repo acknowledgment or notes.
 

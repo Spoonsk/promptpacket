@@ -1,6 +1,6 @@
 # ADR 0005: Git-notes transport and commit-path contract
 
-Status: Accepted (2026-12-28)
+Status: Accepted (2026-12-28); amended (2026-12-28)
 
 ## Context
 
@@ -118,7 +118,8 @@ settings. Issue #31 decided retention (ADR 0010).
 
 ### Commit-path performance, timeout and no-network contract
 
-- Commit-path work (both commit hooks, including capture sync when it lands,
+- Commit-path work (both commit hooks, including capture sync implemented in
+  the 2026-12-28 issue #50 amendment below,
   redaction, attribution and pollution guards) targets **~500ms typical**. A
   slow hook must degrade to "no new trailer/note attached" and exit 0, never to
   a visibly stalled commit.
@@ -142,8 +143,8 @@ settings. Issue #31 decided retention (ADR 0010).
   watermark of captured session entries and read only new appended data; a
   commit with no new prompts must not rescan history or workspace. Advance the
   watermark only after redacted entries are durably written to the per-worktree
-  spool; triple dedupe absorbs the at-least-once crash window. This is a
-  documented capture-slice contract, not shipped capture code.
+  spool; triple dedupe absorbs the at-least-once crash window. This is
+  implemented by the 2026-12-28 issue #50 amendment below.
 
 ## Consequences
 
@@ -154,10 +155,11 @@ settings. Issue #31 decided retention (ADR 0010).
   and cherry-pick note copying remain accepted v1 limitations.
 - Warnings are value-free and hooks never break developer workflows; missing or
   skipped logs are diagnosed by `doctor` (ADR 0013).
-- Some pollution vectors have accepted residuals and deferred capture
-  obligations; capture integration must honor them.
-- Commit-path latency is budgeted, bounded and audited offline; capture
-  watermark and real work-machine latency remain open (#27).
+- Some pollution vectors have accepted residuals; the capture obligations
+  previously deferred are implemented by the #50 amendment.
+- Commit-path latency is budgeted, bounded and audited offline; the capture
+  watermark is implemented by the #50 amendment and real work-machine latency
+  measurement remains open (#27).
 
 ## Decision record
 
@@ -175,3 +177,48 @@ settings. Issue #31 decided retention (ADR 0010).
   [ADR 0008](0008-privacy-visibility-and-network-boundary.md),
   [ADR 0010](0010-notes-retention-keep-forever-default.md),
   [ADR 0013](0013-init-and-doctor-trust-boundaries.md).
+
+## Amendments
+
+### 2026-12-28 — issue #50 hook-time capture integration
+
+- **Capture hook phase:** capture runs in `commit-msg` before the pending
+  spool is read (so captured entries get the same trailer hash and note body);
+  `post-commit` never captures, preserving cross-hook consistency and avoiding
+  duplicate capture. Capture makes no network calls, starts no daemon/watch and
+  honors the same hard commit-path timeout/cancellation checkpoints.
+- **Per-clone watermark and durable pending write:** the uncommitted watermark
+  lives at `<common-git-dir>/promptreceipts/capture-watermark.json` beside the
+  org caches and stores only per-`(source, id)` cursor/scan metadata (no prompt
+  text). New redacted entries are validated and atomically merged into
+  `<git-dir>/promptreceipts/pending.json` (temp+fsync+rename, preserving existing
+  entries, deduped by triple); the watermark advances only after that durable
+  pending write. A failed/invalid existing spool leaves the spool untouched and
+  the watermark unadvanced; an at-least-once crash window is absorbed by
+  transport triple dedupe. A commit with no new prompts leaves both spool and
+  watermark untouched and does not rescan session history.
+- **Multi-repo targeting:** prompts are attributed from affected-file evidence
+  (path hints/write-edit/shell paths); in multi-root/ancestor workspaces a
+  prompt with no in-repo evidence is skipped, never leaked across sibling repos;
+  both-repo prompts are emitted by each repo's own hook with repo-relative
+  `filesChanged`.
+- **Missing visibility:** configured override failures and Remote-SSH/dev
+  container storage invisibility warn loudly as missing logs; capture failures
+  are warn-only and never store raw/partial-unredacted entries.
+- **Timeout/evidence honesty:** capture timeout cancellation is cooperative at
+  provider/entry checkpoints plus SQLite query contexts with a 1s busy timeout;
+  local file reads are size-bounded and Windows UNC/device paths are rejected
+  before filesystem access. A blocking local read/SQLite operation is not
+  preempted mid-syscall, so the commit-path timeout is a bounded cooperative
+  guard, not a real-time preemption claim. The commit-path benchmark/test
+  fixture now wires real synthetic OpenCode SQLite and Copilot workspaceStorage
+  fixtures through explicit isolated discovery (`OPENCODE_DB` + local
+  `promptreceipts.copilotideUserDataDir`), pre-seeds a watermark for the large
+  history and captures only new appended prompts on warmup; steady commits skip
+  unchanged providers. `internal/capture` tests prove cancellation, fail-closed
+  redaction, read-only OpenCode DB access and bounded reads.
+- Evidence: issue #50; `internal/capture`, `internal/transport/hooks.go`,
+  `internal/cli/commitpath_fixture_test.go`,
+  `internal/cli/capture_e2e_test.go`;
+  [transport.md](../transport.md#commit-path-performance-budget-issue-27);
+  [transport.md](../transport.md#hard-internal-commit-path-timeout).

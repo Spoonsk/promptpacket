@@ -1,6 +1,6 @@
 # ADR 0013: Init and doctor trust boundaries
 
-Status: Accepted (2026-12-28)
+Status: Accepted (2026-12-28); amended (2026-12-28)
 
 ## Context
 
@@ -13,7 +13,8 @@ content, and must stay warn-only where network/org fetch failures happen.
 `doctor` explains why no prompt log attached by checking each link in the
 chain. By default it must be read-only; `--fix` must be narrowly limited to
 safe, reversible repairs and never rewrite history, touch prompt data or
-committed config. Capture is still a stub, so capture-dependent checks must be
+committed config. At the time of this decision capture was still a stub, so
+capture-dependent checks had to be
 reported honestly as deferred rather than faked.
 
 Details live in [init-design.md](../init-design.md), [doctor.md](../doctor.md),
@@ -127,3 +128,28 @@ Details live in [init-design.md](../init-design.md), [doctor.md](../doctor.md),
   [ADR 0007](0007-layered-configuration-and-org-policy.md),
   [ADR 0008](0008-privacy-visibility-and-network-boundary.md),
   [ADR 0011](0011-strict-parsing-and-value-free-diagnostics.md).
+
+## Amendments
+
+### 2026-12-28 — issue #50 capture-dependent doctor checks live
+
+- The five previously deferred capture-dependent checks are now live in the
+  `capture` check: harness session locations, recent sessions visible, capture
+  watermark state (invalid/stale/ahead of reality), configured
+  Remote-SSH/dev-container overrides, and the staleness cutoff/stale-watermark
+  fixture. `deferred` is now an empty report list.
+- Trust boundaries are unchanged: doctor stays read-only, writes no watermark/
+  spool/state, never prints prompt or session content (paths/counts only), and
+  `--fix` still only repairs managed hooks and per-clone notes config. Missing
+  configured visibility warns loudly as a missing log (degraded), never a
+  silent healthy pass.
+- Provider diagnostics are normalized into generic `ProviderInspection`
+  details/warnings/fixes and aggregated without provider-specific switches;
+  the healthy summary does not claim harness locations are readable when both
+  providers are absent (it says no local harness locations were found), and
+  warnings carry real value-free fixes (empty/malformed Copilot override,
+  `OPENCODE_DB=:memory:`, invalid/missing-timestamp watermark, etc.) rather
+  than a bare `"."` fix. The dead `spoolBroken` fallback was removed.
+- Evidence: issue #50; [doctor.md](../doctor.md);
+  `internal/setup/doctor.go`, `internal/capture/doctor.go`,
+  `internal/setup/doctor_test.go`, `internal/cli/doctor_e2e_test.go`.

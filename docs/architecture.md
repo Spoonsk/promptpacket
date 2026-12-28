@@ -39,7 +39,43 @@ Two environments to support, but if one borrowed capture layer covers both, capt
 - **OpenCode.**
 - **Also planned:** Claude Code (needs a tester who uses it).
 
-The integration reads each harness's local session data (via the borrowed layer) and normalizes it into one shared schema. Existing open-source capture tools (Entire, SpecStory) already solve much of the capture half and both redact secrets by default; SpecStory's open CLI covers OpenCode and, via its `copilotide` provider, VS Code Copilot session files directly, and lists native Windows — it was the leading borrow candidate evaluated for issue #3: hook-time sync reliability, structured-field preservation, sidecar-vs-library bundling, Windows behavior verified, dev-container topology (below), and reasoning-field cost. Upstream contributions for extra metrics are explicitly *not* a v1 dependency (see Back pocket). The evaluation is written up in [capture-evaluation.md](capture-evaluation.md); the decision is recorded in [ADR 0002](adr/0002-capture-integration.md) (**Accepted 2026-12-26**).
+The integration reads each harness's local session data (through the
+`capture.Provider` interface and built-in providers adapted from the pinned
+SpecStory subset; adapted code lives in `internal/capture`, attribution in
+`internal/capture/specstory/NOTICE.md`) and normalizes it into one shared
+schema. Existing open-source capture tools
+(Entire, SpecStory) already solve much of the capture half and both redact
+secrets by default; SpecStory's open CLI covers OpenCode and, via its
+`copilotide` provider, VS Code Copilot session files directly, and lists native
+Windows — it was the leading borrow candidate evaluated for issue #3:
+hook-time sync reliability, structured-field preservation, sidecar-vs-library
+bundling, Windows behavior verified, dev-container topology (below), and
+reasoning-field cost. Upstream contributions for extra metrics are explicitly
+*not* a v1 dependency (see Back pocket). The evaluation and the issue #50
+field-check results are written up in [capture-evaluation.md](capture-evaluation.md);
+the decision is recorded in [ADR 0002](adr/0002-capture-integration.md)
+(**Accepted 2026-12-26**, amended 2026-12-28).
+
+Capture runs at `commit-msg` hook time before the pending spool is read:
+`opencode` reads OpenCode 2.x SQLite read-only (`session_v2`,
+`session_message`, and `session_part` when present), `copilot` reads VS Code
+`workspaceStorage/<id>/chatSessions` JSON/JSONL (with a documented local
+`promptreceipts.copilotideUserDataDir` override for Remote-SSH/dev-container
+mounts). Human prompts are captured by default; system/generated/synthetic/
+compaction/warmup/shell records and child/orchestrator sessions are classified
+and excluded. Multi-repo workspaces attribute each prompt from affected-file
+evidence and never leak a prompt across sibling repos. Prompts and the retained
+reasoning suffix are redacted with our engine before any pending write, mapped
+to `promptreceipts-log/0.2`, and merged into the per-worktree pending spool;
+the per-clone watermark advances only after that durable write. Upstream
+analytics/cloud/telemetry, CLI markdown output and debug/raw paths are not
+vendored. Providers are registered behind an internal `Provider` interface
+(`Name`/`Capture`/`Inspect`) with opaque JSON cursor/identity state in the
+watermark, so adding or replacing a provider does not change shared
+sync/watermark/doctor/CLI logic; Copilot session/workspace reads are
+byte-bounded, OpenCode SQLite queries are bounded by query context/busy
+timeout/incremental cursors, and Windows UNC/device paths are rejected before
+filesystem access.
 
 **What counts as a prompt:** anything a human types in — initial requests, follow-ups, corrections, retries. Prompts from the same conversation stay grouped together, because the conversational chain is the context: a follow-up like "you used the wrong database" only makes sense after the prompt that pointed at a server and asked the agent to find the database.
 
@@ -49,17 +85,25 @@ The integration reads each harness's local session data (via the borrowed layer)
 - Model, human-readable name + version (e.g. Sonnet vs Opus, 5.5 vs 5.6)
 - Conversation/session grouping and ordering, timestamps
 
-**Incremental capture obligation (issue #27, capture is still a stub):**
-capture must keep a per-clone, uncommitted watermark of what session entries
-were already captured (per source/conversation cursor or offset) and read only
-new session data appended after it. It must not rescan total chat history or
-every session file on each commit; a commit with no new prompts must not rescan
-at all. Advance the watermark only after new redacted entries are durably
-written to the per-worktree pending spool (transport triple dedupe absorbs an
-at-least-once crash window). This is a documented capture-time contract for the
-capture slice, not shipped capture code; the commit-path budget benchmark
-([transport.md](transport.md#commit-path-performance-budget-issue-27)) covers
-the current hook-only path and stays open for the watermark implementation.
+**Incremental capture (issue #27, implemented in issue #50):**
+capture keeps a per-clone, uncommitted watermark of what session entries were
+already captured (per `(source, conversation.id)` cursor plus opaque
+provider-owned scan signature/file identity) under
+`<common-git-dir>/promptreceipts/capture-watermark.json` and reads only new
+session data appended after it. It does not rescan total
+chat history or every session file on each commit; a commit with no new
+prompts leaves the pending spool untouched and exits quickly. The watermark
+advances only after new redacted entries are durably written to the
+per-worktree pending spool (transport triple dedupe absorbs an at-least-once
+crash window). Capture runs at `commit-msg` hook time (no daemon/watch, no
+network); the commit-path budget benchmark
+([transport.md](transport.md#commit-path-performance-budget-issue-27)) wires
+real synthetic provider fixtures into capture discovery and covers the hook
+path with capture skipping pre-seeded history incrementally. Timeout
+cancellation for capture is cooperative at provider/entry checkpoints and
+bounded by byte-capped file reads/SQLite busy timeout and query context, not
+preemptive mid-syscall; details are in
+[transport.md](transport.md#hard-internal-commit-path-timeout).
 
 **Optional fields** (filled in when cheaply exposed; absent otherwise, never blocking): reasoning effort, reasoning tail (last ~180 chars, configurable, redacted like prompts), per-message model sequence (`messageModels`), files changed, token/context metrics, outcomes. Each log entry also carries its own **schema version** — notes outlive binaries. The schema leaves room for these from day one so adding them later is an extension, not a redesign. Model *availability* doesn't need capturing — in both environments we know exactly which models people can pick, so "used a weak model" is a fair, checkable critique.
 
@@ -86,7 +130,7 @@ in [ADR 0010](adr/0010-notes-retention-keep-forever-default.md); privacy and
 pollution exclusions in [ADR 0008](adr/0008-privacy-visibility-and-network-boundary.md).
 
 - A **post-commit hook** (installed per repo) takes the prompt log entries since the author's previous commit on the branch and attaches them to the new commit. The commit message itself stays clean: a trailer carries identifiers (session IDs, model, prompt count, hash), and the full redacted transcript lives in **git notes** (`refs/notes/promptreceipts`) alongside the commit. Notes chosen over shadow refs (2026-12-25): one note per commit matches the model, native tooling keeps v1 small; shadow refs only if notes-ref push conflicts prove real.
-- **Hook mechanics (implemented for #5, see [transport.md](transport.md)):** a true `post-commit` hook cannot edit the commit message without rewriting the commit (hash change and hook recursion), so the installed `commit-msg` hook writes the identifier trailer before the commit object is created and the `post-commit` hook attaches the note. The `pre-push` hook pushes the notes ref explicitly. Hooks are warn-only, never fail a commit or push, and preserve/chains existing user hooks. Pollution filters (issue #26 below) run identically in both commit hooks; merge commits and automatic cherry-pick/revert/rebase-pick commits skip attach with a count-only warning and keep pending entries in the spool for the next ordinary commit. Manual conflict-resolution `git commit`s during cherry-pick/revert/rebase run both hooks and attach normally; a `git commit` resolving a merge conflict is still a multi-parent merge commit and is skipped. Commit hooks make no network calls (org rules and org policy come from per-clone caches) and are bounded by a hard internal timeout per hook from the effective `hookTimeoutSeconds` setting (built-in default 5s; issue #27; overridable at repo/machine/org-policy layers, see [configuration.md](configuration.md)): a stuck hook warns value-free and exits 0 rather than stalling the commit. A real commit-path benchmark fixture (small and large synthetic long-lived workspace/history with all guards active) runs in CI and reports latency ([transport.md](transport.md#commit-path-performance-budget-issue-27)).
+- **Hook mechanics (implemented for #5, see [transport.md](transport.md)):** a true `post-commit` hook cannot edit the commit message without rewriting the commit (hash change and hook recursion), so the installed `commit-msg` hook writes the identifier trailer before the commit object is created and the `post-commit` hook attaches the note. The `pre-push` hook pushes the notes ref explicitly. Hooks are warn-only, never fail a commit or push, and preserve/chains existing user hooks. Pollution filters (issue #26 below) run identically in both commit hooks; merge commits and automatic cherry-pick/revert/rebase-pick commits skip attach with a count-only warning and keep pending entries in the spool for the next ordinary commit. Manual conflict-resolution `git commit`s during cherry-pick/revert/rebase run both hooks and attach normally; a `git commit` resolving a merge conflict is still a multi-parent merge commit and is skipped. Commit hooks make no network calls (org rules and org policy come from per-clone caches) and are bounded by a hard internal timeout per hook from the effective `hookTimeoutSeconds` setting (built-in default 5s; issue #27; overridable at repo/machine/org-policy layers, see [configuration.md](configuration.md)): a stuck hook warns value-free and exits 0 rather than stalling the commit. Timeout enforcement is cooperative between local-read/checkpoint boundaries (capture byte caps, SQLite busy timeout/query context) and child-git kills (blocking local filesystem/SQLite calls finish before cancellation is observed); see [transport.md](transport.md#hard-internal-commit-path-timeout). A real commit-path benchmark fixture (small and large synthetic long-lived workspace/history with all guards active) runs in CI and reports latency ([transport.md](transport.md#commit-path-performance-budget-issue-27)).
 - Notes are pushed/fetched explicitly: `init` wires the fetch refspec (forced `+refs/notes/promptreceipts:refs/notes/promptreceipts`), sets `notes.rewriteRef` and `notes.rewriteMode concatenate` so amend/rebase copy notes to rewritten commits, and installs the warn-only `pre-push` notes push helper. That config is per-clone and not committable, so `init` owns it and the README documents manual setup. Local squash concatenates multiple notes landing on one commit (native notes concatenation of containers; readers parse and deduplicate). Squash merge server-side leaves no note on the merge commit (accepted v1; prompts live in the PR). Branch deletion is safe (notes live on the notes ref); worktrees share notes. Cherry-pick/revert note copying is Git-version/config dependent (newer Git copies notes with `notes.rewriteRef` when cherry-picking/reverting; older Git does not) and has no custom note-copy wiring in v1 (accepted open limitation); automatic cherry-pick/revert/rebase-pick commits run `post-commit` without `commit-msg` and the transport skips pending attach, warning accurately about copied trailer/note state; orphaned-note retention follows the notes-retention decision (keep-forever default; no cleanup ships in v1 — see [Decisions (2026-12-28)](#decisions-2026-12-28)).
 - **Notes retention (decided 2026-12-28):** keep notes forever by default; after the note-size/growth measurement ([transport.md](transport.md#note-size-and-growth)) no fetch-side notes fetching, archive or prune implementation ships in v1 (document-and-stop). The reserved `notesRetentionDays` setting (default 0 = keep forever, range 0..36500; [configuration.md](configuration.md)) is validated/inspectable only and performs no cleanup. Options and future sequencing are recorded under [Decisions (2026-12-28)](#decisions-2026-12-28).
 - **Missing log = a finding.** If a PR arrives with no prompt log, that's something to follow up on with the engineer — usually an install/hook problem. The hook should at minimum warn in the terminal when prompts aren't being stored. Company-wide this is opt-in culture; a team can enforce it manually at review time.
@@ -99,13 +143,15 @@ relevance filter. All ten pollution vectors are classified here; transport
 guards are warn-only, value-free (no prompt text or secrets in warnings),
 local-only (one bounded `git config --local --get-all` read on the hook path; no
 network, no history scan) and shared identically by `commit-msg` and
-`post-commit` so the trailer hash still matches the note body. Capture is still
-a stub: capture-dependent obligations are listed below and recorded, not
-implemented, in this slice.
+`post-commit` so the trailer hash still matches the note body. Capture is
+implemented behind the internal capture interface (issue #50): capture-time
+obligations from the earlier transport slice are now implemented and covered
+by fixtures/tests (`internal/capture`, `internal/cli/capture_e2e_test.go`);
+see [transport.md](transport.md#capture-time-obligations-implemented-in-issue-50).
 
 | # | Vector | Classification | Behaviour / reason | Tests and docs |
 | --- | --- | --- | --- | --- |
-| 1 | Multi-root / multi-repo workspace | Handled (spool isolation) + accepted residual + capture obligation | The pending spool is per-worktree by construction (`<git-dir>/promptreceipts/pending.json`), so linked worktrees and separate clones never attach or consume each other's entries. Filtering a multi-root workspace session to the repo its prompt targeted is a capture obligation (capture is a stub): capture must key entries to repo root/remote where determinable and only emit entries for the repo that owns the prompt. No speculative repo-identity schema field is added now; add one only if capture cannot filter. | `TestE2ESpoolIsolationAcrossWorktreesAndClones`; [transport.md](transport.md) |
+| 1 | Multi-root / multi-repo workspace | Handled (spool isolation + capture attribution) | The pending spool is per-worktree by construction (`<git-dir>/promptreceipts/pending.json`), so linked worktrees and separate clones never attach or consume each other's entries. Issue #50 capture attributes each prompt from affected-file evidence (path hints/write-edit/shell paths) and emits only into the repo(s) owning the prompt: only-A -> A, only-B -> B, both -> both; insufficient/outside evidence in a multi-root workspace skips the prompt (no cross-repo leak). No speculative repo-identity schema field was needed. | `TestE2EMultiRepoWorkspaceTargetingTwoSiblingRepos`, `TestTargetPromptForRepoMultiRootSafeRules`, `TestE2ESpoolIsolationAcrossWorktreesAndClones`; [transport.md](transport.md) |
 | 2 | Unrelated chat in the same workspace | **Guarded** (maintainer decision 2026-12-27: local per-clone exclusion + documented residual) | Local per-clone config `git config --local --add promptreceipts.excludeConversation <source>/<id>` (multivalue, parsed as source/id; malformed or empty values warn loudly naming the setting and are ignored) excludes matching pending conversations: transport skips and intentionally drops them, warns with count and source/id only (never prompt text), and consumes the spool after successful attach or drains it when all entries are excluded so skipped spool does not repeat forever. **Privacy warning:** an attached prompt is published into repo history (notes travel with the repo) and is readable by anyone who can read the repo; the setting is local per clone and cannot be committed, so every clone must set it; authors may edit their own notes (trust-based, not tamper-proof); capture must also support opt-out/exclusion at capture time. Planned config surface now implemented in [configuration.md](configuration.md) (issue #28). | `TestE2EExcludedConversationSkippedAndConsumed`, `TestE2EAllExcludedEntriesWarnAndDrain`, `TestE2EMalformedExcludeConfigWarnsAndIsIgnored`, `TestParseExcludedConversationValues`, `TestFilterWarningsAreValueFreeCountOnlyWhereRequired`; [transport.md](transport.md) |
 | 3 | Stale window | **Guarded** | Default attach eligibility window is 30 days (`attachStaleWindowDays` setting, default 30, matching the ~30-day local retention decision; overridable at repo/machine/org-policy layers without clamping explicit out-of-policy overrides — see [configuration.md](configuration.md)). Pending entries older than the configured window are not attached; post-commit warns with a count and the configured N-day value only and drops them, consuming/draining the spool like exclusions. Both hooks evaluate the window against the wall clock at hook run (injectable clock seam `HookOptions.Now` keeps tests deterministic; an entry timestamped exactly between the two hook invocations is a documented sub-second boundary race, no prompts are silently dropped). | `TestFilterPendingEntriesClassifiesAllPollutionCategories`, `TestFilterEntriesGoldenFixtureWithInjectedClockNotTimeBomb`, `TestE2EStaleEntriesSkippedWithCountOnlyWarning`, configured override tests; [transport.md](transport.md), [configuration.md](configuration.md) |
 | 4 | Concurrent sessions / worktrees / clones | Handled (dedupe + isolation) + accepted residual | Attach deduplicates pending entries on `(conversation.source, conversation.id, entryId)`; extraction deduplicates entries across concatenated notes/containers keeping the first chronological occurrence; per-worktree/clone spool isolation is tested. Residual: two concurrent sessions sharing one worktree/spool cannot be attributed per session — prompts from either attach to whichever commit next drains the spool. Capture obligation: key sessions/workspaces when capture lands; no history scan or network correlation is done. | `TestNormalizeEntriesValidatesRedactsAndDedupes`, `TestE2ECommitAttachesNoteAndTrailers`, `TestE2EExtractorRangeMissingVsEmpty`, `TestE2ESpoolIsolationAcrossWorktreesAndClones`, `TestDedupeAndSort` |
@@ -116,16 +162,22 @@ implemented, in this slice.
 | 9 | Clock skew / timestamp disorder | Handled (ordering) + **Guarded** (future skew) | Ordering stays conversation `(source, id)`, `sequence`, `entryId`; timestamps never re-sort entries. At attach time, entries timestamped after `now` are warned about loudly with a count only and are never used to guess a branch: unattributed future-skew entries resolve to explicit `branchBasis: "unknown"` (explicit capture/unknown stamps are preserved), matching the injectable clock used by the pollution filters. Documented residuals: an entry timestamped earlier-than-now due to clock skew is treated as ordinary (sequence order stays authoritative); malformed timestamps are rejected by schema validation rather than dropped; because `commit-msg` and `post-commit` read the wall clock separately, an entry timestamped exactly between the two reads can be future-skew in one hook and not the other (sub-second boundary race; post-commit then prints a warn-only trailer mismatch, commit never blocks). | `TestDedupeAndSort`, `TestFutureSkewEntryNeverUsesReflogToGuessBranch`, `TestE2EFutureSkewTimestampResolvesUnknownBranchAndWarnsCountOnly`; [transport.md](transport.md) |
 | 10 | Merge commits, cherry-picks and rebase picks | **Guarded** (merge/cherry-pick/revert/rebase-pick attach skip) + accepted (Git-native note copying version-dependent; open v1) | Real Git behaviour audited: `git merge` runs `commit-msg` but not `post-commit`; a conflict-resolution `git commit` runs both on a multi-parent merge commit; automatic `git cherry-pick`/`git revert` and automatic `git rebase` picks (`rebase (pick)`/`rebase (continue)`) run `post-commit` but not `commit-msg`, carrying the source commit message (including any promptreceipts trailer). Git-native note copying is version/config dependent: newer Git (e.g. 2.56) copies the source note via `notes.rewriteRef` on cherry-pick/revert, older Git (e.g. 2.53) does not; rebase rewrites source notes with `notes.rewriteRef`. Transport skips trailers/notes on merge commits (`MERGE_HEAD` in commit-msg, multi-parent HEAD without trailer in post-commit) and skips post-commit attach when the HEAD reflog action is `cherry-pick:`/`revert:`/`rebase(...)` (state files/dirs as fallback), leaving pending entries in the spool for the next ordinary commit (never lost) and warning loudly count-only/value-free with conditional copied trailer/note wording (never claiming notes are never copied or absent for certain). Manual conflict-resolution `git commit`s during cherry-pick/revert/rebase write a `commit...:` reflog action and run `commit-msg`, so they attach normally; a `git commit` resolving a merge conflict is still a multi-parent merge commit and is skipped. Cherry-pick/revert note copying remains an accepted open v1 limitation (no custom wiring; Git-native rewrite may copy depending on version/config); `git merge --squash` is an ordinary commit (no side note fabricated) and server-side squash merge stays accepted v1. | `TestE2EMergeCommitSkipsPendingEntriesAndKeepsSpool`, `TestE2EMergeConflictCommitSkipsPendingAndKeepsSpool`, `TestE2ECherryPickSkipsAttachAndHandlesCopiedNoteVersionDependently`, `TestE2ECherryPickConflictResolutionCommitAttachesNormally`, `TestE2ERevertSkipsAttachAndKeepsSpool`, `TestE2ERebasePickWithPendingKeepsSpoolAndRewritesNotes`, `TestE2ERebaseConflictManualCommitAttachesNormally`, `TestE2EMergeSquashHasNoNote`; [transport.md](transport.md) |
 
-**Capture obligations recorded for the capture slice (not implemented by the
-transport stub):** incremental per-clone capture watermark so only new session
-data is read and a no-new-prompts commit does not rescan history/workspace
-(issue #27; details in [transport.md](transport.md#capture-time-obligations-capture-is-still-a-stub)),
-multi-root session→repo targeting and repo identity (§1
-vector), honoring capture-time opt-out/exclusion and surfacing the permanence
-notice (vector 2), dedupe on session resume/source id (vector 6), one capture
-path/source per conversation (vector 7), D11 system/generated/synthetic
-exclusion (vector 8), and an optional author field only if a harness exposes one
-(vector 5). The transport-side behavior settings (stale window, hook timeout and the other documented settings in [configuration.md](configuration.md)) are implemented in this slice through the layered configuration (default -> repo -> machine -> org-policy bounds/locks), not left as future knobs.
+**Capture obligations (implemented in issue #50):** incremental per-clone
+capture watermark so only new session data is read and a no-new-prompts commit
+does not rescan history/workspace (issue #27; details in
+[transport.md](transport.md#capture-time-obligations-implemented-in-issue-50)),
+multi-root session→repo targeting and repo identity (§1: capture attributes
+prompts from path evidence and emits only to the owning repo, never leaking
+across siblings; no speculative repo-identity schema field was added),
+capture-time opt-out via the existing local per-clone exclusion plus prompt
+source filtering (vector 2), dedupe on session resume/source id (vector 6), one
+capture path/source per conversation (vector 7), D11 system/generated/synthetic/
+compaction/idle/shell and OpenCode child-session orchestrator exclusion (vector
+8), and no optional author field (vector 5 remains an accepted limitation). The
+transport-side behavior settings (stale window, hook timeout and the other
+documented settings in [configuration.md](configuration.md)) are implemented
+through the layered configuration (default -> repo -> machine -> org-policy
+bounds/locks).
 
 ### 4. PR presentation — example pipelines per platform
 
@@ -163,7 +215,7 @@ init/doctor trust boundaries in
 [ADR 0013](adr/0013-init-and-doctor-trust-boundaries.md); privacy/network
 boundary in [ADR 0008](adr/0008-privacy-visibility-and-network-boundary.md).
 
-promptreceipts is a **single static binary** (Go; see ADR 0001) so it works in repos of any stack with no runtime assumptions. Redaction rules are security-critical, so the version is **pinned per repo** — never a global install — and upgraded through reviewed pull requests. Thin wrappers carry the pin per ecosystem: npm dev dependency for Node repos, pip package for Python, config pin for everything else. `init` (`npx promptreceipts init` or the binary) installs the wrapper/pin, wires the git hooks, and writes repo config. Capture lives in the binary behind subcommands, so a repo only enables the harness it uses. The review skill ships in this repo and `init` installs it into the harness (opt-out), pinned to the binary version — skill/schema drift breaks review silently; things that must match the binary version get installed, things that must match the team's environment (pipelines) are examples. **Versioning:** one product version number for binary, wrappers, and skill; strict semver `vMAJOR.MINOR.PATCH[-PRERELEASE]` tags, staying `0.x` until the log schema settles — while `0.x`, breaking changes bump MINOR (`v0.1.x` -> `v0.2.0`) and backward-compatible fixes bump PATCH (`v0.1.0` -> `v0.1.1`); release when there is something to release; the git tag is the release and source of truth (no version-bump commit; version injected at build time); prerelease tags (`v0.2.0-rc.1`) publish GitHub prereleases and build metadata (`+...`) is unsupported/rejected; the binary reports `promptreceipts v0.1.0` (source builds `promptreceipts dev`) while wrapper/package/distribution versions are the tag minus `v` (`0.1.0`, `0.2.0-rc.1`) and must stay in parity with the tag; the per-entry log schema version advances independently of the product version; shared Go guardrails live in `internal/version` and gate the release workflow; users pin exact versions and upgrade via reviewed PRs; changelog is GitHub release notes; the first release `v0.1.0` was published 2026-12-28 (see [release-process.md](release-process.md)). **Windows:** binaries published and CI green on Windows runners from day one, no polish promise until run on a real work machine. **Developing this repo:** no dev container — lightweight Go binary, containerizing is friction without payoff. Users running it inside dev containers (VS Code/Copilot on a Windows host, code/git/hooks in a Linux container, session files in host `workspaceStorage`) is a separate supported-topology question for init/README and the capture evaluation. This is an open-source tool with **no monetization**.
+promptreceipts is a **single static binary** (Go; see ADR 0001) so it works in repos of any stack with no runtime assumptions. Redaction rules are security-critical, so the version is **pinned per repo** — never a global install — and upgraded through reviewed pull requests. Thin wrappers carry the pin per ecosystem: npm dev dependency for Node repos, pip package for Python, config pin for everything else. `init` (`npx promptreceipts init` or the binary) installs the wrapper/pin, wires the git hooks, and writes repo config. Capture lives in the binary behind subcommands, so a repo only enables the harness it uses. The review skill ships in this repo and `init` installs it into the harness (opt-out), pinned to the binary version — skill/schema drift breaks review silently; things that must match the binary version get installed, things that must match the team's environment (pipelines) are examples. **Versioning:** one product version number for binary, wrappers, and skill; strict semver `vMAJOR.MINOR.PATCH[-PRERELEASE]` tags, staying `0.x` until the log schema settles — while `0.x`, breaking changes bump MINOR (`v0.1.x` -> `v0.2.0`) and backward-compatible fixes bump PATCH (`v0.1.0` -> `v0.1.1`); release when there is something to release; the git tag is the release and source of truth (no version-bump commit; version injected at build time); prerelease tags (`v0.2.0-rc.1`) publish GitHub prereleases and build metadata (`+...`) is unsupported/rejected; the binary reports `promptreceipts v0.1.0` (source builds `promptreceipts dev`) while wrapper/package/distribution versions are the tag minus `v` (`0.1.0`, `0.2.0-rc.1`) and must stay in parity with the tag; the per-entry log schema version advances independently of the product version; shared Go guardrails live in `internal/version` and gate the release workflow; users pin exact versions and upgrade via reviewed PRs; changelog is GitHub release notes; the first release `v0.1.0` was published 2026-12-28 (see [release-process.md](release-process.md)). **Windows:** binaries published and CI green on Windows runners from day one, no polish promise until run on a real work machine. **Developing this repo:** no dev container — lightweight Go binary, containerizing is friction without payoff. Users running it inside dev containers (VS Code/Copilot on a Windows host, code/git/hooks in a Linux container, session files in host `workspaceStorage`) is a supported topology by mounting the host VS Code user-data directory and setting the local per-clone `promptreceipts.copilotideUserDataDir` override (documented in README/configuration.md; missing visibility warns loudly as a missing log). This is an open-source tool with **no monetization**.
 
 ## V1 scope
 
@@ -253,11 +305,12 @@ promptreceipts is a **single static binary** (Go; see ADR 0001) so it works in r
 - **Notes retention: document-and-stop now; keep-forever default.** The
   note-size/growth measurement in
   [transport.md](transport.md#note-size-and-growth) — synthetic representative
-  figures (capture is not implemented yet): a typical 2 × 200-character-prompt
+  figures (live hook-time capture field sessions now exist from issue #50, but
+  no long-lived field-data study yet): a typical 2 × 200-character-prompt
   commit stores ~949 B of note content (range 947–951 B), ~0.80 KB notes-only
   packed; busy-repo projections at 250 working days/year are ~10 MB packed
   notes-only per year at 50 commits/day and ~20 MB/year at 100 commits/day,
-  with caveats (capture stub, optional fields and rewritten/concatenated
+  with caveats (optional fields and rewritten/concatenated
   history increase size; clones fetch notes only when the `init` refspec is
   configured; notes accumulate indefinitely) — puts growth at modest/moderate
   at plausible scales. Decision: **ship no cleanup now; notes are kept forever

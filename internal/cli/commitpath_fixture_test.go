@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -17,14 +16,14 @@ import (
 )
 
 // Synthetic fixture sizes for the commit-path budget (issue #27). Everything
-// is synthetic: fake session files outside the repo, fake redacted prompts,
-// fake org-rules source and placeholder tokens. No real prompt or secret is
-// stored, and no network call happens.
+// is synthetic: fake provider session history outside the repo, fake redacted
+// prompts, fake org-rules source and placeholder tokens. Capture discovery is
+// explicitly wired to the synthetic OpenCode SQLite DB and Copilot
+// workspaceStorage fixture (never ambient host paths). No real prompt or secret
+// is stored, and no network call happens.
 const (
 	commitPathSmallHistoryCommits = 1
 	commitPathLargeHistoryCommits = 25
-	commitPathLargeSessionFiles   = 300 // 150 opencode + 150 copilot session files
-	commitPathLargeEntriesPerFile = 20  // 6,000 synthetic history entries total
 	commitPathSmallPendingEntries = 2
 	commitPathLargeRawPending     = 12
 	commitPathSmallStoredEntries  = 2
@@ -37,18 +36,20 @@ const (
 )
 
 type commitPathFixture struct {
-	tb             testing.TB
-	repo           *testRepo
-	large          bool
-	name           string
-	workspace      string
-	sessionFiles   int
-	sessionEntries int
-	pending        []byte
-	pendingRaw     int
-	storedExpected int
-	historyCommits int
-	commitSeq      int
+	tb                   testing.TB
+	repo                 *testRepo
+	large                bool
+	name                 string
+	workspace            string
+	sessionFiles         int
+	sessionEntries       int
+	expectedCaptureIDs   []string
+	warmupStoredExpected int
+	pending              []byte
+	pendingRaw           int
+	storedExpected       int
+	historyCommits       int
+	commitSeq            int
 }
 
 func commitPathPrompt(i int) string {
@@ -67,55 +68,16 @@ func commitPathEntry(id, source, session string, seq int, timestamp, prompt stri
 	}
 }
 
-func writeSyntheticSessionFiles(tb testing.TB, workspace string, large bool) (files, entries int) {
-	tb.Helper()
-	if !large {
-		dir := filepath.Join(workspace, "sessions", "opencode")
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			tb.Fatal(err)
-		}
-		content := `{"source":"opencode","session":"ses_small_0001","entryId":"small-history-1","sequence":1,"prompt":"Synthetic recent workspace prompt with [REDACTED:api-key]"}` + "\n" +
-			`{"source":"opencode","session":"ses_small_0001","entryId":"small-history-2","sequence":2,"prompt":"Synthetic follow-up workspace prompt with [REDACTED:token]"}` + "\n"
-		if err := os.WriteFile(filepath.Join(dir, "ses_small_0001.jsonl"), []byte(content), 0o644); err != nil {
-			tb.Fatal(err)
-		}
-		return 1, 2
-	}
-	sources := []string{"opencode", "copilot"}
-	perSource := commitPathLargeSessionFiles / len(sources)
-	for _, source := range sources {
-		dir := filepath.Join(workspace, "sessions", source)
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			tb.Fatal(err)
-		}
-		for i := 0; i < perSource; i++ {
-			fileIndex := i
-			sessionID := fmt.Sprintf("ses_%s_%04d", source, fileIndex)
-			var b strings.Builder
-			for j := 0; j < commitPathLargeEntriesPerFile; j++ {
-				fmt.Fprintf(&b,
-					`{"source":%q,"session":%q,"entryId":"history-%s-%04d-%02d","sequence":%d,"prompt":"Synthetic long-lived workspace history prompt %d/%d with [REDACTED:api-key] and no real data"}`+"\n",
-					source, sessionID, source, fileIndex, j, j+1, fileIndex, j)
-				entries++
-			}
-			path := filepath.Join(dir, sessionID+".jsonl")
-			if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
-				tb.Fatal(err)
-			}
-			files++
-		}
-	}
-	return files, entries
-}
-
 // newCommitPathFixture builds a real temp git repo with hooks installed via the
-// built binary's init wiring, plus a synthetic long-lived workspace session
-// history and a realistic pending spool. The small case is the typical commit
-// (2 redacted prompts, short history); the large case adds a long-lived repo
-// history (25 commits), 300 synthetic session files / 6,000 entries outside
-// the repo, and pending entries exercising every #26 guard category plus repo
-// and org redaction rule layers from the per-clone cache (all work stays local;
-// no network is used).
+// built binary's init wiring, discoverable synthetic provider session fixtures
+// and a realistic pending spool. The small case is the typical commit (2
+// pending redacted prompts + initial capture of 2 OpenCode and 2 Copilot
+// fixture prompts, short history); the large case adds a long-lived repo
+// history (25 commits), 300 synthetic provider session units / 6,000 history
+// entries outside the repo with a pre-seeded watermark plus one newly appended
+// prompt per provider (incremental capture), and pending entries exercising
+// every #26 guard category plus repo and org redaction rule layers from the
+// per-clone cache (all work stays local; no network is used).
 func newCommitPathFixture(tb testing.TB, env []string, large bool) *commitPathFixture {
 	tb.Helper()
 	name := "small"
@@ -147,16 +109,20 @@ func newCommitPathFixture(tb testing.TB, env []string, large bool) *commitPathFi
 	repo.initWired()
 
 	workspace := filepath.Join(tb.TempDir(), "workspace")
-	files, entries := writeSyntheticSessionFiles(tb, workspace, large)
+	commonGitDir := strings.TrimSpace(repo.git("rev-parse", "--path-format=absolute", "--git-common-dir"))
+	captureFixture := writeCommitPathSessionFixtures(tb, workspace, repo.dir, commonGitDir, large, ordinarySecond)
+	repo.env = withEnv(repo.env, "OPENCODE_DB="+captureFixture.dbPath)
+	repo.git("config", "--local", "--add", "promptreceipts.copilotideUserDataDir", captureFixture.copilotUserDataDir)
 	f := &commitPathFixture{
-		tb:             tb,
-		repo:           repo,
-		large:          large,
-		name:           name,
-		workspace:      workspace,
-		sessionFiles:   files,
-		sessionEntries: entries,
-		historyCommits: history,
+		tb:                 tb,
+		repo:               repo,
+		large:              large,
+		name:               name,
+		workspace:          workspace,
+		sessionFiles:       captureFixture.sessionUnits,
+		sessionEntries:     captureFixture.entries,
+		expectedCaptureIDs: captureFixture.expectedCaptureIDs,
+		historyCommits:     history,
 	}
 
 	if !large {
@@ -233,6 +199,7 @@ func newCommitPathFixture(tb testing.TB, env []string, large bool) *commitPathFi
 		tb.Fatal(err)
 	}
 	f.pending = body
+	f.warmupStoredExpected = f.storedExpected + len(f.expectedCaptureIDs)
 	return f
 }
 
@@ -292,8 +259,8 @@ func (f *commitPathFixture) verifyWarmup(res cmdResult) {
 	if err != nil {
 		tb.Fatalf("parse attached note: %v", err)
 	}
-	if len(entries) != f.storedExpected {
-		tb.Fatalf("attached entries = %d, want %d (raw pending %d)", len(entries), f.storedExpected, f.pendingRaw)
+	if len(entries) != f.warmupStoredExpected {
+		tb.Fatalf("attached entries = %d, want %d (raw pending %d + %d captured fixture entries)", len(entries), f.warmupStoredExpected, f.pendingRaw, len(f.expectedCaptureIDs))
 	}
 	// The excluded/orchestrator/stale entries are intentionally dropped and
 	// never stored; future-skew entries are kept (warned count-only) so their
@@ -305,7 +272,9 @@ func (f *commitPathFixture) verifyWarmup(res cmdResult) {
 	}
 	foundReflog := false
 	foundFutureUnknown := false
+	foundIDs := map[string]bool{}
 	for _, e := range entries {
+		foundIDs[e.EntryID] = true
 		if e.SchemaVersion != logschema.SchemaVersion {
 			tb.Errorf("entry %s schemaVersion = %q, want %q", e.EntryID, e.SchemaVersion, logschema.SchemaVersion)
 		}
@@ -318,6 +287,11 @@ func (f *commitPathFixture) verifyWarmup(res cmdResult) {
 			} else if e.BranchBasis == logschema.BranchBasisReflog && e.Branch == "main" {
 				foundReflog = true
 			}
+		}
+	}
+	for _, id := range f.expectedCaptureIDs {
+		if !foundIDs[id] {
+			tb.Errorf("warmup note missing capture-fixture entry %q (capture discovery not wired?)", id)
 		}
 	}
 	if !foundReflog {

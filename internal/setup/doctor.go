@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Spoonsk/promptreceipts/internal/capture"
 	"github.com/Spoonsk/promptreceipts/internal/config"
 	"github.com/Spoonsk/promptreceipts/internal/gitutil"
 	"github.com/Spoonsk/promptreceipts/internal/logschema"
@@ -103,21 +104,23 @@ type DoctorOptions struct {
 	// (same test seam pattern as init). A nil detector uses the built-in API.
 	VisibilityDetector func(ctx context.Context, identity RemoteIdentity) Visibility
 
+	// ProviderLocations maps capture provider source ids to explicit local
+	// discovery locations (tests and controlled setups). The CLI leaves it
+	// empty: doctor honors the same OPENCODE_DB/local-config/OS-default
+	// discovery the commit hooks use.
+	ProviderLocations map[string][]string
+
 	visibilityAPI *visibilityAPI
 	binaryProbe   func(path string) (string, error)
 	now           func() time.Time
 }
 
-// DeferredCaptureChecks returns the capture-dependent checks that cannot run
-// while capture is a stub. They are reported honestly, never guessed or faked.
+// DeferredCaptureChecks returns capture-dependent checks that still cannot run.
+// Capture integration is implemented (issue #50), so all five original
+// capture-dependent checks are now live in the capture check and this list is
+// empty.
 func DeferredCaptureChecks() []string {
-	return []string{
-		"harness session locations (deferred: capture integration is not implemented yet)",
-		"recent sessions visible (deferred: capture integration is not implemented yet)",
-		"capture watermark state sane / not stuck / not ahead of reality (deferred: no watermark exists yet)",
-		"staleness cutoff excluding everything (deferred: capture-dependent; the effective attachStaleWindowDays setting is shown by the capture check)",
-		"stale-watermark fixture (deferred until a capture watermark exists)",
-	}
+	return []string{}
 }
 
 type doctorRepairPlan struct {
@@ -267,7 +270,7 @@ func overallDoctorStatus(checks []DoctorCheck) (string, int) {
 func buildDoctorChecks(r gitutil.Repo, base doctorBase, opts DoctorOptions) ([]DoctorCheck, []doctorRepairPlan) {
 	hooksCheck, hookPlans := doctorHooksCheck(r, base, opts)
 	notesCheck, notesPlans := doctorNotesConfigCheck(r, base)
-	captureCheck := doctorCaptureCheck(base)
+	captureCheck := doctorCaptureCheck(r, base, opts)
 	redactionCheck := doctorRedactionCheck(r, base)
 	configCheck := doctorConfigCheck(base)
 	lastCommitCheck := doctorLastCommitCheck(r, base, hooksCheck.Status, notesCheck.Status)
@@ -844,56 +847,131 @@ func doctorNotesConfigCheck(r gitutil.Repo, base doctorBase) (DoctorCheck, []doc
 	return chk, planned
 }
 
-func doctorCaptureCheck(base doctorBase) DoctorCheck {
+func doctorCaptureCheck(r gitutil.Repo, base doctorBase, opts DoctorOptions) DoctorCheck {
 	chk := DoctorCheck{ID: DoctorCheckCapture, Title: "Prompt capture"}
 	spool := base.spool
 	chk.Details = append(chk.Details, fmt.Sprintf("stale-entry window (attachStaleWindowDays): %d days (source: %s)", spool.staleWindowDays, spool.staleSource))
-	chk.Details = append(chk.Details, "capture integration: not implemented yet (no harness session scanning, no recent-session inspection, no capture watermark exists)")
+	chk.Details = append(chk.Details, "capture integration: active (registered providers read local session data at hook time; no daemon/watch and no network on the commit path)")
 
-	baseSummary := "Capture integration is not implemented yet in this build: there is no harness session scanning, recent-session inspection or capture watermark to check, so no claim is made that capture works. No prompt entries are captured automatically until capture lands."
+	ctx := context.Background()
+	if base.hookProbeTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, base.hookProbeTimeout)
+		defer cancel()
+	}
+	inspect := capture.InspectForDoctor(ctx, capture.DoctorInspectOptions{
+		Repo:              r,
+		CommonGitDir:      base.commonGitDir,
+		Now:               base.now,
+		StaleWindowDays:   spool.staleWindowDays,
+		ProviderLocations: opts.ProviderLocations,
+	})
+
+	// Provider-owned value-free discovery details (harness session locations,
+	// recent sessions, overrides and config-specific wording).
+	for _, provider := range inspect.Providers {
+		chk.Details = append(chk.Details, provider.Details...)
+	}
+
+	// Capture watermark state sane / not stuck / not ahead of reality.
+	switch {
+	case !inspect.WatermarkExists:
+		chk.Details = append(chk.Details, fmt.Sprintf("capture watermark: not present yet at %s (the first successful capture establishes it; nothing is stuck)", inspect.WatermarkPath))
+	case inspect.WatermarkInvalid:
+		chk.Details = append(chk.Details, fmt.Sprintf("capture watermark: invalid or unreadable at %s", inspect.WatermarkPath))
+	default:
+		updated := inspect.WatermarkUpdatedAt
+		if updated == "" {
+			updated = "(no timestamp)"
+		}
+		chk.Details = append(chk.Details, fmt.Sprintf("capture watermark: %d conversation cursor(s) at %s, updated %s", inspect.WatermarkConversations, inspect.WatermarkPath, updated))
+		if inspect.WatermarkStale {
+			chk.Details = append(chk.Details, fmt.Sprintf("capture watermark staleness: last updated %s ago, older than the %d-day stale window (capture may be stuck)", inspect.WatermarkAge.Round(time.Second), spool.staleWindowDays))
+		}
+		if inspect.WatermarkAhead {
+			chk.Details = append(chk.Details, "capture watermark ahead of reality: "+strings.Join(inspect.AheadReasons, "; "))
+		}
+	}
+
+	// Pending spool validity/count and staleness cutoff (no prompt content).
+	issues := append([]string(nil), inspect.Warnings...)
+	fixParts := append([]string(nil), inspect.Fixes...)
 	switch {
 	case spool.parseErr:
-		chk.Status = DoctorStatusBroken
-		chk.Summary = "The pending prompt spool is present but is invalid or unreadable, so the commit hooks cannot attach a prompt log from it."
-		chk.Fix = fmt.Sprintf("Fix or remove the pending spool file at %s; it must be one or more JSON containers of already-redacted entries (see docs/transport.md). `promptreceipts doctor --fix` does not change prompt data.", spool.path)
 		chk.Details = append(chk.Details, "pending spool: present but not a valid promptreceipts container")
 	case spool.exists && spool.invalidCount > 0:
-		chk.Status = DoctorStatusBroken
-		chk.Summary = fmt.Sprintf("The pending prompt spool is present (%d entries) but %d entry(ies) are invalid, so the hooks reject the prompt log and attach nothing.", spool.total, spool.invalidCount)
-		chk.Fix = fmt.Sprintf("Fix or remove the invalid entries in the pending spool at %s (see docs/transport.md for the entry schema). `promptreceipts doctor --fix` does not change prompt data.", spool.path)
 		chk.Details = append(chk.Details, fmt.Sprintf("pending spool: present, %d valid, %d invalid entries", spool.validCount, spool.invalidCount))
 		if spool.firstEntryErr != "" {
 			chk.Details = append(chk.Details, "first invalid entry: "+spool.firstEntryErr)
 		}
 	case spool.exists && spool.total == 0:
-		chk.Status = DoctorStatusDeferred
-		chk.Summary = baseSummary
-		chk.Fix = "No action yet: capture integration is deferred; pending prompt entries must be supplied via the pending spool until capture lands."
 		chk.Details = append(chk.Details, "pending spool: present, 0 entries (valid empty spool; drained on the next commit)")
+		chk.Details = append(chk.Details, fmt.Sprintf("stale entries: none older than the %d-day stale window", spool.staleWindowDays))
 	case spool.exists && spool.total > 0:
 		chk.Details = append(chk.Details, fmt.Sprintf("pending spool: present, %d valid entry(ies) waiting for the next ordinary commit", spool.validCount))
 		if spool.staleCount == spool.validCount {
-			chk.Status = DoctorStatusWarn
-			chk.Summary = fmt.Sprintf("Capture integration is not implemented yet, and all %d pending entries are older than the %d-day stale window; the next commit will skip and drop them, so no prompt log will attach from them.", spool.validCount, spool.staleWindowDays)
-			chk.Fix = "Supply fresh pending entries within the attach window or raise attachStaleWindowDays in configuration; capture integration remains deferred."
-			chk.Details = append(chk.Details, fmt.Sprintf("stale entries: all %d are older than the %d-day stale window", spool.staleCount, spool.staleWindowDays))
+			issues = append(issues, fmt.Sprintf("all %d pending entries are older than the %d-day stale window; the next commit will skip and drop them", spool.validCount, spool.staleWindowDays))
+			chk.Details = append(chk.Details, fmt.Sprintf("stale entries: all %d are older than the %d-day stale window (the staleness cutoff would exclude every pending entry)", spool.staleCount, spool.staleWindowDays))
+			fixParts = append(fixParts, "Capture a fresh prompt within the attach window or raise attachStaleWindowDays in configuration")
+		} else if spool.staleCount > 0 {
+			chk.Details = append(chk.Details, fmt.Sprintf("stale entries: %d of %d are older than the %d-day stale window and will be skipped", spool.staleCount, spool.validCount, spool.staleWindowDays))
 		} else {
-			chk.Status = DoctorStatusDeferred
-			chk.Summary = baseSummary
-			chk.Fix = "No action yet: capture integration is deferred; pending prompt entries must be supplied via the pending spool until capture lands."
-			if spool.staleCount > 0 {
-				chk.Details = append(chk.Details, fmt.Sprintf("stale entries: %d of %d are older than the %d-day stale window and will be skipped", spool.staleCount, spool.validCount, spool.staleWindowDays))
-			} else {
-				chk.Details = append(chk.Details, fmt.Sprintf("stale entries: none older than the %d-day stale window", spool.staleWindowDays))
-			}
+			chk.Details = append(chk.Details, fmt.Sprintf("stale entries: none older than the %d-day stale window (staleness cutoff does not exclude pending entries)", spool.staleWindowDays))
 		}
 	default:
-		chk.Status = DoctorStatusDeferred
-		chk.Summary = baseSummary
-		chk.Fix = "No action yet: capture integration is deferred; pending prompt entries must be supplied via the pending spool until capture lands."
 		chk.Details = append(chk.Details, "pending spool: not present")
+		chk.Details = append(chk.Details, fmt.Sprintf("stale entries: none older than the %d-day stale window", spool.staleWindowDays))
+	}
+
+	switch {
+	case spool.parseErr:
+		chk.Status = DoctorStatusBroken
+		chk.Summary = "The pending prompt spool is present but is invalid or unreadable, so the commit hooks cannot attach a prompt log from it."
+		chk.Fix = fmt.Sprintf("Fix or remove the pending spool file at %s; it must be one or more JSON containers of already-redacted entries (see docs/transport.md). `promptreceipts doctor --fix` does not change prompt data.", spool.path)
+	case spool.exists && spool.invalidCount > 0:
+		chk.Status = DoctorStatusBroken
+		chk.Summary = fmt.Sprintf("The pending prompt spool is present (%d entries) but %d entry(ies) are invalid, so the hooks reject the prompt log and attach nothing.", spool.total, spool.invalidCount)
+		chk.Fix = fmt.Sprintf("Fix or remove the invalid entries in the pending spool at %s (see docs/transport.md for the entry schema). `promptreceipts doctor --fix` does not change prompt data.", spool.path)
+	case len(issues) > 0:
+		chk.Status = DoctorStatusWarn
+		chk.Summary = "Prompt capture needs attention: " + strings.Join(issues, "; ") + "."
+		if len(fixParts) > 0 {
+			chk.Fix = strings.Join(fixParts, "; ") + "."
+		} else {
+			chk.Fix = "Review the capture warning(s) above and fix the named harness session path or capture state, then retry `promptreceipts doctor`."
+		}
+	default:
+		chk.Status = DoctorStatusOK
+		presentLocations := 0
+		recentSessions := 0
+		for _, provider := range inspect.Providers {
+			if provider.Present {
+				presentLocations++
+			}
+			recentSessions += provider.RecentCount
+		}
+		if presentLocations == 0 {
+			chk.Summary = fmt.Sprintf("Prompt capture is healthy: no local harness session locations were found (harnesses not installed or not used here), the capture watermark is %s, and pending entries are within the %d-day attach window.", watermarkHealthLabel(inspect), spool.staleWindowDays)
+		} else {
+			chk.Summary = fmt.Sprintf("Prompt capture is healthy: %d harness session location(s) found and readable (%d recent session(s) visible), the capture watermark is %s, and pending entries are within the %d-day attach window.", presentLocations, recentSessions, watermarkHealthLabel(inspect), spool.staleWindowDays)
+		}
 	}
 	return chk
+}
+
+func watermarkHealthLabel(inspect capture.DoctorInspection) string {
+	switch {
+	case !inspect.WatermarkExists:
+		return "not established yet (no capture write since init)"
+	case inspect.WatermarkInvalid:
+		return "invalid (will reprocess safely)"
+	case inspect.WatermarkStale:
+		return "stale"
+	case inspect.WatermarkAhead:
+		return "ahead of reality"
+	default:
+		return fmt.Sprintf("sane (%d conversation cursor(s))", inspect.WatermarkConversations)
+	}
 }
 
 func doctorRedactionCheck(r gitutil.Repo, base doctorBase) DoctorCheck {
@@ -1274,8 +1352,8 @@ func doctorLastCommitCheck(r gitutil.Repo, base doctorBase, hooksStatus, notesSt
 			chk.Fix = "If the hooks and git-notes configuration are wired, make a new ordinary commit (pending entries stay for the next commit) or re-run with `promptreceipts doctor --fix` if a hook/config repair is listed above."
 		default:
 			chk.Status = DoctorStatusWarn
-			chk.Summary = "HEAD has no prompt log attached (no note and no trailer). Hooks and git-notes configuration are not the named cause here: the capture integration is not implemented yet, so no pending prompt entries are produced automatically and there is nothing in the pending spool. This is the expected state until capture lands or entries are supplied to the pending spool."
-			chk.Fix = "No configuration repair is needed for this cause; capture integration is deferred. To test attach, write already-redacted entries to the pending spool and make an ordinary commit."
+			chk.Summary = "HEAD has no prompt log attached (no note and no trailer). Hooks and git-notes configuration are not the named cause here: capture found no new human prompts in the readable harness session locations for this repository (or no harness session data is visible here), and there is nothing in the pending spool."
+			chk.Fix = "No configuration repair is needed for this cause: make the next commit after an OpenCode or Copilot prompt for this repository; see the capture check above for session locations, and configure promptreceipts.copilotideUserDataDir for a Remote-SSH/dev-container checkout if the VS Code user-data directory is not visible."
 		}
 	}
 	return chk

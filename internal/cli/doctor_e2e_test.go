@@ -151,19 +151,23 @@ func TestE2EDoctorHealthyPlainJSONHelpAndUsage(t *testing.T) {
 		"Git hooks:",
 		"Git notes configuration:",
 		"Prompt capture:",
-		"not implemented yet",
+		"capture integration: active",
 		"stale-entry window (attachStaleWindowDays): 30 days (source: default)",
+		"opencode session database:",
+		"VS Code Copilot workspaceStorage:",
+		"capture watermark:",
 		"Redaction layers:",
 		"Configuration:",
 		"Last commit:",
 		"Repository visibility and public-repo acknowledgment:",
-		"Deferred capture-dependent checks (capture integration not implemented yet):",
-		"harness session locations",
-		"capture watermark state",
-		"stale-watermark fixture",
 	} {
 		if !strings.Contains(plain.stdout, want) {
 			t.Errorf("doctor plain output missing %q:\n%s", want, plain.stdout)
+		}
+	}
+	for _, forbid := range []string{"Deferred capture-dependent checks", "not implemented yet"} {
+		if strings.Contains(plain.stdout, forbid) {
+			t.Errorf("doctor plain output still contains %q:\n%s", forbid, plain.stdout)
 		}
 	}
 	for _, secret := range []string{"SENTINEL-DOCTOR-PROMPT", "CORPUSfakekey", "sk-CORPUS"} {
@@ -199,11 +203,14 @@ func TestE2EDoctorHealthyPlainJSONHelpAndUsage(t *testing.T) {
 		}
 	}
 	status, summary, _, auto, details := rep.check(t, "capture")
-	if status != "deferred" || !strings.Contains(summary, "not implemented yet") || auto {
+	if status != "ok" || !strings.Contains(summary, "Prompt capture is healthy") || auto {
 		t.Errorf("capture check = %q %q auto=%v", status, summary, auto)
 	}
-	if !strings.Contains(strings.Join(details, "\n"), "pending spool: not present") {
-		t.Errorf("capture details = %v", details)
+	joinedCapture := strings.Join(details, "\n")
+	for _, want := range []string{"pending spool: not present", "opencode session database:", "VS Code Copilot workspaceStorage:", "capture watermark:", "capture integration: active"} {
+		if !strings.Contains(joinedCapture, want) {
+			t.Errorf("capture details missing %q: %v", want, details)
+		}
 	}
 	lastStatus, lastSummary, _, _, _ := rep.check(t, "last-commit")
 	if lastStatus != "ok" || !strings.Contains(lastSummary, "matching Promptreceipts trailer") {
@@ -212,8 +219,8 @@ func TestE2EDoctorHealthyPlainJSONHelpAndUsage(t *testing.T) {
 	if len(rep.Fixes) != 0 {
 		t.Errorf("healthy JSON fixes = %+v, want empty", rep.Fixes)
 	}
-	if len(rep.Deferred) < 5 {
-		t.Errorf("JSON deferred = %v", rep.Deferred)
+	if len(rep.Deferred) != 0 {
+		t.Errorf("JSON deferred = %v, want empty (capture checks are live)", rep.Deferred)
 	}
 	for _, secret := range []string{"SENTINEL-DOCTOR-PROMPT", "CORPUSfakekey", "sk-CORPUS"} {
 		if strings.Contains(js.stdout, secret) {
@@ -246,7 +253,8 @@ func TestE2EDoctorHealthyPlainJSONHelpAndUsage(t *testing.T) {
 		"2  usage error",
 		"3  broken",
 		"docs/doctor.md",
-		"not implemented yet",
+		"capture watermark state",
+		"Remote-SSH",
 		"never writes committed config",
 		"Never prints",
 		"secrets, credentials or org/rules patterns",
@@ -562,15 +570,20 @@ func TestE2EDoctorBrokenFixturesDiagnosedByName(t *testing.T) {
 		if res.code != 1 || res.stderr != "" {
 			t.Fatalf("no log doctor = code %d stderr %q\nstdout:\n%s", res.code, res.stderr, res.stdout)
 		}
-		for _, want := range []string{"no prompt log attached (no note and no trailer)", "capture integration is not implemented yet", "Capture integration is not implemented yet in this build", "Deferred capture-dependent checks", "note: absent", "trailer: absent"} {
+		for _, want := range []string{"no prompt log attached (no note and no trailer)", "capture found no new human prompts", "note: absent", "trailer: absent"} {
 			if !strings.Contains(res.stdout, want) {
 				t.Errorf("no log output missing %q:\n%s", want, res.stdout)
+			}
+		}
+		for _, forbid := range []string{"not implemented yet", "Deferred capture-dependent checks", "capture integration is deferred"} {
+			if strings.Contains(res.stdout, forbid) {
+				t.Errorf("no log output still claims %q:\n%s", forbid, res.stdout)
 			}
 		}
 		js := r.cli("doctor", "--json")
 		rep := parseCliDoctorJSON(t, js.stdout)
 		lastStatus, lastSummary, _, _, _ := rep.check(t, "last-commit")
-		if lastStatus != "warn" || !strings.Contains(lastSummary, "capture integration is not implemented yet") {
+		if lastStatus != "warn" || !strings.Contains(lastSummary, "capture found no new human prompts") {
 			t.Errorf("JSON no-log last commit = %q %q", lastStatus, lastSummary)
 		}
 	})

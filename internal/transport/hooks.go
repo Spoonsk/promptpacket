@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Spoonsk/promptreceipts/internal/capture"
 	"github.com/Spoonsk/promptreceipts/internal/config"
 	"github.com/Spoonsk/promptreceipts/internal/gitutil"
 	"github.com/Spoonsk/promptreceipts/internal/logschema"
@@ -86,9 +87,9 @@ func loadRuleLayersContext(ctx context.Context, r gitutil.Repo, stderr io.Writer
 // time before calling this, then deduct elapsed time from the configured
 // timeout and stop before any hook phase when the remaining budget is already
 // exhausted. No network call is made here.
-func loadHookConfig(r gitutil.Repo, opts HookOptions) (config.Effective, []string) {
+func loadHookConfig(r gitutil.Repo, opts HookOptions) (config.Effective, []string, string) {
 	if r.Root == "" && r.GitDir == "" {
-		return config.DefaultEffective(), nil
+		return config.DefaultEffective(), nil, ""
 	}
 	bootstrap := opts.Timeout
 	if bootstrap <= 0 {
@@ -98,7 +99,7 @@ func loadHookConfig(r gitutil.Repo, opts HookOptions) (config.Effective, []strin
 	common := r.CommonGitDirContext(ctx)
 	cancel()
 	eff := config.Load(config.LoadOptions{RepoRoot: r.Root, CommonGitDir: common})
-	return eff, eff.HookWarnings()
+	return eff, eff.HookWarnings(), common
 }
 
 func shortSHA(sha string) string {
@@ -148,7 +149,7 @@ func HookCommitMsg(r gitutil.Repo, msgFile string, stderr io.Writer) error {
 // come from the layered configuration loaded locally in the hook.
 func HookCommitMsgWithOptions(r gitutil.Repo, msgFile string, stderr io.Writer, opts HookOptions) error {
 	start := time.Now()
-	eff, cfgWarnings := loadHookConfig(r, opts)
+	eff, cfgWarnings, common := loadHookConfig(r, opts)
 	for _, w := range cfgWarnings {
 		warn(stderr, "%s", w)
 	}
@@ -161,6 +162,7 @@ func HookCommitMsgWithOptions(r gitutil.Repo, msgFile string, stderr io.Writer, 
 	ctx, cancel := context.WithTimeout(context.Background(), remaining)
 	defer cancel()
 	opts.effective = &eff
+	opts.commonGitDir = common
 	err := hookCommitMsg(ctx, r, msgFile, stderr, opts)
 	if err == nil {
 		return nil
@@ -181,6 +183,35 @@ func hookCommitMsg(ctx context.Context, r gitutil.Repo, msgFile string, stderr i
 		return err
 	}
 	rules := loadRuleLayersContext(ctx, r, stderr)
+	// Hook-time capture runs in commit-msg before the pending spool is read, so
+	// newly appended session prompts are captured into this commit's trailer and
+	// note. Capture does no network I/O, no daemon/watch, and writes only
+	// redacted entries; failures warn loudly and leave the existing spool intact.
+	// post-commit never captures: both hooks must see the same pending entries so
+	// the commit-msg trailer hash matches the note body.
+	if err := opts.step(ctx, "commit-msg:capture"); err != nil {
+		return err
+	}
+	capRes, capErr := capture.Sync(ctx, capture.Options{
+		Repo:                r,
+		CommonGitDir:        opts.commonGitDir,
+		PendingPath:         PendingPath(r),
+		RuleSets:            rules,
+		ReasoningTailLength: opts.reasoningTailLength(),
+		Now:                 opts.currentTime(),
+	})
+	for _, w := range capRes.Warnings {
+		warn(stderr, "capture: %s", w)
+	}
+	if capErr != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		warn(stderr, "capture did not write prompt entries before this commit; commit continues with any existing pending spool: %v", capErr)
+	}
+	if err := opts.step(ctx, "commit-msg:captured"); err != nil {
+		return err
+	}
 	if err := opts.step(ctx, "commit-msg:spool"); err != nil {
 		return err
 	}
@@ -322,7 +353,7 @@ func HookPostCommit(r gitutil.Repo, stderr io.Writer) error {
 // in the hook. A timeout warns once and returns nil (exit 0).
 func HookPostCommitWithOptions(r gitutil.Repo, stderr io.Writer, opts HookOptions) error {
 	start := time.Now()
-	eff, cfgWarnings := loadHookConfig(r, opts)
+	eff, cfgWarnings, _ := loadHookConfig(r, opts)
 	for _, w := range cfgWarnings {
 		warn(stderr, "%s", w)
 	}
