@@ -79,6 +79,7 @@ policy`, `locked/forced to true|false by org policy`).
 | `orgRulesFetchTimeoutSeconds` | integer (seconds) | 30 | 1..600 | default, repo, machine, org-policy | Timeout for init's pinned git fetch of the orgRules and orgPolicy sources (local git executable, bounded wait; no network on the commit path). | Shorter fails faster on slow or offline networks; longer tolerates slow networks while delaying init. |
 | `visibilityCheckTimeoutSeconds` | integer (seconds) | 5 | 1..300 | default, repo, machine, org-policy | HTTP timeout for init's (and doctor's) best-effort forge visibility check; timeout or error maps to unknown visibility (treated as public). | Shorter fails closed to unknown/public faster; longer waits for slow forge APIs. |
 | `localLogRetentionDays` | integer (days) | 30 | 1..3650 | default, repo, machine, org-policy | Local log retention target (~30-day architecture retention decision). No local log store exists yet (capture is a stub); reserved, validated and inspectable for the local log store when it lands. | Shorter local retention limits local exposure; longer keeps local debugging data. |
+| `notesRetentionDays` | integer (days) | 0 | 0..36500 (0 = keep forever) | default, repo, machine, org-policy | Reserved retention cut-off for prompt notes; no pruning is implemented in v1; 0 keeps notes forever; positive values are validated/inspectable only until an opt-in prune/archive feature ships. | Keeping notes forever preserves long-tail coaching/audit history; a positive cut-off would bound notes growth and support privacy-driven retention once an opt-in feature ships, but cleanup carries history-rewrite and stale-clone resurrection risk when it is ever run. |
 | `reviewSkill` | boolean | true | true or false | default, repo (top-level reviewSkill), machine (settings), org-policy | Whether init installs or updates the embedded version-stamped review skill; init --review-skill and --no-review-skill update the committed repo layer. | Disabling keeps skill files out of the repository; enabling keeps reviewers on the skill matched to the pinned binary version. |
 <!-- promptreceipts-settings-table:end -->
 
@@ -121,9 +122,17 @@ Notes on settings with deferred or partial wiring:
 - **`localLogRetentionDays`** reflects the architecture decision (~30 days
   local logs need not live longer). No local log store exists yet (capture is
   a stub); the setting is reserved, validated, overridable and inspectable for
-  the local log store when it lands. **Notes retention** (`notesRetentionDays`)
-  is deliberately not defined yet: git-notes retention awaits issue #31
-  decision; it will be added to this table when that decision lands.
+  the local log store when it lands.
+- **`notesRetentionDays`** is reserved for prompt-notes retention and defaults
+  to **0 = keep notes forever**; positive values up to 36500 are a future
+  opt-in cut-off. **No pruning, archive or fetch-side implementation ships in
+  v1 and positive values do nothing today**: they are validated, overridable
+  (repo/machine/org-policy bounds/locks) and inspectable only. The
+  document-and-stop / keep-forever decision, the options and the future
+  sequencing are recorded in
+  [architecture.md](architecture.md#decisions-2026-12-28) and
+  [transport.md](transport.md#retention-decision-and-future-options-2026-12-28)
+  (measurement in [transport.md](transport.md#note-size-and-growth)).
 - **`reviewSkill`** is the existing committed repo config boolean (top-level
   `"reviewSkill"`; default `true`; `init --no-review-skill` records `false`,
   `init --review-skill` records `true`). The machine layer sets it under
@@ -382,7 +391,7 @@ Fixed non-configurable constants (not behavior settings) audited from the code:
 | Git child pipe wait guards | `commandWaitDelay = 250ms`, `orgFetchWaitDelay = 2s` | `internal/gitutil/git.go`, `internal/rulelayers/org.go` | Bounded `WaitDelay` after a cancelled/killed git child so inherited pipes cannot hang; cleanup safety after the configurable hook/fetch timeout fires. |
 | Org fetch pin syntax / integrity | full 40-char lowercase commit SHA, `sha256:<64 hex>`, strict pointer fields | `internal/rulelayers/org.go` | Pin integrity and credential-free config; fixed security format. |
 | Visibility API response limit | 1 MiB (`io.LimitReader`) | `internal/setup/visibility.go` | Bounded HTTP response memory; timeout is the configurable `visibilityCheckTimeoutSeconds` setting. |
-| Notes retention | not yet defined | — | Awaits issue #31 decision; `notesRetentionDays` will be added to the settings table then. |
+| Notes retention | keep notes forever by default; no pruning shipped | `docs/transport.md` (note size and growth / retention decision), `docs/architecture.md` (retention decision) | `notesRetentionDays` is a reserved documented setting (default 0 = keep forever, range 0..36500); no automatic or opt-in cleanup, archive or fetch-side implementation ships in v1, so no fixed retention constant applies (see [Retention decision and future options](transport.md#retention-decision-and-future-options-2026-12-28)). |
 
 All time-bound or behavior-changing numbers found in the audit are now
 documented settings with defaults in the table above: stale attach window
@@ -392,7 +401,8 @@ was `DefaultHookTimeout` 5s), reasoning tail (`reasoningTailLength`, was ~180),
 org fetch timeout (`orgRulesFetchTimeoutSeconds`, was 30s in
 `internal/rulelayers/org.go`), visibility check timeout
 (`visibilityCheckTimeoutSeconds`, was 5s in `internal/setup/visibility.go`),
-local log retention (`localLogRetentionDays`, ~30d architecture decision) and
+local log retention (`localLogRetentionDays`, ~30d architecture decision),
+notes retention (`notesRetentionDays`, reserved, default 0 keep-forever) and
 `reviewSkill` (existing repo config default true). Transport pollution guard
 constants beyond the stale window (orchestrator default exclusion, future-skew
 warning, dedupe order) are fixed documented behavior from #26, not time-bound

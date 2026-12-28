@@ -101,8 +101,8 @@ func assertSettingsTableMatches(t *testing.T, label, doc string) {
 
 func TestDefinitionsDefaultsAndDocDrift(t *testing.T) {
 	defs := Definitions()
-	if len(defs) != 7 {
-		t.Fatalf("definitions = %d, want 7 canonical settings", len(defs))
+	if len(defs) != 8 {
+		t.Fatalf("definitions = %d, want 8 canonical settings", len(defs))
 	}
 	wantInts := map[string]int{
 		SettingAttachStaleWindowDays:         30,
@@ -111,6 +111,7 @@ func TestDefinitionsDefaultsAndDocDrift(t *testing.T) {
 		SettingOrgRulesFetchTimeoutSeconds:   30,
 		SettingVisibilityCheckTimeoutSeconds: 5,
 		SettingLocalLogRetentionDays:         30,
+		SettingNotesRetentionDays:            0,
 	}
 	for key, want := range wantInts {
 		if got := DefaultInt(key); got != want {
@@ -119,6 +120,16 @@ func TestDefinitionsDefaultsAndDocDrift(t *testing.T) {
 	}
 	if !DefaultBool(SettingReviewSkill) {
 		t.Errorf("DefaultBool(reviewSkill) = false, want true")
+	}
+	notesDef, ok := Lookup(SettingNotesRetentionDays)
+	if !ok {
+		t.Fatalf("Lookup(%s) missing", SettingNotesRetentionDays)
+	}
+	if notesDef.Kind != KindInt || notesDef.DefaultInt != 0 || notesDef.Min != 0 || notesDef.Max != 36500 || notesDef.Unit != "days" || notesDef.Layers != "default, repo, machine, org-policy" {
+		t.Errorf("notesRetentionDays definition = %+v, want int default 0 range 0..36500 days in all layers", notesDef)
+	}
+	if !strings.Contains(notesDef.Effect, "no pruning is implemented in v1") || !strings.Contains(notesDef.Effect, "0 keeps notes forever") || !strings.Contains(notesDef.Effect, "Reserved") {
+		t.Errorf("notesRetentionDays effect is not honest/reserved: %q", notesDef.Effect)
 	}
 
 	doc, err := os.ReadFile(filepath.Join("..", "..", "docs", "configuration.md"))
@@ -153,6 +164,9 @@ func TestParsePolicyBytesValidForms(t *testing.T) {
 		`{"settings":{"reviewSkill":{"forced":true}}}`,
 		`{"settings":{"reviewSkill":{"forced":false}}}`,
 		`{"settings":{"reasoningTailLength":{"min":-1,"max":180}}}`,
+		`{"settings":{"notesRetentionDays":{"min":0,"max":36500}}}`,
+		`{"settings":{"notesRetentionDays":{"min":90,"max":90}}}`,
+		`{"settings":{"notesRetentionDays":{"max":365}}}`,
 	}
 	for _, body := range valid {
 		if _, err := ParsePolicyBytes([]byte(body)); err != nil {
@@ -204,6 +218,8 @@ func TestParsePolicyBytesRejectsInvalid(t *testing.T) {
 		{"numeric min exceeds max", `{"settings":{"attachStaleWindowDays":{"min":20,"max":10}}}`, []string{"attachStaleWindowDays", "must not exceed"}, nil},
 		{"numeric min outside built-in range", `{"settings":{"attachStaleWindowDays":{"min":-1}}}`, []string{"attachStaleWindowDays", "outside the built-in allowed range"}, nil},
 		{"numeric max outside built-in range", `{"settings":{"hookTimeoutSeconds":{"max":99999}}}`, []string{"hookTimeoutSeconds", "outside the built-in allowed range"}, nil},
+		{"notes retention min below built-in range", `{"settings":{"notesRetentionDays":{"min":-1}}}`, []string{"notesRetentionDays", "outside the built-in allowed range"}, nil},
+		{"notes retention max above built-in range", `{"settings":{"notesRetentionDays":{"max":36501}}}`, []string{"notesRetentionDays", "outside the built-in allowed range"}, nil},
 		{"bool both allowed and forced", `{"settings":{"reviewSkill":{"allowed":[true],"forced":true}}}`, []string{"reviewSkill", "not both"}, nil},
 		{"bool neither", `{"settings":{"reviewSkill":{}}}`, []string{"reviewSkill", "allowed or forced"}, nil},
 		{"bool allowed not array", `{"settings":{"reviewSkill":{"allowed":true}}}`, []string{"reviewSkill", "array"}, nil},
@@ -248,13 +264,13 @@ func TestResolutionPrecedenceAndPolicyConstraints(t *testing.T) {
 		if err := eff.HardError(); err != nil {
 			t.Fatalf("defaults hard error: %v", err)
 		}
-		for _, key := range []string{SettingAttachStaleWindowDays, SettingHookTimeoutSeconds, SettingReasoningTailLength, SettingOrgRulesFetchTimeoutSeconds, SettingVisibilityCheckTimeoutSeconds, SettingLocalLogRetentionDays, SettingReviewSkill} {
+		for _, key := range []string{SettingAttachStaleWindowDays, SettingHookTimeoutSeconds, SettingReasoningTailLength, SettingOrgRulesFetchTimeoutSeconds, SettingVisibilityCheckTimeoutSeconds, SettingLocalLogRetentionDays, SettingNotesRetentionDays, SettingReviewSkill} {
 			if sv, ok := eff.ByKey[key]; !ok || sv.Source != SourceDefault {
 				t.Errorf("%s = %+v, want source default", key, sv)
 			}
 		}
-		if eff.Int(SettingAttachStaleWindowDays) != 30 || eff.Bool(SettingReviewSkill) != true {
-			t.Errorf("default values = %d/%t", eff.Int(SettingAttachStaleWindowDays), eff.Bool(SettingReviewSkill))
+		if eff.Int(SettingAttachStaleWindowDays) != 30 || eff.Bool(SettingReviewSkill) != true || eff.Int(SettingNotesRetentionDays) != 0 {
+			t.Errorf("default values = %d/%t/%d", eff.Int(SettingAttachStaleWindowDays), eff.Bool(SettingReviewSkill), eff.Int(SettingNotesRetentionDays))
 		}
 	})
 
@@ -502,6 +518,10 @@ func TestSettingsAndMachineValidationFailLoudNamingSetting(t *testing.T) {
 		{"repo bool string top-level", `{"reviewSkill":"yes"}`, "", []string{"reviewSkill", "must be true or false"}, SettingReviewSkill},
 		{"repo out of range", `{"settings":{"attachStaleWindowDays":0}}`, "", []string{"out of range", "attachStaleWindowDays", "1..3650"}, SettingAttachStaleWindowDays},
 		{"repo reasoning tail out of range", `{"settings":{"reasoningTailLength":-2}}`, "", []string{"out of range", "reasoningTailLength", "-1..10000"}, SettingReasoningTailLength},
+		{"repo notes retention out of range low", `{"settings":{"notesRetentionDays":-1}}`, "", []string{"out of range", "notesRetentionDays", "0..36500"}, SettingNotesRetentionDays},
+		{"repo notes retention out of range high", `{"settings":{"notesRetentionDays":36501}}`, "", []string{"out of range", "notesRetentionDays", "0..36500"}, SettingNotesRetentionDays},
+		{"repo notes retention wrong type", `{"settings":{"notesRetentionDays":"90"}}`, "", []string{"must be an integer", "notesRetentionDays"}, SettingNotesRetentionDays},
+		{"machine notes retention out of range", "", `{"settings":{"notesRetentionDays":-5}}`, []string{"machine config", "out of range", "notesRetentionDays"}, SettingNotesRetentionDays},
 		{"repo top-level misplaced setting", `{"attachStaleWindowDays":14}`, "", []string{"settings", "attachStaleWindowDays"}, SettingAttachStaleWindowDays},
 		{"repo reviewSkill under settings", `{"settings":{"reviewSkill":false}}`, "", []string{"reviewSkill", "top-level"}, SettingReviewSkill},
 		{"repo malformed JSON", `{not json`, "", []string{".promptreceipts.json", "not valid JSON"}, ""},
@@ -651,6 +671,129 @@ func TestReasoningTailLengthHelperAndValidation(t *testing.T) {
 	if eff.HardError() == nil || !strings.Contains(eff.HardError().Error(), "reasoningTailLength") {
 		t.Errorf("reasoningTailLength -2 not rejected naming setting: %v", eff.HardError())
 	}
+}
+
+func TestNotesRetentionDaysDefaultOverrideValidationAndPolicy(t *testing.T) {
+	t.Run("default keep-forever and explicit overrides", func(t *testing.T) {
+		root := t.TempDir()
+		eff := Load(LoadOptions{RepoRoot: root, MachineConfigPath: filepath.Join(t.TempDir(), "missing.json"), CommonGitDir: t.TempDir()})
+		if err := eff.HardError(); err != nil {
+			t.Fatalf("defaults hard error: %v", err)
+		}
+		sv := eff.ByKey[SettingNotesRetentionDays]
+		if sv.Kind != KindInt || sv.IntValue != 0 || sv.Source != SourceDefault {
+			t.Errorf("notesRetentionDays default = %+v, want 0 default (keep forever)", sv)
+		}
+
+		writeTestFile(t, filepath.Join(root, RepoConfigFile), `{"settings":{"notesRetentionDays":90}}`)
+		effRepo := Load(LoadOptions{RepoRoot: root, MachineConfigPath: filepath.Join(t.TempDir(), "missing.json"), CommonGitDir: t.TempDir()})
+		if err := effRepo.HardError(); err != nil {
+			t.Fatalf("repo override hard error: %v", err)
+		}
+		svRepo := effRepo.ByKey[SettingNotesRetentionDays]
+		if svRepo.IntValue != 90 || svRepo.Source != SourceRepo {
+			t.Errorf("notesRetentionDays repo override = %+v, want 90 repo", svRepo)
+		}
+
+		machinePath := filepath.Join(t.TempDir(), "promptreceipts", "config.json")
+		writeTestFile(t, machinePath, `{"settings":{"notesRetentionDays":30}}`)
+		effMachine := Load(LoadOptions{RepoRoot: root, MachineConfigPath: machinePath, CommonGitDir: t.TempDir()})
+		if err := effMachine.HardError(); err != nil {
+			t.Fatalf("machine override hard error: %v", err)
+		}
+		svMachine := effMachine.ByKey[SettingNotesRetentionDays]
+		if svMachine.IntValue != 30 || svMachine.Source != SourceMachine {
+			t.Errorf("notesRetentionDays machine override = %+v, want 30 machine", svMachine)
+		}
+
+		// Explicit 0 keeps the keep-forever default as a valid value.
+		rootZero := t.TempDir()
+		writeTestFile(t, filepath.Join(rootZero, RepoConfigFile), `{"settings":{"notesRetentionDays":0}}`)
+		effZero := Load(LoadOptions{RepoRoot: rootZero, MachineConfigPath: filepath.Join(t.TempDir(), "missing.json"), CommonGitDir: t.TempDir()})
+		if err := effZero.HardError(); err != nil {
+			t.Fatalf("explicit zero rejected: %v", err)
+		}
+		if sv := effZero.ByKey[SettingNotesRetentionDays]; sv.IntValue != 0 || sv.Source != SourceRepo {
+			t.Errorf("notesRetentionDays explicit zero = %+v, want 0 repo", sv)
+		}
+
+		// Upper bound of the built-in range is accepted.
+		rootMax := t.TempDir()
+		writeTestFile(t, filepath.Join(rootMax, RepoConfigFile), `{"settings":{"notesRetentionDays":36500}}`)
+		effMax := Load(LoadOptions{RepoRoot: rootMax, MachineConfigPath: filepath.Join(t.TempDir(), "missing.json"), CommonGitDir: t.TempDir()})
+		if err := effMax.HardError(); err != nil {
+			t.Fatalf("upper bound 36500 rejected: %v", err)
+		}
+		if sv := effMax.ByKey[SettingNotesRetentionDays]; sv.IntValue != 36500 || sv.Source != SourceRepo {
+			t.Errorf("notesRetentionDays upper bound = %+v, want 36500 repo", sv)
+		}
+	})
+
+	t.Run("org policy bounds clamp lock and refuse explicit overrides", func(t *testing.T) {
+		bounds := []byte(`{"settings":{"notesRetentionDays":{"min":30,"max":365}}}`)
+		pointer := validPolicyPointer(bounds)
+
+		// Built-in default 0 falls below policy min 30: policy enforces 30.
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, RepoConfigFile), repoConfigWithPolicy(pointer, ""))
+		common := t.TempDir()
+		if err := rulelayers.WriteOrgPolicyCache(common, pointer, bounds); err != nil {
+			t.Fatalf("WriteOrgPolicyCache: %v", err)
+		}
+		eff := Load(LoadOptions{RepoRoot: root, MachineConfigPath: filepath.Join(t.TempDir(), "missing.json"), CommonGitDir: common})
+		if err := eff.HardError(); err != nil {
+			t.Fatalf("policy-bounded defaults hard error: %v", err)
+		}
+		sv := eff.ByKey[SettingNotesRetentionDays]
+		if sv.IntValue != 30 || sv.Source != SourceOrgPolicy || !strings.Contains(sv.PolicyConstraint, "clamped to org policy minimum 30") {
+			t.Errorf("policy-clamped notesRetentionDays = %+v, want 30 org-policy minimum clamp", sv)
+		}
+
+		// Explicit in-policy override keeps repo source and shows constraint.
+		rootIn := t.TempDir()
+		writeTestFile(t, filepath.Join(rootIn, RepoConfigFile), repoConfigWithPolicy(pointer, `{"notesRetentionDays":90}`))
+		effIn := Load(LoadOptions{RepoRoot: rootIn, MachineConfigPath: filepath.Join(t.TempDir(), "missing.json"), CommonGitDir: common})
+		if err := effIn.HardError(); err != nil {
+			t.Fatalf("in-policy override hard error: %v", err)
+		}
+		svIn := effIn.ByKey[SettingNotesRetentionDays]
+		if svIn.IntValue != 90 || svIn.Source != SourceRepo || !strings.Contains(svIn.PolicyConstraint, "within org policy bounds (min 30, max 365)") {
+			t.Errorf("in-policy notesRetentionDays = %+v, want 90 repo within bounds", svIn)
+		}
+
+		// Explicit out-of-policy override fails loud, never clamped, safe fallback.
+		rootOut := t.TempDir()
+		writeTestFile(t, filepath.Join(rootOut, RepoConfigFile), repoConfigWithPolicy(pointer, `{"notesRetentionDays":7}`))
+		effOut := Load(LoadOptions{RepoRoot: rootOut, MachineConfigPath: filepath.Join(t.TempDir(), "missing.json"), CommonGitDir: common})
+		if effOut.HardError() == nil {
+			t.Fatal("out-of-policy notesRetentionDays override did not fail")
+		}
+		if findProblemContaining(effOut.Problems, "notesRetentionDays", "below the org policy minimum 30", "refused, never clamped") == "" {
+			t.Errorf("missing policy violation naming notesRetentionDays: %v", effOut.Problems)
+		}
+		svOut := effOut.ByKey[SettingNotesRetentionDays]
+		if svOut.IntValue != 30 || svOut.Source != SourceOrgPolicy {
+			t.Errorf("out-of-policy fallback notesRetentionDays = %+v, want 30 org-policy", svOut)
+		}
+
+		// Locked min==max policy forces the value.
+		lockBytes := []byte(`{"settings":{"notesRetentionDays":{"min":30,"max":30}}}`)
+		lockPointer := validPolicyPointer(lockBytes)
+		rootLock := t.TempDir()
+		writeTestFile(t, filepath.Join(rootLock, RepoConfigFile), repoConfigWithPolicy(lockPointer, ""))
+		lockCommon := t.TempDir()
+		if err := rulelayers.WriteOrgPolicyCache(lockCommon, lockPointer, lockBytes); err != nil {
+			t.Fatalf("WriteOrgPolicyCache lock: %v", err)
+		}
+		effLock := Load(LoadOptions{RepoRoot: rootLock, MachineConfigPath: filepath.Join(t.TempDir(), "missing.json"), CommonGitDir: lockCommon})
+		if err := effLock.HardError(); err != nil {
+			t.Fatalf("locked policy hard error: %v", err)
+		}
+		svLock := effLock.ByKey[SettingNotesRetentionDays]
+		if svLock.IntValue != 30 || svLock.Source != SourceOrgPolicy || !svLock.PolicyLocked || !strings.Contains(svLock.PolicyConstraint, "locked to 30 by org policy") {
+			t.Errorf("locked notesRetentionDays = %+v, want 30 locked", svLock)
+		}
+	})
 }
 
 func TestParseStrictIntAndBool(t *testing.T) {
