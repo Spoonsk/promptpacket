@@ -46,8 +46,9 @@ range, `review-table` renders the prompt/model table and explicit review states,
 internal hook entry point the installed shims call. `capture` and `redact` are still stubs that report their planned purpose
 and exit without doing work. Tagged releases publish the static CLI binaries
 on GitHub Releases with `SHA256SUMS` (see [Installing a release
-binary](#installing-a-release-binary)); the thin npm and pip wrapper packages
-are follow-up issues #44 and #45. See
+binary](#installing-a-release-binary) and [Try it in a workspace
+repository](#try-it-in-a-workspace-repository)); the thin npm and pip wrapper
+packages are follow-up issues #44 and #45. See
 [docs/architecture.md](docs/architecture.md) for the full design: capture, the
 redaction policy and its test corpus, git-notes transport, PR presentation, and
 the review step. Transport mechanics are documented in
@@ -269,6 +270,182 @@ environment variable (System Properties -> Environment Variables). Replace
 `v0.1.0` with the exact release tag you are pinning; to upgrade, download the
 new tag's asset and checksum line and repeat the verification before replacing
 the installed executable.
+
+For a step-by-step local trial (`init`, a pending-spool commit, `extract` and
+`review-table`) see [Try it in a workspace
+repository](#try-it-in-a-workspace-repository). Maintainers cutting a release
+should follow the checklist in
+[docs/release-process.md](docs/release-process.md#cutting-and-verifying-a-release-checklist).
+
+## Try it in a workspace repository
+
+Use the installed release binary on `PATH` (or a source build; a source build
+reports `promptreceipts dev` for `--version`). Run the commands from the root
+of an existing workspace repository; use a scratch clone or throwaway branch
+for the first trial, and delete the scratch clone when finished.
+
+### Step 1: check the binary and preview the setup
+
+`--dry-run` prints the planned changes and makes no file or git-config
+changes (the same commands work in bash and PowerShell):
+
+```bash
+promptreceipts --version
+git remote -v
+promptreceipts init --dry-run
+```
+
+### Step 2: run `init` and handle the public-repository gate
+
+On a detectable private repository, `promptreceipts init` applies the per-clone
+git-notes wiring and warn-only hooks and writes committed
+`.promptreceipts.json` plus review-skill files (pass `--no-review-skill` to
+skip the skill files). On a public repository — or when visibility cannot be
+determined (offline, missing token, no remote, unrecognized host) — `init`
+stops before changing anything and prints the exact expected displayed
+repository name and a command like
+`promptreceipts init --accept-public-repo "name"`. Re-run with that exact
+name: on GitHub it is `owner/repo`, on Azure DevOps `project/repo`, and with
+no/unknown remote it is the repository directory basename (omit the flag on a
+detectable private repo). `--dry-run` respects the same gate but never applies
+changes.
+
+```bash
+# Use the exact name init printed (or omit the flag on a detectable private repo)
+promptreceipts init --accept-public-repo "owner/repo"
+promptreceipts config
+promptreceipts doctor
+```
+
+`config` shows effective settings with their source layers. `doctor` is
+read-only and names why a prompt log is not attached (exit `0` healthy, `1`
+degraded warnings, `3` broken; `promptreceipts doctor --fix` applies safe,
+reversible hook/notes repairs). Capture is still a stub, so the deferred
+capture checks in `doctor` are expected. Re-run `init` in every fresh clone:
+the notes wiring and hooks are per-clone and not committed.
+
+### Step 3: write a synthetic pending entry
+
+Capture is still a stub, so write one already-redacted entry to the
+per-worktree pending spool (`git rev-parse --git-path
+promptreceipts/pending.json`; in a normal clone this is
+`.git/promptreceipts/pending.json`). The entry is a v0.2 `{"entries":[...]}`
+container with `schemaVersion` `promptreceipts-log/0.2`, `entryId`,
+`conversation.source`, `conversation.id`, `sequence` (>= 1), an RFC 3339
+**UTC** `timestamp`, `prompt`, `model.name` and `model.rawId` (the example
+also includes `version` and `promptOrigin: "human"`). `timestamp` must be the
+current UTC time: entries older than the stale window
+(`attachStaleWindowDays`, default 30 days) are dropped and never attached, so
+do not paste an old fixed timestamp. The prompt below is synthetic and
+already redacted (the typed placeholder `[REDACTED:api-key]` survives the
+defensive redaction pass). The commands fill in the current UTC time; on
+Windows PowerShell the JSON is written as UTF-8 **without BOM**.
+
+**Linux/macOS (bash):**
+
+```bash
+PENDING="$(git rev-parse --git-path promptreceipts/pending.json)"
+mkdir -p "$(dirname "$PENDING")"
+cat > "$PENDING" <<EOF
+{
+  "entries": [
+    {
+      "schemaVersion": "promptreceipts-log/0.2",
+      "entryId": "entry-1",
+      "conversation": { "source": "opencode", "id": "ses_workspace_demo" },
+      "sequence": 1,
+      "timestamp": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+      "prompt": "Add a workspace smoke-test note; the sample placeholder [REDACTED:api-key] is synthetic.",
+      "model": { "name": "Claude Sonnet", "version": "4.5", "rawId": "claude-sonnet-4-5-20250929" },
+      "promptOrigin": "human"
+    }
+  ]
+}
+EOF
+```
+
+**Windows (PowerShell):**
+
+```powershell
+$RepoRoot = (Get-Location).Path
+$Timestamp = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+$Pending = git rev-parse --git-path promptreceipts/pending.json
+if (-not [System.IO.Path]::IsPathRooted($Pending)) { $Pending = Join-Path $RepoRoot $Pending }
+New-Item -ItemType Directory -Force -Path (Split-Path $Pending) | Out-Null
+$Json = @"
+{
+  "entries": [
+    {
+      "schemaVersion": "promptreceipts-log/0.2",
+      "entryId": "entry-1",
+      "conversation": { "source": "opencode", "id": "ses_workspace_demo" },
+      "sequence": 1,
+      "timestamp": "$Timestamp",
+      "prompt": "Add a workspace smoke-test note; the sample placeholder [REDACTED:api-key] is synthetic.",
+      "model": { "name": "Claude Sonnet", "version": "4.5", "rawId": "claude-sonnet-4-5-20250929" },
+      "promptOrigin": "human"
+    }
+  ]
+}
+"@
+[System.IO.File]::WriteAllText($Pending, $Json, (New-Object System.Text.UTF8Encoding($false)))
+```
+
+### Step 4: commit a file and inspect the log
+
+`commit-msg` adds the `Promptreceipts-*` trailers; `post-commit` attaches the
+note and drains the pending spool.
+
+**Linux/macOS (bash):**
+
+```bash
+printf 'workspace smoke test\n' > workspace-note.txt
+git add workspace-note.txt
+git commit -m "Add workspace smoke test"
+git log -1 --format=%B
+git notes --ref refs/notes/promptreceipts show HEAD
+promptreceipts extract HEAD
+promptreceipts review-table HEAD
+```
+
+**Windows (PowerShell):**
+
+```powershell
+Set-Content -Path workspace-note.txt -Value "workspace smoke test" -Encoding ascii
+git add workspace-note.txt
+git commit -m "Add workspace smoke test"
+git log -1 --format=%B
+git notes --ref refs/notes/promptreceipts show HEAD
+promptreceipts extract HEAD
+promptreceipts review-table HEAD
+```
+
+`git log -1 --format=%B` shows the commit message plus `Promptreceipts-Log:
+promptreceipts-log/0.2`, `Promptreceipts-Count: 1`, `Promptreceipts-Hash:
+sha256:...`, `Promptreceipts-Session: opencode/ses_workspace_demo` and
+`Promptreceipts-Model: Claude Sonnet 4.5`. `git notes --ref
+refs/notes/promptreceipts show HEAD` prints the JSON container (attach-time
+attribution adds `branch`/`branchBasis`). `extract HEAD` reports `"state":
+"present"` with the entry, and `review-table HEAD` renders the prompt/model
+table (acceptance criteria missing means no verdict; prompt review stays
+advisory). `promptreceipts doctor` should now show the HEAD note/trailer as
+`[ok]`; if a log is missing later, `doctor` names the broken link and
+`doctor --fix` repairs hooks or notes wiring.
+
+### Step 5: push the log with the branch
+
+In a clone with a configured remote, a normal `git push` triggers the
+`pre-push` hook, which also pushes `refs/notes/promptreceipts` (warn-only,
+never blocks the push). Skip the notes push for one push with
+`PROMPTRECEIPTS_PRE_PUSH_ACTIVE=1` (bash) or
+`$env:PROMPTRECEIPTS_PRE_PUSH_ACTIVE = "1"` (PowerShell, then remove it). In a
+fresh clone, run `promptreceipts init` there (accepting the public name when
+prompted) and `git fetch origin` first so the notes fetch refspec is wired
+and the notes are fetched; then `extract`/`review-table` read the log.
+
+```bash
+git push
+```
 
 ## Redaction engine and test corpus
 
