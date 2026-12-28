@@ -401,6 +401,10 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		printCommandHelp(stdout, cmd)
 		return 0
 	case "-v", "--version", "version":
+		if err := version.ValidateProductVersion(version.Version); err != nil {
+			fmt.Fprintf(stderr, "%s: %v\n", binaryName, err)
+			return 1
+		}
 		fmt.Fprintf(stdout, "%s %s\n", binaryName, version.Version)
 		return 0
 	}

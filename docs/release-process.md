@@ -1,27 +1,67 @@
 # Release process
 
-*Status: **Implemented** for raw GitHub Releases. The tag-triggered workflow
-[`.github/workflows/release.yml`](../.github/workflows/release.yml) builds the
-six static binaries, writes `SHA256SUMS`, and creates the GitHub Release with
-auto-generated notes. Publishing automation for the npm and pip wrappers is
-not set up yet and remains follow-up issues #44 and #45. The host-runnable
-release build/checksum path was verified locally; the live tag push / first
-release leg has not been run yet and is pending the maintainer pushing the
-first `v*` release tag. CI
+*Status: **Implemented** for raw GitHub Releases and the release-tag /
+version guardrails. The tag-triggered workflow
+[`.github/workflows/release.yml`](../.github/workflows/release.yml) validates
+the tag with the shared Go guardrail (`cmd/release-tag` /
+`internal/version`), builds the six static binaries, writes `SHA256SUMS`, and
+creates the GitHub Release with auto-generated notes. Publishing automation
+for the npm and pip wrappers is not set up yet and remains follow-up issues
+#44 and #45. The host-runnable release build/checksum path and the tag
+validation command were verified locally; the live tag push / first release
+leg (target `v0.1.0`) has not been run yet and is pending the maintainer
+pushing the first `v*` release tag. CI
 ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) continues to
 build, test and cross-compile artifacts onto workflow runs for PR/branch/tag
 pushes.*
 
 ## Versioning
 
-- **One version number** for everything: the Go binary, the npm thin wrapper,
-  the pip thin wrapper, and the review skill. Semver, `0.x` until the log
-  schema settles (see [architecture.md](architecture.md) Distribution).
-- The git tag is the release and the source of truth: `v0.1.0`, `v0.1.1`, …
-  (no version-bump commit; the version is injected at build time).
+- **One product version** for the Go binary, the npm thin wrapper, the pip
+  thin wrapper, the review skill and the config pin. Semver, staying `0.x`
+  until the log schema settles (see [architecture.md](architecture.md)
+  Distribution). The log schema version stamped on each entry
+  ([schema-proposal.md](schema-proposal.md) §6) is a separate, independent
+  version: product releases never pick a product version from it or vice
+  versa.
+- **Pre-1.0 (`0.x`) compatibility policy:** while the product is `0.x`,
+  breaking changes bump MINOR (`v0.1.x` -> `v0.2.0`), backward-compatible
+  fixes and other non-breaking changes bump PATCH (`v0.1.0` -> `v0.1.1`),
+  and MAJOR stays `0` (normal semver major/minor/patch rules apply from
+  `1.0.0`).
+- **Tag format (strict):** `vMAJOR.MINOR.PATCH[-PRERELEASE]`. The leading
+  `v` is required; numeric components are ASCII digits without leading zeros
+  (`v0.1.0` yes, `v01.2.3` no). A prerelease suffix is dot-separated
+  non-empty `[0-9A-Za-z-]` identifiers; numeric-only identifiers must not
+  have leading zeros (`v0.1.0-rc.1` yes, `v0.1.0-rc.01` and `v0.1.0-01` no);
+  identifiers must not start or end with `-` or contain `--`. **Build
+  metadata (`+...`) is unsupported and rejected** in release tags, the
+  binary version and distribution versions (`v1.2.3+build` fails validation).
+- **Tag is the source of truth:** a release is a git tag pushed from `main`;
+  there is no version-bump commit and no `CHANGELOG.md`. The version is
+  injected at build time via `internal/version.Version`. The shared Go
+  guardrails in `internal/version` validate release tags, product versions
+  (`dev` for source builds or a strict release tag) and distribution-version
+  mapping; the release workflow calls `go run ./cmd/release-tag "$TAG"`
+  before any build or publish, and `init` / `--version` reject malformed
+  injected version values.
+- **Prerelease handling:** a tag with a prerelease suffix (for example
+  `v0.2.0-rc.1`) passes the same tag validation and publishes a GitHub
+  prerelease (`--prerelease`); stable tags (no suffix) are published as full
+  releases, never prerelease.
+- **Tag vs distribution version:** the release tag keeps its leading `v` for
+  git, release pages, asset names and the binary (`promptreceipts --version`
+  prints `promptreceipts v0.1.0`; source builds print `promptreceipts dev`).
+  Wrapper/package/distribution versions are the tag minus `v`:
+  `v0.1.0` -> `0.1.0`, `v0.2.0-rc.1` -> `0.2.0-rc.1`. npm (`promptreceipts`
+  package, #44), pip (`promptreceipts` package, #45) and repo pins
+  (`.promptreceipts.json` `version`) use this distribution version and must
+  stay in parity with the matching release tag and binary.
 - Users pin exact versions per repo and upgrade through reviewed pull
   requests.
-- **Changelog is the GitHub release notes.** No `CHANGELOG.md`.
+- **Changelog is the GitHub release notes.** No `CHANGELOG.md`. The first
+  binary release is planned as **`v0.1.0`** (live cut pending the checklist
+  below).
 
 ## Version injection
 
@@ -35,7 +75,12 @@ go build -trimpath \
 ```
 
 `promptreceipts --version` prints `promptreceipts v0.1.0`. The release
-workflow injects the pushed tag with the same flags.
+workflow injects the pushed tag with the same flags. Both `--version` and
+`init` validate the injected product version with the shared guardrail: `dev`
+is accepted for source builds and a strict release tag is accepted for
+releases; any other value (for example `1.2.3`, `v01.2.3` or
+`v0.1.0+build`) fails instead of printing or stamping it into the review
+skill.
 
 ## Release artifacts
 
@@ -61,9 +106,13 @@ branches, the tag when a tag is pushed); it does not publish a release.
 ## Release workflow
 
 - **Trigger:** `push` of `v*` tags only (no pull requests, branches or non-`v`
-  tags). The tag is validated against
-  `^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$` before any build or publish;
-  invalid tags fail the run and publish nothing.
+  tags). After confirming `github.ref_type` is `tag`, the workflow runs
+  `go run ./cmd/release-tag "$TAG"` (the shared `internal/version` guardrail)
+  before any build or publish; tags that are not strict
+  `vMAJOR.MINOR.PATCH[-PRERELEASE]` (for example leading zeros, malformed
+  prerelease identifiers or `+` build metadata) fail the run and publish
+  nothing. The workflow has no separate shell tag regex, so the Go guardrail
+  is the single source of truth.
 - **Permissions:** top-level `permissions: contents: read`; the `release` job
   is the only job and has `permissions: contents: write`. The built-in
   `GITHUB_TOKEN` is passed to `gh` as `GH_TOKEN` with `GH_REPO` set
@@ -88,8 +137,9 @@ branches, the tag when a tag is pushed); it does not publish a release.
 
 1. Confirm `main` is green and the release notes material is ready (the
    changelog is auto-generated GitHub release notes; no `CHANGELOG.md`).
-2. Pick the next `0.x.y` version; tag `main`: `git tag -a v0.1.0 -m "v0.1.0"`
-   and push the tag: `git push origin v0.1.0`.
+2. Pick the next version under the `0.x` policy above (`v0.1.0` for the first
+   release); tag `main`: `git tag -a v0.1.0 -m "v0.1.0"` and push the tag:
+   `git push origin v0.1.0`.
 3. The tag push triggers `.github/workflows/release.yml`: it validates the
    tag, builds all six static binaries with the tag injected, smoke-tests
    linux/amd64, writes and verifies `SHA256SUMS`, and creates the GitHub
@@ -159,9 +209,8 @@ git push origin v0.1.0
 ```
 
 The tag push triggers `.github/workflows/release.yml` only (PR/branch pushes
-do not run it). Tags not matching
-`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$` fail validation before anything
-is built or published.
+do not run it). Tags rejected by the shared Go guardrail (`cmd/release-tag` /
+`internal/version`) fail validation before anything is built or published.
 
 ### Watch the release workflow
 

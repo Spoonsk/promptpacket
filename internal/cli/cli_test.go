@@ -88,6 +88,27 @@ func TestDefaultVersionIsDev(t *testing.T) {
 	}
 }
 
+func TestVersionRejectsInvalidInjectedVersion(t *testing.T) {
+	for _, bad := range []string{"1.2.3", "v01.2.3", "v0.1.0+build", "v0.1"} {
+		previous := version.Version
+		version.Version = bad
+		code, stdout, stderr := run(t, "--version")
+		version.Version = previous
+		if code != 1 {
+			t.Errorf("--version with injected %q: exit code = %d, want 1", bad, code)
+		}
+		if stdout != "" {
+			t.Errorf("--version with injected %q: stdout = %q, want empty", bad, stdout)
+		}
+		if !strings.Contains(stderr, "invalid product version") {
+			t.Errorf("--version with injected %q: stderr = %q, want invalid product version", bad, stderr)
+		}
+		if !strings.Contains(stderr, "promptreceipts:") {
+			t.Errorf("--version with injected %q: stderr = %q, want binary prefix", bad, stderr)
+		}
+	}
+}
+
 func TestStubSubcommandsExitCleanly(t *testing.T) {
 	tests := []struct {
 		name     string

@@ -367,6 +367,9 @@ func Init(r gitutil.Repo, opts Options) (Result, error) {
 	if productVersion == "" {
 		productVersion = version.Version
 	}
+	if err := version.ValidateProductVersion(productVersion); err != nil {
+		return res, err
+	}
 	res.ReviewSkillVersion = productVersion
 	for _, h := range skill.Harnesses {
 		res.ReviewSkillPaths = append(res.ReviewSkillPaths, h.RelativePath)

@@ -172,8 +172,11 @@ binary). After installing, `promptreceipts --version` prints
 downloaded.
 
 The thin npm and pip wrapper packages that fetch and verify the matching
-binary are follow-up issues #44 and #45; these instructions use the raw
-release binaries.
+binary are follow-up issues #44 and #45; their package versions are the tag
+without the leading `v` (for example package version `0.1.0` for tag
+`v0.1.0`, matching the binary), see
+[docs/release-process.md](docs/release-process.md#versioning). These
+instructions use the raw release binaries.
 
 ### Linux
 
