@@ -7,7 +7,11 @@ default exclusion, future-skew branch-unknown guard, merge/cherry-pick/revert/
 rebase-pick attach guards) and the commit-path performance-budget slices added
 for issue #27 (real commit-path CI benchmark fixture and latency reporting,
 hard internal commit-path timeout, no-network-on-commit proof/audit, and the
-documented incremental-capture watermark obligation). Notes live under
+documented incremental-capture watermark obligation) and behavior settings plus
+org-policy bounds/locks for issue #28 (canonical table in
+[configuration.md](configuration.md): `attachStaleWindowDays` and
+`hookTimeoutSeconds` wired end to end with repo/machine/org-policy overrides).
+Notes live under
 `refs/notes/promptreceipts` (2026-12-25 decision); capture integration remains
 future work (including capture-time branch stamping, pollution-filtering and
 incremental-watermark obligations, documented below as capture-time
@@ -60,9 +64,12 @@ block before Git's comment/scissors block so Git's message cleanup keeps it.
 Both commit hooks are warn-only: the installed shims always exit 0, failures
 print a terminal banner and attach nothing, and a commit is never blocked. A
 fetch/push never blocks either (`pre-push` always exits 0). Commit hooks also
-make **no network calls** and run under a hard internal **5s timeout** per hook
-(`DefaultHookTimeout`, issue #27): a stuck hook warns once, stops work promptly
-and exits 0 instead of stalling the commit. See the
+make **no network calls** and run under a hard internal timeout per hook from
+the effective `hookTimeoutSeconds` setting (`DefaultHookTimeout` default 5s,
+issue #27; overridable at repo/machine/org-policy layers — see
+[configuration.md](configuration.md)): a stuck hook warns once naming the
+configured timeout, stops work promptly and exits 0 instead of stalling the
+commit. See the
 [commit-path performance budget](#commit-path-performance-budget-issue-27)
 section for fixture/method/latency numbers, timeout semantics and the
 no-network proof.
@@ -148,7 +155,9 @@ are accepted, and its notes push is a real nested `git push`:
     naming the setting only and are ignored;
   - `promptOrigin: "orchestrator"` entries: count and `<source>/<id>` labels
     only (only top-level/human prompts attach by default, D10);
-  - stale entries older than the 30-day attach window: count only;
+  - stale entries older than the configured attach window
+    (`attachStaleWindowDays`, default 30 days): count and the configured N-day
+    value only;
   - future-skew timestamps after the commit/now: count only, and unattributed
     entries resolve to explicit unknown branch;
   - when every pending entry is filtered post-commit also warns that all entries
@@ -271,6 +280,11 @@ here.
   (local branches only), and one read + linear parse of this worktree's
   `logs/HEAD` reflog; no fallback to another worktree/main reflog and no commit
   history walk.
+- **Behavior config (both hooks):** local file reads of `.promptreceipts.json`
+  settings, the per-machine user config and the per-clone org policy cache
+  (meta + policy) under the shared common git dir; no network fetch. Problems
+  warn loudly naming the setting/key and fall back safely per setting; bounded
+  by small files.
 - **Bounds:** work is bounded by the pending entry count (tens), local branch
   count, this worktree's HEAD reflog length and prompt kilobytes. There is one
   local exclusion-config call per hook, one single-commit `rev-list`, no commit
@@ -280,12 +294,15 @@ here.
 
 ### Hard internal commit-path timeout
 
-- **Value:** `DefaultHookTimeout = 5 * time.Second` (`internal/transport`),
-  applied independently to each `commit-msg` and `post-commit` run; generous
-  above the ~500ms budget and short enough not to visibly stall a commit. It
-  is a fixed constant in this slice; issue #28's planned configuration surface
-  will make it overridable. `pre-push` is not on the commit path (its notes
-  push is network by design) and has no commit-path timeout.
+- **Value:** the effective `hookTimeoutSeconds` setting (built-in default 5,
+  `DefaultHookTimeout = 5 * time.Second`; range 1..300 seconds), applied
+  independently to each `commit-msg` and `post-commit` run; generous above the
+  ~500ms budget and short enough not to visibly stall a commit. The hook loads
+  the effective configuration locally (default -> repo -> machine -> org policy
+  cache; no network); the timeout warning names the configured value and an
+  invalid/out-of-policy setting warns loudly with a safe default fallback.
+  `pre-push` is not on the commit path (its notes push is network by design)
+  and has no commit-path timeout.
 - **Behaviour:** when the deadline fires, the hook prints one value-free
   warning naming only the hook and timeout (for example
   `commit-msg hook exceeded the 5s internal commit-path timeout; ... the
@@ -342,14 +359,17 @@ here.
 
 - **Call sites:** the binary's network call sites remain the `init` forge
   visibility check (`internal/setup/visibility.go`), `init`'s pinned org-rules
-  `git fetch` (`internal/rulelayers/org.go`, `FetchOrgRules`) and the
-  `pre-push` notes push (`internal/transport/hooks.go`, `HookPrePush`).
+  `git fetch` (`internal/rulelayers/org.go`,
+  `FetchOrgRules`/`FetchOrgRulesWithTimeout`), `init`'s pinned org-policy
+  `git fetch` (`internal/rulelayers/org.go`, `FetchOrgPolicyWithTimeout`) and
+  the `pre-push` notes push (`internal/transport/hooks.go`, `HookPrePush`).
   `commit-msg` and `post-commit` use only local git commands and file reads;
   org rules are served from the per-clone cache (`rulelayers.CheckOrgCache`
-  reads files, verifies the pinned sha256 and parses rules), and the refresh
-  stays off the commit path (`init` only). Pre-push notes push is a real
-  network operation by design and is not the commit path (see its side effects
-  above).
+  reads files, verifies the pinned sha256 and parses rules), org policy is
+  served from its per-clone cache (`rulelayers.CheckOrgPolicyCache` +
+  `internal/config` parse; read-only), and the refresh stays off the commit
+  path (`init` only). Pre-push notes push is a real network operation by design
+  and is not the commit path (see its side effects above).
 - **Proofs:** `TestE2ECommitPathMakesNoNetworkCalls` points both `origin` and
   the committed `orgRules` source at unreachable URLs with the org cache
   absent: the commit succeeds, attaches its note with a synthetic fake key
@@ -358,15 +378,17 @@ here.
   commit-path git invocations with no `fetch`/`push`/`ls-remote`/remote-helper
   call. `TestCommitPathSourceAuditNoNetworkCalls` uses Go AST parsing over
   `internal/transport` and its transitive internal import closure (currently
-  `gitutil`, `logschema`, `redaction`, `rulelayers`, `strictjson`) plus the CLI
-  `runHook` entry: no `net`/`net/*` imports except the documented `net/url`
-  syntax validator in init-only `rulelayers/org.go`; no `FetchOrgRules` call
-  anywhere in the closure (the init-only definition stays in `org.go`; the
-  loader still calls `CheckOrgCache`); the `"fetch"` git literal only inside
-  `rulelayers.FetchOrgRules`; no `"ls-remote"` literal; the `"push"` literal
-  only inside `HookPrePush`; and `runHook` dispatches only to
-  `HookCommitMsg`/`HookPostCommit`/`HookPrePush` without referencing
-  `FetchOrgRules` or the `setup` init package.
+  `gitutil`, `logschema`, `redaction`, `rulelayers`, `strictjson`, `config`)
+  plus the CLI `runHook` entry: no `net`/`net/*` imports except the documented
+  `net/url` syntax validator in init-only `rulelayers/org.go`; no
+  `FetchOrgRules`/`FetchOrgRulesWithTimeout`/`FetchOrgPolicyWithTimeout`/
+  `fetchPinnedOrgBlob` call anywhere in the closure (the init-only definitions
+  stay in `org.go`; the loaders still call `CheckOrgCache` and
+  `CheckOrgPolicyCache`); the `"fetch"` git literal only inside
+  `rulelayers.fetchPinnedOrgBlob` (reached only from the init-only fetchers);
+  no `"ls-remote"` literal; the `"push"` literal only inside `HookPrePush`; and
+  `runHook` dispatches only to `HookCommitMsg`/`HookPostCommit`/`HookPrePush`
+  without referencing the org fetchers or the `setup` init package.
 - **Static audit limitations (not overclaimed):** the AST audit is a
   source-level import/call/literal check on the commit-path Go closure, not a
   full compiler call-graph proof; it does not cover reflection/dynamic
@@ -420,25 +442,29 @@ git config --local --add promptreceipts.excludeConversation copilot/session-123
   clone that wants it must set it). Authors may edit their own notes
   (trust-based, not tamper-proof). Capture must also honour opt-out/exclusion
   at capture time once capture lands (documented capture obligation). The
-  planned configuration surface (issue #28 follow-up) will own the canonical
-  config table; this transport document is authoritative until then.
+  canonical settings table is now [configuration.md](configuration.md) (#28);
+  this transport document remains authoritative for the transport mechanics.
 
 ### Stale attach window (vector 3)
 
-- Default eligibility window is **30 days** (`DefaultStaleWindow` in
-  `internal/transport/filters.go`), matching the ~30-day local log retention
-  decision. Entries timestamped before `now - 30 days` are not attached; they
-  are dropped, post-commit warns with a count only (no source/id, no prompt
+- Default eligibility window is **30 days** (`attachStaleWindowDays` setting
+  default 30; `DefaultStaleWindow` constant remains the documented default
+  seam), matching the ~30-day local log retention decision. Entries timestamped
+  before `now - 30 days` are not attached; they are dropped, post-commit warns
+  with a count and the configured N-day value only (no source/id, no prompt
   text), and the spool is consumed/drained like exclusions. Entries exactly at
-  the cutoff are still eligible.
+  the cutoff are still eligible. The window is overridable at repo, machine and
+  org-policy layers (see [configuration.md](configuration.md)); out-of-policy
+  explicit overrides fail loud at init/config and warn loudly with a safe
+  default fallback in hooks, never silently clamped. Both hooks load the
+  effective setting locally (no network).
 - Both hooks read the wall clock at hook run (test seam `HookOptions.Now` in
   `internal/transport`; the pure filter takes `now` explicitly so golden/static
   fixtures stay deterministic). Because the hooks run within the same commit
   invocation, an entry timestamped exactly between them is a documented
   sub-second boundary race (the same race exists for the future-skew clock
-  check below); no prompts are silently held or lost. The window will be
-  overridable through the planned configuration follow-up; it is not
-  configurable in this slice.
+  check below); no prompts are silently held or lost. The configured N-day
+  value appears in the stale count-only warning.
 
 ### Orchestrator default exclusion (vector 8)
 
@@ -1019,8 +1045,9 @@ Real-git tests build the binary and exercise temporary repositories:
   note error, invalid range;
 - pollution guards (issue #26): local per-clone `excludeConversation`
   multivalue exclusion (partial and all-excluded spool consumption, malformed
-  config warning naming setting only), 30-day stale window with count-only
-  warning and drain, orchestrator default exclusion with count/source warning,
+  config warning naming setting only), stale window (default 30-day with
+  configured override test) with count-only warning naming the configured days
+  and drain, orchestrator default exclusion with count/source warning,
   future-skew count-only warning with branch attribution unknown, per-worktree
   and clone spool isolation, resumed-session duplicate triple attach/read dedupe,
   real-git merge commit skip (automatic and conflict-resolution), automatic
@@ -1049,7 +1076,7 @@ Real-git tests build the binary and exercise temporary repositories:
   in CI (reporting benchmark step on Linux and Windows); fixture reflog
   timestamps are spaced deterministically in the past so attribution is
   strictly-later and never same-second flaky; timeout unit tests
-  (`DefaultHookTimeout` = 5s, phase-seam cancellation returns promptly/exit 0
+  (`DefaultHookTimeout` default 5s, configurable `hookTimeoutSeconds`; phase-seam cancellation returns promptly/exit 0
   with value-free warning, non-git `ReadPendingContext`/
   `NormalizeEntriesWithRulesContext` checkpoints, commit message/spool/note
   safety); `TestRunContextKillsStuckGitChild` directly kills a real stuck fake

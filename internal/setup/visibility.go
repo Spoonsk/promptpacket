@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/Spoonsk/promptreceipts/internal/config"
 )
 
 // Visibility is the best-effort result of checking whether the repository is
@@ -30,7 +32,9 @@ const (
 // when init refuses to proceed without the typed acknowledgment).
 const PublicRepoRiskStatement = "This is a public repository (or its visibility could not be determined): anyone who can read this repository can read the redacted prompts stored in its git notes. Redaction reduces the risk of leaking secrets, but it does not eliminate it."
 
-const visibilityRequestTimeout = 5 * time.Second
+func defaultVisibilityTimeout() time.Duration {
+	return time.Duration(config.DefaultInt(config.SettingVisibilityCheckTimeoutSeconds)) * time.Second
+}
 
 // RemoteIdentity is the forge identity parsed from the selected git remote.
 // Forge is empty when the remote URL is absent or not a supported forge; the
@@ -262,14 +266,20 @@ type visibilityAPI struct {
 	githubBase string
 	azureBase  string
 	getenv     func(string) string
+	timeout    time.Duration
 }
 
-func defaultVisibilityAPI() visibilityAPI {
+func defaultVisibilityAPI(timeouts ...time.Duration) visibilityAPI {
+	timeout := defaultVisibilityTimeout()
+	if len(timeouts) > 0 && timeouts[0] > 0 {
+		timeout = timeouts[0]
+	}
 	return visibilityAPI{
-		client:     &http.Client{Timeout: visibilityRequestTimeout},
+		client:     &http.Client{Timeout: timeout},
 		githubBase: "https://api.github.com",
 		azureBase:  "https://dev.azure.com",
 		getenv:     os.Getenv,
+		timeout:    timeout,
 	}
 }
 
@@ -300,7 +310,11 @@ func (a visibilityAPI) httpClient() *http.Client {
 	if a.client != nil {
 		return a.client
 	}
-	return &http.Client{Timeout: visibilityRequestTimeout}
+	timeout := a.timeout
+	if timeout <= 0 {
+		timeout = defaultVisibilityTimeout()
+	}
+	return &http.Client{Timeout: timeout}
 }
 
 func (a visibilityAPI) resolveGitHub(ctx context.Context, identity RemoteIdentity) Visibility {

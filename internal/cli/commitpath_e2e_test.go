@@ -10,13 +10,14 @@ import (
 // TestE2ECommitPathMakesNoNetworkCalls proves commit-msg/post-commit make no
 // network call and invoke no git fetch/push/remote helper:
 //
-//   - origin points at an unreachable URL and the committed orgRules pointer
-//     names an unreachable org-rules source with no per-clone cache, so any
-//     accidental refresh/fetch would fail loudly (download failed) or block;
+//   - origin points at an unreachable URL and the committed orgRules and
+//     orgPolicy pointers name unreachable org sources with no per-clone cache,
+//     so any accidental refresh/fetch would fail loudly (download failed) or
+//     block;
 //   - GIT_TRACE logs every git process the installed hook binary spawns; the
 //     commit hook still succeeds, attaches the note, warns that cached org
-//     rules are missing (no fetch attempt), and the trace contains no git
-//     fetch/push/ls-remote/remote-helper invocation.
+//     rules and org policy are missing (no fetch attempt), and the trace
+//     contains no git fetch/push/ls-remote/remote-helper invocation.
 //
 // The pre-push notes push is network by design and is not on the commit path
 // (covered separately by TestE2EPrePushWarnOnlyAndRecursionGuard).
@@ -33,15 +34,12 @@ func TestE2ECommitPathMakesNoNetworkCalls(t *testing.T) {
 	}
 	_ = origin
 
-	// Committed orgRules pointer pointing at an unreachable source; the cache
-	// is intentionally absent so the hook must warn from cache lookup only and
-	// must NOT fetch.
-	r.writeFile(".promptreceipts.json", cliOrgConfig(
-		"https://127.0.0.1:1/synthetic-org-rules.git",
-		"rules.json",
-		strings.Repeat("a", 40),
-		"sha256:"+strings.Repeat("b", 64),
-	))
+	// Committed orgRules and orgPolicy pointers pointing at unreachable
+	// sources; both caches are intentionally absent so the hook must warn
+	// from cache lookup only and must NOT fetch.
+	orgPointer := `{"source":"https://127.0.0.1:1/synthetic-org-rules.git","path":"rules.json","commit":"` + strings.Repeat("a", 40) + `","sha256":"sha256:` + strings.Repeat("b", 64) + `"}`
+	policyPointer := `{"source":"https://127.0.0.1:1/synthetic-org-policy.git","path":"policy.json","commit":"` + strings.Repeat("c", 40) + `","sha256":"sha256:` + strings.Repeat("d", 64) + `"}`
+	r.writeFile(".promptreceipts.json", `{"orgRules":`+orgPointer+`,"orgPolicy":`+policyPointer+`}`)
 	const sentinel = "SENTINEL-NO-NETWORK-PROMPT-DO-NOT-ECHO"
 	const syntheticKey = "sk-CORPUSfakekey000000000000000000000000"
 	r.writePending(e2eEntry("nn1", "opencode", "ses_no_network", 1, "Use "+syntheticKey+" in the synthetic no-network check "+sentinel, "Claude Sonnet", "4.5", "claude-sonnet-4-5-20250929"))
@@ -56,6 +54,9 @@ func TestE2ECommitPathMakesNoNetworkCalls(t *testing.T) {
 	}
 	if !strings.Contains(res.stderr, "ORG REDACTION RULES ARE NOT IN FORCE") || !strings.Contains(res.stderr, "cached org rules are missing") {
 		t.Errorf("expected missing-cache org warning without fetch:\n%s", res.stderr)
+	}
+	if !strings.Contains(res.stderr, "ORG POLICY IS NOT IN FORCE") || !strings.Contains(res.stderr, "cached org policy is missing") {
+		t.Errorf("expected missing-cache org policy warning without fetch:\n%s", res.stderr)
 	}
 	for _, forbiddenWarn := range []string{"download failed", "timed out", "git fetch"} {
 		if strings.Contains(strings.ToLower(res.stderr), forbiddenWarn) {

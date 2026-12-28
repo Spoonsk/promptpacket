@@ -8,6 +8,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/Spoonsk/promptreceipts/internal/config"
 	"github.com/Spoonsk/promptreceipts/internal/gitutil"
 	"github.com/Spoonsk/promptreceipts/internal/logschema"
 )
@@ -24,22 +25,26 @@ import (
 // and intentionally drop. It is not committable: every clone must set it.
 const ExcludeConversationConfigKey = "promptreceipts.excludeConversation"
 
-// DefaultStaleWindow is the default attach eligibility window: pending entries
-// older than this are not attached (matching the ~30-day local log retention
-// decision). A future configuration rewrite will make it overridable.
+// DefaultStaleWindow is the built-in default attach eligibility window: pending
+// entries older than this are not attached (matching the ~30-day local log
+// retention decision). The effective value comes from the configuration
+// setting attachStaleWindowDays (default 30, overridable at repo, machine and
+// org-policy layers); this constant remains the documented default seam.
 const DefaultStaleWindow = 30 * 24 * time.Hour
 
-// DefaultHookTimeout is the hard internal timeout for a commit-path hook run
-// (commit-msg and post-commit, issue #27). It is deliberately generous above
-// the ~500ms typical budget: a slow hook warns once, stops work and exits 0
-// (the commit succeeds without a new trailer/note) instead of visibly stalling
-// a commit. The planned configuration work (issue #28) will make it
-// overridable; it is a fixed constant in this slice.
+// DefaultHookTimeout is the built-in default hard internal timeout for a
+// commit-path hook run (commit-msg and post-commit, issue #27). It is
+// deliberately generous above the ~500ms typical budget: a slow hook warns
+// once, stops work and exits 0 (the commit succeeds without a new
+// trailer/note) instead of visibly stalling a commit. The effective timeout
+// comes from the configuration setting hookTimeoutSeconds (default 5,
+// overridable at repo, machine and org-policy layers); this constant remains
+// the documented default seam.
 const DefaultHookTimeout = 5 * time.Second
 
 // HookOptions carries injectable seams for tests. Now nil means time.Now.
-// Timeout 0 means DefaultHookTimeout; a negative value is treated as the
-// default too (there is no production opt-out).
+// Timeout > 0 overrides the configured hookTimeoutSeconds for tests; 0 or a
+// negative value uses the effective configuration value (built-in default 5s).
 type HookOptions struct {
 	Now     func() time.Time
 	Timeout time.Duration
@@ -48,6 +53,10 @@ type HookOptions struct {
 	// on ctx.Done() to simulate a stuck phase without sleeping for the real
 	// timeout or leaving goroutines/child processes behind.
 	HookStep func(ctx context.Context, phase string) error
+
+	// effective is the resolved configuration for the hook run (set by the
+	// wrapper after loading repo/machine/org-policy cache config locally).
+	effective *config.Effective
 }
 
 func (o HookOptions) currentTime() time.Time {
@@ -62,6 +71,28 @@ func (o HookOptions) hookTimeout() time.Duration {
 		return DefaultHookTimeout
 	}
 	return o.Timeout
+}
+
+// hookTimeoutFor resolves the hook timeout: an explicit test-seam Timeout
+// wins; otherwise the effective configured hookTimeoutSeconds (built-in
+// default 5s).
+func (o HookOptions) hookTimeoutFor(eff config.Effective) time.Duration {
+	if o.Timeout > 0 {
+		return o.Timeout
+	}
+	if seconds := eff.Int(config.SettingHookTimeoutSeconds); seconds > 0 {
+		return time.Duration(seconds) * time.Second
+	}
+	return DefaultHookTimeout
+}
+
+func (o HookOptions) staleWindowDays() int {
+	if o.effective != nil {
+		if days := o.effective.Int(config.SettingAttachStaleWindowDays); days > 0 {
+			return days
+		}
+	}
+	return config.DefaultInt(config.SettingAttachStaleWindowDays)
 }
 
 // step is the per-phase cancellation checkpoint for a hook run. It returns
@@ -109,6 +140,9 @@ type FilterReport struct {
 	OrchestratorConversations []ConversationKey
 	StaleEntries              int
 	FutureSkewEntries         int
+	// StaleWindowDays is the configured attach window used for this pass
+	// (printed in the stale warning so the configured value is named).
+	StaleWindowDays int
 }
 
 // DroppedEntries is the number of pending entries intentionally not attached.
@@ -217,7 +251,8 @@ func loadFilterConfigContext(ctx context.Context, r gitutil.Repo) FilterConfig {
 //     skipped and dropped;
 //  2. entries labelled `promptOrigin: "orchestrator"` are skipped and dropped by
 //     default (only top-level/human prompts attach by default, matching D10);
-//  3. entries older than DefaultStaleWindow before now are skipped and dropped.
+//  3. entries older than the configured stale window are skipped and dropped;
+//     the built-in default is 30 days (attachStaleWindowDays setting).
 //
 // Partial drops keep the remaining entries. Entries timestamped after now are
 // kept but counted as future clock skew (warned in post-commit; branch
@@ -225,11 +260,22 @@ func loadFilterConfigContext(ctx context.Context, r gitutil.Repo) FilterConfig {
 // drop category is counted once, in the order above. Malformed timestamps are
 // left for validation to reject rather than silently dropped.
 func filterPendingEntries(raw []logschema.Entry, excluded map[ConversationKey]bool, now time.Time) ([]logschema.Entry, FilterReport) {
-	report := FilterReport{RawEntries: len(raw)}
+	return filterPendingEntriesWithDays(raw, excluded, now, config.DefaultInt(config.SettingAttachStaleWindowDays))
+}
+
+// filterPendingEntriesWithDays is filterPendingEntries with the configured
+// stale window (attachStaleWindowDays) supplied by the caller. Hooks pass the
+// effective configuration value; tests keep the default wrapper.
+func filterPendingEntriesWithDays(raw []logschema.Entry, excluded map[ConversationKey]bool, now time.Time, staleWindowDays int) ([]logschema.Entry, FilterReport) {
+	if staleWindowDays <= 0 {
+		staleWindowDays = config.DefaultInt(config.SettingAttachStaleWindowDays)
+	}
+	staleWindow := time.Duration(staleWindowDays) * 24 * time.Hour
+	report := FilterReport{RawEntries: len(raw), StaleWindowDays: staleWindowDays}
 	kept := make([]logschema.Entry, 0, len(raw))
 	seenExcluded := map[ConversationKey]bool{}
 	seenOrchestrator := map[ConversationKey]bool{}
-	staleCutoff := now.Add(-DefaultStaleWindow)
+	staleCutoff := now.Add(-staleWindow)
 	for _, e := range raw {
 		key := ConversationKey{Source: e.Conversation.Source, ID: e.Conversation.ID}
 		if excluded != nil && excluded[key] {
@@ -284,7 +330,11 @@ func filterWarnings(report FilterReport, cfg FilterConfig) []string {
 			report.OrchestratorEntries, conversationListLabel(report.OrchestratorConversations)))
 	}
 	if report.StaleEntries > 0 {
-		out = append(out, fmt.Sprintf("%d stale pending entries older than the 30-day attach window were not attached and were dropped", report.StaleEntries))
+		days := report.StaleWindowDays
+		if days <= 0 {
+			days = config.DefaultInt(config.SettingAttachStaleWindowDays)
+		}
+		out = append(out, fmt.Sprintf("%d stale pending entries older than the %d-day attach window were not attached and were dropped", report.StaleEntries, days))
 	}
 	if report.FutureSkewEntries > 0 {
 		out = append(out, fmt.Sprintf("%d pending entries are timestamped after the current time (future clock skew); no branch was guessed for them and unattributed entries resolve to unknown", report.FutureSkewEntries))

@@ -34,18 +34,21 @@ per-clone git-notes configuration, installs warn-only git hooks, enforces the
 public-repository lock (best-effort visibility detection with a deliberate
 typed opt-in for public or unknown-visibility repos), manages `reviewSkill` in
 `.promptreceipts.json`, validates committed repo redaction rules and
-fetches/pins an optional org rules include, and installs the embedded,
-version-stamped review skill into supported harnesses (opt-out); `extract`
-reads the prompt log for a commit range, `review-table` renders the prompt/model
-table and explicit review states, `rules` validates and tests custom redaction
-rules files, and `hook` is the internal hook entry point the installed shims
-call. `capture` and `redact` are still stubs that report their planned purpose
+fetches/pins an optional org rules include and pinned `orgPolicy` behavior
+policy, and installs the embedded, version-stamped review skill into supported
+harnesses (opt-out); `config` shows effective behavior settings with their
+source layer and org policy state; `extract` reads the prompt log for a commit
+range, `review-table` renders the prompt/model table and explicit review states,
+`rules` validates and tests custom redaction rules files, and `hook` is the
+internal hook entry point the installed shims call. `capture` and `redact` are still stubs that report their planned purpose
 and exit without doing work; there is no installable package or release yet. See
 [docs/architecture.md](docs/architecture.md) for the full design: capture, the
 redaction policy and its test corpus, git-notes transport, PR presentation, and
 the review step. Transport mechanics are documented in
 [docs/transport.md](docs/transport.md), the review skill and deterministic
-review table in [docs/review.md](docs/review.md). For the planned setup flow see
+review table in [docs/review.md](docs/review.md), and behavior settings,
+layers/precedence and org policy bounds/locks in
+[docs/configuration.md](docs/configuration.md). For the planned setup flow see
 [docs/init-design.md](docs/init-design.md); for versioning and releases see
 [docs/release-process.md](docs/release-process.md). Copy-and-own example PR
 pipelines for GitHub Actions and Azure DevOps live in
@@ -69,23 +72,33 @@ network traffic is the git/forge traffic your configured workflow requires:
   Azure DevOps (`dev.azure.com`) API whether the selected recognized remote is
   public, to enforce the public-repository lock. It sends the repository or
   project path only (plus `GITHUB_TOKEN`/`GH_TOKEN` or
-  `AZURE_DEVOPS_EXT_PAT`/`AZURE_DEVOPS_PAT` if set) with a 5-second timeout;
-  offline, timed-out or unrecognized remotes are unknown (treated as public).
+  `AZURE_DEVOPS_EXT_PAT`/`AZURE_DEVOPS_PAT` if set) with a configurable timeout
+  (built-in default 5s, `visibilityCheckTimeoutSeconds`); offline, timed-out or
+  unrecognized remotes are unknown (treated as public).
   This check runs on every `init`, including `--dry-run`, and never sends
   prompt data.
-- **`init` org rules fetch** — only when the committed `orgRules` pointer is
-  configured and the per-clone cache does not already match the pin, `init`
-  runs `git fetch` against the configured source using your existing git
-  credentials (bounded timeout); `--dry-run` plans it without fetching.
+- **`init` org rules / org policy fetch** — only when the committed `orgRules`
+  or `orgPolicy` pointer is configured and the per-clone cache does not already
+  match the pin, `init` runs `git fetch` against the configured source using
+  your existing git credentials (bounded by `orgRulesFetchTimeoutSeconds`,
+  default 30s); `--dry-run` plans it without fetching. Hooks read the per-clone
+  caches only and never fetch.
 - **Pre-push notes push** — the `pre-push` hook pushes
   `refs/notes/promptreceipts` to the remote you are pushing to (warn-only;
   skip one push with `PROMPTRECEIPTS_PRE_PUSH_ACTIVE=1`).
 
-The `commit-msg` and `post-commit` hooks, redaction, `extract`, `review-table`
-and `rules` run locally without network access (org rules are served from the
-per-clone cache; refresh stays in `init`). Commit hooks are also bounded by a
-hard 5s internal timeout per hook: a stuck hook warns once and exits 0 rather
-than stalling the commit ([docs/transport.md](docs/transport.md#commit-path-performance-budget-issue-27)).
+The `commit-msg` and `post-commit` hooks, `config`, redaction, `extract`,
+`review-table` and `rules` run locally without network access (org rules and
+org policy are served from per-clone caches; refresh stays in `init`). Commit
+hooks are also bounded by a hard internal timeout per hook from the effective
+`hookTimeoutSeconds` setting (built-in default 5s): a stuck hook warns once and
+exits 0 rather than stalling the commit
+([docs/transport.md](docs/transport.md#commit-path-performance-budget-issue-27)).
+Behavior settings, their defaults, override layers (default -> committed repo
+config -> per-machine user config -> org policy bounds/locks) and the
+`promptreceipts config` inspection command are documented in
+[docs/configuration.md](docs/configuration.md). Built-in redaction is an
+immutable security floor: no configuration layer can disable or weaken it.
 The example PR pipelines under
 `examples/` and the canary under `canary/` call forge APIs when run, but they
 are copy-and-own CI examples and test tooling, not part of the binary's
@@ -109,12 +122,12 @@ go test ./...
 ```
 
 `init` (git-notes wiring, hooks, public-repo lock, `reviewSkill` config,
-review skill and redaction-layer validation/org rules pinning), `rules`
-(rules-file validation/test), `extract`, `review-table` and `hook` are
-implemented; `capture` and `redact` are still stubs that print their planned
-purpose and exit without doing work. CI builds, vets and tests on Linux and
-Windows and cross-compiles static `CGO_ENABLED=0` binaries for
-linux/darwin/windows on amd64/arm64; see
+review skill and redaction-layer/org-policy validation and pinning), `config`
+(effective settings and source layers), `rules` (rules-file validation/test),
+`extract`, `review-table` and `hook` are implemented; `capture` and `redact` are
+still stubs that print their planned purpose and exit without doing work. CI
+builds, vets and tests on Linux and Windows and cross-compiles static
+`CGO_ENABLED=0` binaries for linux/darwin/windows on amd64/arm64; see
 [docs/release-process.md](docs/release-process.md).
 
 ## Redaction engine and test corpus
@@ -139,7 +152,9 @@ corpus exists).
 
 ### Custom redaction layers (repo rules, org include, local debug override)
 
-Built-in rules always run and cannot be disabled or weakened. On top of them,
+Built-in rules always run and cannot be disabled or weakened by any
+configuration layer (behavior settings, org policy, repo rules or the local
+env override). On top of them,
 declarative JSON rules files (schema `promptreceipts-rules/0.1`, regex pattern +
 controlled placeholder type, no code execution) can add redaction from three
 layers, all additive:
@@ -207,9 +222,12 @@ per-clone fetch refspec, rewrite configuration and warn-only hooks (details in
   attach). Transport applies the warn-only, value-free pollution filters before
   validation: locally excluded conversations (`git config --local --add
   promptreceipts.excludeConversation <source>/<id>`), `promptOrigin:
-  "orchestrator"` entries by default, and entries older than the 30-day stale
-  window are skipped and intentionally dropped with count/source-id warnings
-  (all-filtered spools drain; excluded/stale/orchestrator entries never attach).
+  "orchestrator"` entries by default, and entries older than the stale window
+  (default 30 days, `attachStaleWindowDays` setting; overridable at repo,
+  machine and org-policy layers, see [docs/configuration.md](docs/configuration.md))
+  are skipped and intentionally dropped with count/source-id warnings naming the
+  configured window (all-filtered spools drain; excluded/stale/orchestrator
+  entries never attach).
   Remaining entries are validated, passed through the redaction engine
   defensively over prompt text before storing, and get each entry's branch
   derived from this worktree's HEAD reflog at attach time (conservative explicit
@@ -490,6 +508,17 @@ What `init` automates now:
   failures print a loud `ORG REDACTION RULES ARE NOT IN FORCE` warning and stay
   warn-only; `--dry-run` plans the fetch without fetching/writing. See
   [docs/redaction-rules.md](docs/redaction-rules.md).
+- **Behavior settings and org policy:** validates committed `.promptreceipts.json`
+  `settings` and optional pinned `orgPolicy` include strictly, applies the
+  layered configuration (default -> repo -> machine user config -> org policy
+  bounds/locks), fetches/verifies the org policy into the per-clone common git
+  dir cache (`promptreceipts/org-policy.json` + meta; 0o600, not committed),
+  and fails loud naming the setting/key/policy constraint on invalid or
+  out-of-policy explicit overrides. Org policy failures warn loudly
+  `ORG POLICY IS NOT IN FORCE` (warn-only); `--dry-run` plans the fetch without
+  fetching/writing. Built-in redaction is immutable. Use `promptreceipts config`
+  to inspect effective values and source layers; see
+  [docs/configuration.md](docs/configuration.md).
 
 What `init` still will automate (unimplemented parts are reported by `init`
 itself):

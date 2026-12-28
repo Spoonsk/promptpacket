@@ -33,7 +33,10 @@ func TestCommitPathSourceAuditNoNetworkCalls(t *testing.T) {
 	visited := map[string]bool{}
 	parsedFiles := 0
 	sawFetchOrgRulesDef := false
+	sawFetchOrgPolicyDef := false
+	sawFetchHelperDef := false
 	sawCheckOrgCache := false
+	sawCheckOrgPolicyCache := false
 
 	for len(queue) > 0 {
 		relDir := queue[0]
@@ -86,8 +89,8 @@ func TestCommitPathSourceAuditNoNetworkCalls(t *testing.T) {
 			checkLiteral := func(lit, funcName string) {
 				switch lit {
 				case "fetch":
-					if !(relDir == "internal/rulelayers" && entry.Name() == "org.go" && funcName == "FetchOrgRules") {
-						t.Errorf("%s (%s) contains git fetch literal outside FetchOrgRules", path, funcName)
+					if !(relDir == "internal/rulelayers" && entry.Name() == "org.go" && funcName == "fetchPinnedOrgBlob") {
+						t.Errorf("%s (%s) contains git fetch literal outside fetchPinnedOrgBlob", path, funcName)
 					}
 				case "ls-remote":
 					t.Errorf("%s (%s) contains git ls-remote literal", path, funcName)
@@ -113,8 +116,15 @@ func TestCommitPathSourceAuditNoNetworkCalls(t *testing.T) {
 			for _, decl := range file.Decls {
 				fn, ok := decl.(*ast.FuncDecl)
 				if ok {
-					if relDir == "internal/rulelayers" && entry.Name() == "org.go" && fn.Name.Name == "FetchOrgRules" && fn.Recv == nil {
-						sawFetchOrgRulesDef = true
+					if relDir == "internal/rulelayers" && entry.Name() == "org.go" && fn.Recv == nil {
+						switch fn.Name.Name {
+						case "FetchOrgRules":
+							sawFetchOrgRulesDef = true
+						case "FetchOrgPolicyWithTimeout":
+							sawFetchOrgPolicyDef = true
+						case "fetchPinnedOrgBlob":
+							sawFetchHelperDef = true
+						}
 					}
 					checkLiterals(fn.Body, fn.Name.Name)
 					continue
@@ -122,31 +132,54 @@ func TestCommitPathSourceAuditNoNetworkCalls(t *testing.T) {
 				checkLiterals(decl, "")
 			}
 
-			// 3. No call to the init-only org-rules fetcher anywhere in the
-			// commit-path closure; the loader must still read the cache.
-			ast.Inspect(file, func(n ast.Node) bool {
-				call, ok := n.(*ast.CallExpr)
-				if !ok {
+			// 3. No call to the init-only org fetchers anywhere in the
+			// commit-path closure; the loader must still read both caches.
+			// Internal wiring between the init-only fetchers and their shared
+			// helper is allowed only inside those fetcher functions.
+			allowedInitFetchCall := func(enclosing, target string) bool {
+				if relDir != "internal/rulelayers" || entry.Name() != "org.go" {
+					return false
+				}
+				switch enclosing {
+				case "FetchOrgRules", "FetchOrgRulesWithTimeout", "FetchOrgPolicyWithTimeout":
+					return target == "fetchPinnedOrgBlob" || (enclosing == "FetchOrgRules" && target == "FetchOrgRulesWithTimeout")
+				}
+				return false
+			}
+			inspectCalls := func(node ast.Node, enclosing string) {
+				ast.Inspect(node, func(n ast.Node) bool {
+					call, ok := n.(*ast.CallExpr)
+					if !ok {
+						return true
+					}
+					checkTarget := func(name string) {
+						switch name {
+						case "FetchOrgRules", "FetchOrgRulesWithTimeout", "FetchOrgPolicyWithTimeout", "fetchPinnedOrgBlob":
+							if !allowedInitFetchCall(enclosing, name) {
+								t.Errorf("%s (%s) calls init-only %s on the commit-path closure", path, enclosing, name)
+							}
+						case "CheckOrgCache":
+							sawCheckOrgCache = true
+						case "CheckOrgPolicyCache":
+							sawCheckOrgPolicyCache = true
+						}
+					}
+					switch fun := call.Fun.(type) {
+					case *ast.Ident:
+						checkTarget(fun.Name)
+					case *ast.SelectorExpr:
+						checkTarget(fun.Sel.Name)
+					}
 					return true
+				})
+			}
+			for _, decl := range file.Decls {
+				if fn, ok := decl.(*ast.FuncDecl); ok {
+					inspectCalls(fn.Body, fn.Name.Name)
+					continue
 				}
-				switch fun := call.Fun.(type) {
-				case *ast.Ident:
-					if fun.Name == "FetchOrgRules" {
-						t.Errorf("%s calls FetchOrgRules on the commit-path closure", path)
-					}
-					if fun.Name == "CheckOrgCache" {
-						sawCheckOrgCache = true
-					}
-				case *ast.SelectorExpr:
-					if fun.Sel.Name == "FetchOrgRules" {
-						t.Errorf("%s calls FetchOrgRules on the commit-path closure", path)
-					}
-					if fun.Sel.Name == "CheckOrgCache" {
-						sawCheckOrgCache = true
-					}
-				}
-				return true
-			})
+				inspectCalls(decl, "")
+			}
 		}
 	}
 	if parsedFiles == 0 {
@@ -155,8 +188,17 @@ func TestCommitPathSourceAuditNoNetworkCalls(t *testing.T) {
 	if !sawFetchOrgRulesDef {
 		t.Fatal("init-only FetchOrgRules definition not found in rulelayers/org.go; audit needs updating")
 	}
+	if !sawFetchOrgPolicyDef {
+		t.Fatal("init-only FetchOrgPolicyWithTimeout definition not found in rulelayers/org.go; audit needs updating")
+	}
+	if !sawFetchHelperDef {
+		t.Fatal("init-only fetchPinnedOrgBlob definition not found in rulelayers/org.go; audit needs updating")
+	}
 	if !sawCheckOrgCache {
 		t.Fatal("commit-path closure no longer reads the org rules cache via CheckOrgCache")
+	}
+	if !sawCheckOrgPolicyCache {
+		t.Fatal("commit-path closure no longer reads the org policy cache via CheckOrgPolicyCache")
 	}
 
 	// 4. CLI hook entry path: runHook must only dispatch to the transport hook
@@ -184,15 +226,15 @@ func TestCommitPathSourceAuditNoNetworkCalls(t *testing.T) {
 			switch x.Sel.Name {
 			case "HookCommitMsg", "HookPostCommit", "HookPrePush":
 				dispatched[x.Sel.Name] = true
-			case "FetchOrgRules":
-				t.Errorf("runHook references FetchOrgRules")
+			case "FetchOrgRules", "FetchOrgPolicyWithTimeout":
+				t.Errorf("runHook references %s", x.Sel.Name)
 			}
 			if ident, ok := x.X.(*ast.Ident); ok && ident.Name == "setup" {
 				t.Errorf("runHook references setup init package on the commit hook path")
 			}
 		case *ast.Ident:
-			if x.Name == "FetchOrgRules" {
-				t.Errorf("runHook references FetchOrgRules")
+			if x.Name == "FetchOrgRules" || x.Name == "FetchOrgPolicyWithTimeout" {
+				t.Errorf("runHook references %s", x.Name)
 			}
 		}
 		return true

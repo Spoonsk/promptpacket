@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Spoonsk/promptreceipts/internal/config"
 	"github.com/Spoonsk/promptreceipts/internal/gitutil"
 	"github.com/Spoonsk/promptreceipts/internal/logschema"
 	"github.com/Spoonsk/promptreceipts/internal/redaction"
@@ -69,6 +70,30 @@ func loadRuleLayersContext(ctx context.Context, r gitutil.Repo, stderr io.Writer
 	return loaded.RuleSets
 }
 
+// loadHookConfig resolves behavior settings for a commit-path hook from local
+// files only: built-in defaults -> committed repo config -> per-machine user
+// config -> org policy cache (read-only; no network fetch on the hook path).
+// Config problems and org-policy-not-in-force warnings are returned to be
+// printed loudly; the Effective already carries a safe per-setting fallback
+// (built-in default, policy-bounded where a valid policy is in force) so the
+// commit never blocks. The common-git-dir lookup is bounded by the test seam
+// timeout or the default hook timeout; the hook run itself uses the configured
+// timeout with any bootstrap elapsed time deducted.
+func loadHookConfig(r gitutil.Repo, opts HookOptions) (config.Effective, []string) {
+	if r.Root == "" && r.GitDir == "" {
+		return config.DefaultEffective(), nil
+	}
+	bootstrap := opts.Timeout
+	if bootstrap <= 0 {
+		bootstrap = DefaultHookTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), bootstrap)
+	common := r.CommonGitDirContext(ctx)
+	cancel()
+	eff := config.Load(config.LoadOptions{RepoRoot: r.Root, CommonGitDir: common})
+	return eff, eff.HookWarnings()
+}
+
 func shortSHA(sha string) string {
 	if len(sha) > 7 {
 		return sha[:7]
@@ -111,11 +136,24 @@ func HookCommitMsg(r gitutil.Repo, msgFile string, stderr io.Writer) error {
 // HookCommitMsgWithOptions is HookCommitMsg with injectable seams for tests
 // (a fixed clock so stale/future-skew filter decisions are deterministic, a
 // timeout override and a phase seam for timeout tests). The run is bounded by
-// HookOptions.hookTimeout() (DefaultHookTimeout = 5s when unset).
+// HookOptions.Timeout when set (>0 test seam) or the effective configured
+// hookTimeoutSeconds (built-in default 5s); the attach window and hook timeout
+// come from the layered configuration loaded locally in the hook.
 func HookCommitMsgWithOptions(r gitutil.Repo, msgFile string, stderr io.Writer, opts HookOptions) error {
-	timeout := opts.hookTimeout()
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	start := time.Now()
+	eff, cfgWarnings := loadHookConfig(r, opts)
+	for _, w := range cfgWarnings {
+		warn(stderr, "%s", w)
+	}
+	timeout := opts.hookTimeoutFor(eff)
+	remaining := timeout - time.Since(start)
+	if remaining <= 0 {
+		warn(stderr, "%s", hookTimeoutWarning("commit-msg", timeout))
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), remaining)
 	defer cancel()
+	opts.effective = &eff
 	err := hookCommitMsg(ctx, r, msgFile, stderr, opts)
 	if err == nil {
 		return nil
@@ -168,7 +206,7 @@ func hookCommitMsg(ctx context.Context, r gitutil.Repo, msgFile string, stderr i
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	kept, _ := filterPendingEntries(entries, filterCfg.Excluded, now)
+	kept, _ := filterPendingEntriesWithDays(entries, filterCfg.Excluded, now, opts.staleWindowDays())
 	if len(kept) == 0 {
 		return nil // post-commit warns about filtered entries and drains
 	}
@@ -271,12 +309,25 @@ func HookPostCommit(r gitutil.Repo, stderr io.Writer) error {
 }
 
 // HookPostCommitWithOptions is HookPostCommit with injectable seams for tests.
-// The run is bounded by HookOptions.hookTimeout() (DefaultHookTimeout = 5s
-// when unset); a timeout warns once and returns nil (exit 0).
+// The run is bounded by HookOptions.Timeout when set (>0 test seam) or the
+// effective configured hookTimeoutSeconds (built-in default 5s); the attach
+// window and hook timeout come from the layered configuration loaded locally
+// in the hook. A timeout warns once and returns nil (exit 0).
 func HookPostCommitWithOptions(r gitutil.Repo, stderr io.Writer, opts HookOptions) error {
-	timeout := opts.hookTimeout()
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	start := time.Now()
+	eff, cfgWarnings := loadHookConfig(r, opts)
+	for _, w := range cfgWarnings {
+		warn(stderr, "%s", w)
+	}
+	timeout := opts.hookTimeoutFor(eff)
+	remaining := timeout - time.Since(start)
+	if remaining <= 0 {
+		warn(stderr, "%s", hookTimeoutWarning("post-commit", timeout))
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), remaining)
 	defer cancel()
+	opts.effective = &eff
 	err := hookPostCommit(ctx, r, stderr, opts)
 	if err == nil {
 		return nil
@@ -402,7 +453,7 @@ func hookPostCommit(ctx context.Context, r gitutil.Repo, stderr io.Writer, opts 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	kept, report := filterPendingEntries(entries, filterCfg.Excluded, now)
+	kept, report := filterPendingEntriesWithDays(entries, filterCfg.Excluded, now, opts.staleWindowDays())
 	if len(kept) == 0 {
 		for _, w := range filterWarnings(report, filterCfg) {
 			warn(stderr, "%s", w)

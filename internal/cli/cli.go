@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/Spoonsk/promptreceipts/internal/config"
 	"github.com/Spoonsk/promptreceipts/internal/extract"
 	"github.com/Spoonsk/promptreceipts/internal/gitutil"
 	"github.com/Spoonsk/promptreceipts/internal/redaction"
@@ -100,9 +101,59 @@ Flags:
   --review-skill                   Re-enable and install the review skill, overriding an existing opt-out
   -h, --help                       Show this help
 
+Behavior settings (docs/configuration.md): .promptreceipts.json may carry a
+settings object; per-machine user config lives at
+<UserConfigDir>/promptreceipts/config.json and an optional pinned orgPolicy
+{source, path, commit, sha256} is fetched/verified by init into the per-clone
+common git dir cache (promptreceipts/org-policy.json + org-policy.meta.json;
+not committed). Layers: defaults -> repo settings -> machine config -> org
+policy bounds/locks. Out-of-policy explicit values fail init loud naming the
+setting; unknown keys/bad types/out-of-range values fail loud naming the
+setting. Built-in redaction is immutable and cannot be disabled or weakened.
+Unavailable/stale/invalid org policy warns loudly ORG POLICY IS NOT IN FORCE
+and init stays warn-only. Use "promptreceipts config" to inspect effective
+values and source layers.
+
 Review skill and table: docs/review.md
 Redaction layers and rules files: docs/redaction-rules.md
+Configuration: docs/configuration.md
 Transport details: docs/transport.md`,
+	},
+	{
+		name:        "config",
+		summary:     "Show effective behavior settings with their source layer, org policy state and config paths",
+		docs:        "docs/configuration.md",
+		implemented: true,
+		help: `promptreceipts config — show effective configuration values and their source layers
+
+Usage:
+  promptreceipts config [--json]
+
+Prints every documented behavior setting with its effective value and source
+layer (default, repo, machine, org-policy), plus org policy bounds/lock/allowed
+status and whether the org policy cache is in force, the repo/machine config
+paths, and the immutable built-in redaction floor note. Never prints prompt
+text, secrets or org credentials.
+
+Precedence (later layers constrain/influence the result):
+  built-in default (immutable redaction floor)
+    -> committed repo config .promptreceipts.json settings (visible in review)
+    -> per-machine user config <UserConfigDir>/promptreceipts/config.json
+    -> org policy bounds/locks from the pinned orgPolicy cache (applied last)
+Out-of-policy explicit repo/machine values fail loud naming the setting (never
+silently clamped). Unknown keys, wrong types, bad values and out-of-range
+numbers fail loud naming the setting/key. No environment variable overrides
+behavior settings. Org policy unavailable/stale/invalid warns loudly
+ORG POLICY IS NOT IN FORCE and shows policy not in force; hooks warn and use
+the documented safe fallback without blocking commits.
+
+Built-in redaction (thresholds, passes and rules) is always on and immutable:
+no configuration layer can disable or weaken it.
+
+Exit codes: 0 valid effective config (including org policy not in force with a
+loud warning), 1 config/repository error, 2 usage errors.
+
+Configuration details and org policy JSON format: docs/configuration.md`,
 	},
 	{
 		name:    "capture",
@@ -230,14 +281,18 @@ Usage:
 
 Installed hook shims call these during git commit and git push. They are
 warn-only: warnings go to stderr and the commands always exit 0 so commits and
-pushes are never blocked. Commit hooks (commit-msg and post-commit) are bounded
-by a hard 5s internal commit-path timeout: a slow hook warns once, stops work
-promptly and exits 0 (the commit succeeds without a new trailer/note) rather
-than stalling the commit; the timeout will become configurable in issue #28.
-Commit hooks make no network calls; org rules come from the per-clone cache and
-the pre-push notes push (network by design) is not on the commit path. Normal
-use is through promptreceipts init, not by invoking this directly.
+pushes are never blocked. Commit hooks (commit-msg and post-commit) run under
+a hard internal commit-path timeout from the effective hookTimeoutSeconds
+setting (built-in default 5s): a slow hook warns once, stops work promptly and
+exits 0 (the commit succeeds without a new trailer/note) rather than stalling
+the commit. Commit hooks make no network calls; org rules and org policy come
+from per-clone caches (init fetches/verifies them) and the pre-push notes push
+(network by design) is not on the commit path. Invalid settings or
+out-of-policy explicit overrides warn loudly naming the setting and use the
+documented safe fallback without blocking the commit. Normal use is through
+promptreceipts init, not by invoking this directly.
 
+Configuration: docs/configuration.md
 Transport details: docs/transport.md`,
 	},
 }
@@ -290,6 +345,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		switch cmd.name {
 		case "init":
 			return runInit(args[1:], stdout, stderr)
+		case "config":
+			return runConfig(args[1:], stdout, stderr)
 		case "extract":
 			return runExtract(args[1:], stdout, stderr)
 		case "review-table":
@@ -460,6 +517,17 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 	} else {
 		fmt.Fprintf(stdout, "Org rules: not configured (.promptreceipts.json has no orgRules include)\n")
 	}
+	if res.OrgPolicyConfigured {
+		if res.OrgPolicyInForce {
+			fmt.Fprintf(stdout, "Org policy: in force (pinned orgPolicy cache present under git-common-dir promptreceipts/%s)\n", rulelayers.OrgPolicyCachePolicyName)
+		} else if opts.DryRun {
+			fmt.Fprintf(stdout, "Org policy: configured; cache fetch/pin planned (not in force until init writes the cache)\n")
+		} else {
+			fmt.Fprintf(stdout, "Org policy: configured but NOT IN FORCE (see warning above; run promptreceipts init after fixing)\n")
+		}
+	} else {
+		fmt.Fprintf(stdout, "Org policy: not configured (.promptreceipts.json has no orgPolicy include)\n")
+	}
 	visibilityLabel := string(res.Visibility)
 	if res.Visibility == setup.VisibilityUnknown {
 		visibilityLabel = "unknown (treated as public)"
@@ -475,6 +543,137 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "Repository config .promptreceipts.json currently records reviewSkill and preserves other fields; version/ecosystem/harnesses pin fields arrive with wrapper/pin installation.\n")
 	fmt.Fprintf(stdout, "Per-clone notes config and hooks are not committed; re-run init in every clone.\n")
 	return 0
+}
+
+const configSchemaVersion = "promptreceipts-config/0.1"
+
+const redactionFloorNote = "Built-in redaction (known-format, context-keyword and entropy rules, thresholds and passes) is always on and immutable; no configuration layer can disable or weaken it, and custom rules are additive only."
+
+type configSettingReport struct {
+	Key              string               `json:"key"`
+	Type             string               `json:"type"`
+	Value            any                  `json:"value"`
+	Source           string               `json:"source"`
+	PolicyConstraint string               `json:"policyConstraint,omitempty"`
+	PolicyLocked     bool                 `json:"policyLocked,omitempty"`
+	PolicyBounds     *config.PolicyBounds `json:"policyBounds,omitempty"`
+}
+
+type configReport struct {
+	SchemaVersion        string                `json:"schemaVersion"`
+	RepoConfigPath       string                `json:"repoConfigPath"`
+	RepoConfigPresent    bool                  `json:"repoConfigPresent"`
+	MachineConfigPath    string                `json:"machineConfigPath"`
+	MachineConfigPresent bool                  `json:"machineConfigPresent"`
+	Settings             []configSettingReport `json:"settings"`
+	OrgPolicy            config.PolicyStatus   `json:"orgPolicy"`
+	RedactionFloor       struct {
+		Immutable bool   `json:"immutable"`
+		Note      string `json:"note"`
+	} `json:"redactionFloor"`
+}
+
+func runConfig(args []string, stdout, stderr io.Writer) int {
+	jsonOutput := false
+	for _, arg := range args {
+		switch {
+		case arg == "-h" || arg == "--help":
+			cmd, _ := lookup("config")
+			printCommandHelp(stdout, cmd)
+			return 0
+		case arg == "--json":
+			jsonOutput = true
+		case strings.HasPrefix(arg, "-"):
+			fmt.Fprintf(stderr, "%s config: unknown flag %q\n", binaryName, arg)
+			return 2
+		default:
+			fmt.Fprintf(stderr, "%s config: unexpected argument %q\n", binaryName, arg)
+			return 2
+		}
+	}
+	repo, err := gitutil.Discover("")
+	if err != nil {
+		fmt.Fprintf(stderr, "%s config: not a git work tree: %v\n", binaryName, err)
+		return 1
+	}
+	eff := config.Load(config.LoadOptions{RepoRoot: repo.Root, CommonGitDir: repo.CommonGitDir()})
+	if err := eff.HardError(); err != nil {
+		fmt.Fprintf(stderr, "%s config: %v\n", binaryName, err)
+		return 1
+	}
+	for _, w := range eff.Warnings {
+		fmt.Fprintf(stderr, "%s: warning: %s\n", binaryName, w)
+	}
+	report := configReport{
+		SchemaVersion:        configSchemaVersion,
+		RepoConfigPath:       eff.RepoPath,
+		RepoConfigPresent:    eff.RepoExists,
+		MachineConfigPath:    eff.MachinePath,
+		MachineConfigPresent: eff.MachineExists,
+		OrgPolicy:            eff.Policy,
+	}
+	report.RedactionFloor.Immutable = true
+	report.RedactionFloor.Note = redactionFloorNote
+	for _, sv := range eff.Settings {
+		report.Settings = append(report.Settings, configSettingReport{
+			Key:              sv.Key,
+			Type:             string(sv.Kind),
+			Value:            sv.Value(),
+			Source:           sv.Source,
+			PolicyConstraint: sv.PolicyConstraint,
+			PolicyLocked:     sv.PolicyLocked,
+			PolicyBounds:     sv.PolicyBounds,
+		})
+	}
+	if jsonOutput {
+		enc := json.NewEncoder(stdout)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(report); err != nil {
+			fmt.Fprintf(stderr, "%s config: failed to write output: %v\n", binaryName, err)
+			return 1
+		}
+		return 0
+	}
+	fmt.Fprintf(stdout, "%s config: effective configuration (precedence: default -> repo -> machine -> org-policy bounds/locks)\n", binaryName)
+	fmt.Fprintf(stdout, "Config paths:\n")
+	fmt.Fprintf(stdout, "  repo config:    %s (%s)\n", eff.RepoPath, presenceLabel(eff.RepoExists))
+	fmt.Fprintf(stdout, "  machine config: %s (%s)\n", eff.MachinePath, presenceLabel(eff.MachineExists))
+	fmt.Fprintf(stdout, "Settings:\n")
+	for _, sv := range eff.Settings {
+		value := fmt.Sprintf("%d", sv.IntValue)
+		if sv.Kind == config.KindBool {
+			value = fmt.Sprintf("%t", sv.BoolValue)
+		}
+		line := fmt.Sprintf("  %s = %s (source: %s", sv.Key, value, sv.Source)
+		if sv.PolicyConstraint != "" {
+			line += "; org policy: " + sv.PolicyConstraint
+		}
+		line += ")"
+		fmt.Fprintln(stdout, line)
+	}
+	switch {
+	case !eff.Policy.Configured:
+		fmt.Fprintf(stdout, "Org policy: not configured (.promptreceipts.json has no orgPolicy pointer)\n")
+	case eff.Policy.InForce:
+		p := eff.Policy.Pointer
+		if p != nil {
+			fmt.Fprintf(stdout, "Org policy: in force (source %s path %s commit %s; cache %s)\n", p.Source, p.Path, p.Commit, eff.Policy.CachePath)
+		} else {
+			fmt.Fprintf(stdout, "Org policy: in force\n")
+		}
+	default:
+		fmt.Fprintf(stdout, "Org policy: configured but NOT IN FORCE (%s)\n", eff.Policy.Reason)
+	}
+	fmt.Fprintf(stdout, "Redaction floor: %s\n", redactionFloorNote)
+	return 0
+}
+
+func presenceLabel(present bool) string {
+	if present {
+		return "present"
+	}
+	return "not present"
 }
 
 func runExtract(args []string, stdout, stderr io.Writer) int {
@@ -935,7 +1134,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintf(w, "\nFlags:\n")
 	fmt.Fprintf(w, "  -h, --help     Show this help\n")
 	fmt.Fprintf(w, "  -v, --version  Print the version\n")
-	fmt.Fprintf(w, "\ninit (git-notes wiring, hooks, public-repo lock, reviewSkill config, review skill, redaction layers), rules (rules-file validation/test), extract, review-table and hook are implemented. capture and redact are still stubs that report their planned purpose and exit without doing work.\n")
+	fmt.Fprintf(w, "\ninit (git-notes wiring, hooks, public-repo lock, reviewSkill config, review skill, redaction layers, org policy pinning), config (effective settings and source layers), rules (rules-file validation/test), extract, review-table and hook are implemented. capture and redact are still stubs that report their planned purpose and exit without doing work.\n")
 }
 
 func printCommandHelp(w io.Writer, cmd command) {

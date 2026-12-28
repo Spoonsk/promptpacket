@@ -26,6 +26,9 @@ func newTempRepo(t *testing.T) gitutil.Repo {
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_CONFIG_GLOBAL", global)
 	t.Setenv("GIT_TERMINAL_PROMPT", "0")
+	configDir := filepath.Join(t.TempDir(), "userconfig")
+	t.Setenv("AppData", configDir)
+	t.Setenv("XDG_CONFIG_HOME", configDir)
 	dir := t.TempDir()
 	cmd := exec.Command("git", "init", "-q", dir)
 	if out, err := cmd.CombinedOutput(); err != nil {
