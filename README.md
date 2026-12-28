@@ -45,7 +45,8 @@ range, `review-table` renders the prompt/model table and explicit review states,
 `rules` validates and tests custom redaction rules files, and `hook` is the
 internal hook entry point the installed shims call. `capture` and `redact` are still stubs that report their planned purpose
 and exit without doing work. Tagged releases publish the static CLI binaries
-on GitHub Releases with `SHA256SUMS` (see [Installing a release
+on GitHub Releases with `SHA256SUMS` — the first release, `v0.1.0`, is
+published (see [Installing a release
 binary](#installing-a-release-binary) and [Try it in a workspace
 repository](#try-it-in-a-workspace-repository)); the thin npm and pip wrapper
 packages are follow-up issues #44 and #45. See
@@ -152,7 +153,9 @@ GitHub Release; see [docs/release-process.md](docs/release-process.md) and
 
 ## Installing a release binary
 
-Each tagged release is published on the
+The first release,
+[`v0.1.0`](https://github.com/Spoonsk/promptreceipts/releases/tag/v0.1.0), is
+published (2026-12-28). Each tagged release is published on the
 [GitHub Releases page](https://github.com/Spoonsk/promptreceipts/releases) as
 six static (`CGO_ENABLED=0`) binaries — linux, darwin (macOS) and windows on
 amd64 and arm64 — plus `SHA256SUMS`. Assets are named

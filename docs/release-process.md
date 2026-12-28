@@ -1,16 +1,17 @@
 # Release process
 
-*Status: **Implemented** for raw GitHub Releases and the release-tag /
-version guardrails. The tag-triggered workflow
+*Status: **Implemented and live-verified** for raw GitHub Releases and the
+release-tag / version guardrails. The tag-triggered workflow
 [`.github/workflows/release.yml`](../.github/workflows/release.yml) validates
 the tag with the shared Go guardrail (`cmd/release-tag` /
 `internal/version`), builds the six static binaries, writes `SHA256SUMS`, and
-creates the GitHub Release with auto-generated notes. Publishing automation
-for the npm and pip wrappers is not set up yet and remains follow-up issues
-#44 and #45. The host-runnable release build/checksum path and the tag
-validation command were verified locally; the live tag push / first release
-leg (target `v0.1.0`) has not been run yet and is pending the maintainer
-pushing the first `v*` release tag. CI
+creates the GitHub Release with auto-generated notes. The first release,
+**`v0.1.0`**, was cut and live-verified on 2026-12-28 (see the
+[v0.1.0 verification record](#v010-verification-record) below). Publishing
+automation for the npm and pip wrappers is not set up yet and remains
+follow-up issues #44 and #45. The
+[cutting and verifying checklist](#cutting-and-verifying-a-release-checklist)
+remains the procedure for future releases. CI
 ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) continues to
 build, test and cross-compile artifacts onto workflow runs for PR/branch/tag
 pushes.*
@@ -63,8 +64,7 @@ pushes.*
 - Users pin exact versions per repo and upgrade through reviewed pull
   requests.
 - **Changelog is the GitHub release notes.** No `CHANGELOG.md`. The first
-  binary release is planned as **`v0.1.0`** (live cut pending the checklist
-  below).
+  binary release is **`v0.1.0`**, published 2026-12-28.
 
 ## Version injection
 
@@ -140,8 +140,9 @@ branches, the tag when a tag is pushed); it does not publish a release.
 
 1. Confirm `main` is green and the release notes material is ready (the
    changelog is auto-generated GitHub release notes; no `CHANGELOG.md`).
-2. Pick the next version under the `0.x` policy above (`v0.1.0` for the first
-   release); tag `main`: `git tag -a v0.1.0 -m "v0.1.0"` and push the tag:
+2. Pick the next version under the `0.x` policy above (`v0.1.0` was the first
+   release; the next release bumps from it per that policy); tag `main`:
+   `git tag -a v0.1.0 -m "v0.1.0"` and push the tag:
    `git push origin v0.1.0`.
 3. The tag push triggers `.github/workflows/release.yml`: it validates the
    tag, builds all six static binaries with the tag injected, smoke-tests
@@ -177,11 +178,13 @@ below.
 
 ## Cutting and verifying a release (checklist)
 
-*This live checklist has not been run yet: no `v*` tag has been pushed and no
-GitHub Release has been created; the first release cut is pending maintainer
-verification. It applies once `.github/workflows/release.yml` is merged to the
-default branch (`main`): GitHub Actions only discovers and lists workflows
-present on the default branch.*
+*This checklist was run for the first release, `v0.1.0`, on 2026-12-28 (see
+the [v0.1.0 verification record](#v010-verification-record) below) and remains
+the procedure for future releases. It applies with
+`.github/workflows/release.yml` on the default branch (`main`): GitHub Actions
+only discovers and lists workflows present on the default branch. The
+prerelease tag path below has not yet been run live (it is covered by local
+verification only).*
 
 Replace `v0.1.0` below with the release tag being cut (`vMAJOR.MINOR.PATCH`,
 optionally a prerelease suffix such as `v0.2.0-rc.1`). Run from a clean
@@ -194,7 +197,7 @@ git switch main
 git pull --ff-only
 git status --short    # expect no output: clean working tree
 git rev-parse HEAD    # note this SHA: the commit being released
-git ls-remote --tags origin "refs/tags/v0.1.0"   # expect no output: tag not pushed yet
+git ls-remote --tags origin "refs/tags/v0.1.0"   # expect no output: the tag being cut is not pushed yet
 gh run list --repo Spoonsk/promptreceipts --workflow ci.yml --commit "$(git rev-parse HEAD)" --limit 1
 ```
 
@@ -333,11 +336,59 @@ workflow](#release-workflow)), or treat the first published release as final.
   release.yml` returns "workflow not found", `release.yml` is not on the
   default branch yet.
 
+## v0.1.0 verification record
+
+- **Tag:** annotated `v0.1.0` pushed on merged `main`
+  `65ff621d26eefcdfb982decf3c5c91c259ce27b3` (`refs/tags/v0.1.0`; the tag
+  object peels to that commit).
+- **Release workflow:** run
+  [`52228264383`](https://github.com/Spoonsk/promptreceipts/actions/runs/52228264383)
+  succeeded: validated the tag, built the six static binaries, smoke-tested
+  the host-runnable linux/amd64 binary (`--version` and `--help`), wrote and
+  verified `SHA256SUMS`, and published the GitHub Release via
+  `gh release create --generate-notes --verify-tag`.
+- **Live GitHub Release:**
+  [`v0.1.0`](https://github.com/Spoonsk/promptreceipts/releases/tag/v0.1.0) —
+  tag and title `v0.1.0`, not a draft, not a prerelease, published
+  `2026-12-28T05:02:17Z`, with non-empty auto-generated release notes and
+  exactly seven assets:
+  - `SHA256SUMS`
+  - `promptreceipts_v0.1.0_darwin_amd64`
+  - `promptreceipts_v0.1.0_darwin_arm64`
+  - `promptreceipts_v0.1.0_linux_amd64`
+  - `promptreceipts_v0.1.0_linux_arm64`
+  - `promptreceipts_v0.1.0_windows_amd64.exe`
+  - `promptreceipts_v0.1.0_windows_arm64.exe`
+- **Checksums:** all seven assets downloaded; `SHA256SUMS` has six LF
+  basename lines and all six checksum verifications passed.
+- **Windows binary:** the downloaded
+  `promptreceipts_v0.1.0_windows_amd64.exe` printed `promptreceipts v0.1.0`
+  for `--version` (exit 0) and `--help` exited 0.
+- **Workspace smoke:** using that downloaded Windows amd64 release binary in
+  a scratch repository: `init --dry-run --accept-public-repo scratch-repo`
+  (exit 0), `init --accept-public-repo scratch-repo` (exit 0), `config --json`
+  (exit 0), `doctor` (exit 1 — expected degraded capture-stub/deferred checks,
+  not broken), synthetic v0.2 pending spool, commit produced
+  `Promptreceipts-Log: promptreceipts-log/0.2` and `Promptreceipts-Count: 1`
+  trailers, note attached with prompt / `ses_workspace_demo` /
+  `[REDACTED:api-key]`, `extract HEAD` (exit 0, state `present`) and
+  `review-table HEAD` (exit 0, no-criteria `No verdict`) — all passed.
+- **Idempotent re-run:** `gh run rerun 52228264383` succeeded (attempt run
+  time 1m43s); the workflow took the existing-release
+  `gh release upload --clobber` path and verified all seven assets; the
+  release remained valid.
+- **Remaining scope:** the prerelease tag path is verified locally/stub only,
+  not live; the Linux/amd64 release binary version/help smoke ran in the
+  workflow on Ubuntu; the darwin amd64/arm64 binaries were cross-compiled and
+  checksummed but not executed on macOS; the Windows amd64 release binary
+  install and workspace smoke were verified on Windows.
+
 ## Follow-ups
 
 - npm wrapper package and publish automation (issue #44).
 - pip wrapper package and publish automation (issue #45).
-- First tagged release and end-to-end install verification on each OS
-  (pending maintainer).
+- Manual end-to-end install verification with a published release binary on
+  macOS (and a live prerelease tag path); `v0.1.0` verified the Linux/amd64
+  workflow smoke and the Windows amd64 release binary and workspace smoke.
 - Optional later hardening: artifact attestations / signing; not required
   for the first releases because checksums are published alongside.
