@@ -490,12 +490,18 @@ Alternatives considered:
    `pkg/providers/{copilotide,opencode,claudecode}` + `pkg/spi/schema` under
    Apache-2.0 attribution is acceptable policy; refresh cadence is handled at
    implementation time.
-3. Field check on a fresh VS Code Copilot session: is the model resolved
-   to a human-readable name/version (the old sessions emitted
-   `copilot/auto`)? Decide whether `auto` with resolution metadata is
-   acceptable in the review table or needs a fallback.
-4. Confirm how `init` documents the dev-container mount + `--user-data-dir`
-   for VS Code Copilot on a Windows host.
+3. Resolved (2026-12-28, issue #50): current/real VS Code Copilot sessions
+   include `request.modelId` (`copilot/gpt-5-mini` or unresolved
+   `copilot/auto`) and `autoModeResolution` response items when auto mode
+   resolves; the mapper prefers the resolved model, keeps `copilot/auto`
+   literal/unresolved when unresolved, and maps `promptTokens`/`outputTokens`
+   from result metadata when present (usage was previously "none found").
+4. Confirmed (2026-12-28, issue #50): the hook-time override is the local
+   per-clone git config key `promptreceipts.copilotideUserDataDir` (the
+   documented `--user-data-dir` style path, optional `copilotide:` prefix);
+   mount the host `Code`/user-data directory (parent of `User`) and set it in
+   the container clone; missing visibility warns loudly as a missing log. See
+   [configuration.md](configuration.md#harness-session-discovery-and-remote-ssh--dev-container-override).
 5. Confirmed (2026-12-28): image policy recorded in the
    [ADR 0002 amendment](adr/0002-capture-integration.md#amendments) —
    SpecStory's `SessionData` has no image type (nothing to store); the mapper
@@ -511,4 +517,114 @@ Alternatives considered:
 Maintainer decision recorded 2026-12-26: [ADR 0002](adr/0002-capture-integration.md)
 is **Accepted** (in-process SpecStory borrow behind an interface open to
 future capture tools, dependencies permitted as sensible). Capture
-implementation starts in later work, not in this evaluation.
+implementation began in issue #50 (2026-12-28); see the implemented approach
+and field-check results below.
+
+## 15. Issue #50 implementation field check and dependency approach (2026-12-28)
+
+**Dependency approach chosen: minimal vendored subset under
+`internal/capture/specstory/` pinned to SpecStory CLI tag `v2.17.0` commit
+`7f45c94839e725957adc67bb4bd6f02fa9ebac0c`**, with the upstream Apache-2.0
+license text and attribution in `internal/capture/specstory/LICENSE` and
+`NOTICE.md`. A direct module dependency on
+`github.com/specstoryai/getspecstory/specstory-cli` was rejected for this
+slice because importing `pkg/providers/{opencode,copilotide}` compiles their
+`provider.go` files, which import `pkg/analytics` (PostHog) and pull the
+upstream CLI/watcher/exec/markdown/debug-raw surface plus telemetry/cloud
+dependencies; the ADR/brief require analytics/cloud/telemetry not to be
+compiled or called and debug/raw/markdown paths stripped. The vendored subset
+copies/adapts only the provider/schema/storage-reading logic that is needed
+(OpenCode SQLite schema/query/native message and content-part decoding; VS Code
+Copilot JSON/JSONL envelope loader, workspaceStorage matching, response/model/
+thinking/path extraction) with analytics, cloud, watcher/daemon, exec,
+app-launch/mint, reconstruction, debug/raw export and markdown rendering
+removed. Pure-Go SQLite (`modernc.org/sqlite v1.61.1`, the version pinned by
+upstream v2.17.0's go.mod) is a normal checksummed Go module dependency; no
+CGO and no network at runtime. Upgrade path: refresh the vendored files from a
+new upstream tag/commit through a reviewed PR gated by the provider contract
+tests and `internal/capture` fixtures, updating `NOTICE.md`; if upstream later
+exposes a clean analytics-free provider package with a valid module version,
+switching to a pinned module dependency is a contained change behind the same
+`internal/capture` interface. Attribution/trademark: Apache-2.0 notices kept,
+SpecStory name not used in user-facing branding or to imply endorsement.
+
+**Live Windows field-check results (2026-12-28; value-free):**
+
+- **OpenCode 2.4.3 SQLite schema:** `session_v2`/`session_message` match the
+  borrowed schema, but current OpenCode stores assistant content parts
+  (reasoning/text/tool) in a separate `session_part` table keyed by
+  `message_id`/`ordinal` rather than inside `session_message.data.content`
+  (checked DB had 479k+ part rows; upstream v2.17.0 does not read that table).
+  The vendored subset was adapted to merge `session_part` parts per assistant
+  message while still accepting legacy embedded `content`. Part tool inputs use
+  `path`/`filePath`/`command`/`workdir` fields; `write`/`edit` provide
+  `filesChanged` and read/grep/search paths provide targeting hints. Reasoning
+  text is decoded where present; encrypted-only reasoning has empty text and is
+  omitted. Session directory values are case/slash-normalized for Windows
+  project matching; read-only SQLite uses a 1s busy timeout so a locked DB
+  warns/fails inside the commit-path timeout instead of stalling. Child/subagent
+  sessions (`parent_id` set; the live DB had 2083 of 2346 session rows) are
+  classified orchestrator and excluded by default without reading their message
+  history.
+- **OpenCode full reasoning size:** live sessions held ~1.35–1.43M characters
+  of reasoning parts per long session (about 45k per prompt). Redacting full
+  reasoning on the commit path exceeded the hook time budget, so a positive
+  `reasoningTailLength` redacts a bounded raw suffix (`max(2*N+512, 1024)`
+  runes) before taking the last N redacted runes; leading reasoning could never
+  be stored and the retained suffix preserves redact-then-truncate. Never
+  stores full/raw reasoning.
+- **VS Code/Copilot `copilotide`:** live `workspaceStorage` had `.jsonl`
+  incremental sessions (kind 0 snapshot + kind 1/2 updates); `copilotide`
+  workspace matching with `file://` and `vscode-remote://` URIs works, and
+  `request.modelId` plus `autoModeResolution` resolved models where present
+  (old `copilot/auto` still kept literal/unresolved). `result.metadata` on some
+  requests carries `promptTokens`/`outputTokens` (mapped to input/output usage);
+  textEditGroup/tools carry paths for `filesChanged` and targeting;
+  tool-call-round narration provides the cheap reasoning tail.
+- **Decoded attachments/images:** user `files[]` attachment bodies are never
+  decoded or stored; prompt attachments do not create entries; binary/NUL/
+  invalid-UTF-8 prompt text is dropped; mapped entries proved free of raw
+  synthetic secrets/prompts through pending, watermark, notes and hook logs.
+- **Live Windows hook pass (controlled copies of real local session data in
+  scratch repositories, no synthetic pending seed):**
+  - OpenCode: one copied real local session row set (`session_v2`,
+    `session_message`, `session_part`, directory remapped to the scratch repo)
+    through the installed commit hook produced 1 redacted entry with typed
+    placeholder `[REDACTED:...]`, core fields, human origin, resolved model;
+    notice `extract` and `review-table` showed it, `doctor` exited 0 with the
+    capture check `ok` (locations/watermark/details), `pending.json` was
+    consumed, watermark written; a no-new-prompts commit left spool absent and
+    watermark byte-identical with the missing-log warning; copying a second real
+    local session row set into the same DB then produced exactly 1 new entry
+    for that new conversation (no re-emission). No real prompt/secret text was
+    echoed in hook stderr, watermark or review output beyond the redacted log.
+  - VS Code/Copilot: a copied real local `workspaceStorage` directory (4
+    session conversations with prompts across 7 `.jsonl` files, workspace
+    metadata pointed at the scratch repo, session files unchanged and the
+    scratch repo config widened `attachStaleWindowDays` because the local
+    sessions predate the default 30-day window) through the installed hook
+    produced 21 human-origin entries across 4 conversations: 17 resolved models
+    and 3 unresolved literal `copilot/auto` entries; `extract`/`review-table`
+    showed them (Model column), `doctor` exited 0 with capture status `ok`,
+    workspaceStorage override details and a sane watermark; no real prompt
+    text appeared in hook stderr/watermark beyond the redacted log (these real
+    prompts contained no secret patterns so the note had no typed placeholder;
+    synthetic secret fixtures prove typed redaction). Setting the override to
+    a missing path made `capture --dry-run` warn loudly with the config key
+    (missing log).
+- **Remote/container:** discovery resolves default OS workspaceStorage and
+  configured `promptreceipts.copilotideUserDataDir` overrides; remote
+  `vscode-remote://ssh-remote`/`tunnel`/`dev-container` folder URIs use direct
+  path or basename matching and local/unmatched visibility without an override
+  warns loudly as a missing log. A live Remote-SSH/dev-container run on a
+  second host/container was not available on this Windows-only pass; fixture
+  and E2E tests cover the topology.
+- **Azure DevOps two-repo live workspace:** the two-sibling-repo multi-root
+  targeting path is covered by a real-git E2E test with installed hooks; this
+  Windows pass had no `az` CLI and no Azure DevOps PAT environment, so a live
+  Azure DevOps workspace check on Windows remains for the orchestrator/device
+  pass (no PAT/credentials used here).
+- **Remaining unverified / follow-up:** Claude Code provider, live
+  remote/container host, VS Code Insiders/VSCodium variants, and a real Azure
+  DevOps workspace remain follow-up/unverified; full-reasoning bounded suffix
+  is an implementation contract note for D4.

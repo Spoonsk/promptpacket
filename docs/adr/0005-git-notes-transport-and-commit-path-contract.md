@@ -1,6 +1,6 @@
 # ADR 0005: Git-notes transport and commit-path contract
 
-Status: Accepted (2026-12-28)
+Status: Accepted (2026-12-28); amended (2026-12-28)
 
 ## Context
 
@@ -154,8 +154,8 @@ settings. Issue #31 decided retention (ADR 0010).
   and cherry-pick note copying remain accepted v1 limitations.
 - Warnings are value-free and hooks never break developer workflows; missing or
   skipped logs are diagnosed by `doctor` (ADR 0013).
-- Some pollution vectors have accepted residuals and deferred capture
-  obligations; capture integration must honor them.
+- Some pollution vectors have accepted residuals; the capture obligations
+  previously deferred are implemented by the #50 amendment.
 - Commit-path latency is budgeted, bounded and audited offline; capture
   watermark and real work-machine latency remain open (#27).
 
@@ -175,3 +175,34 @@ settings. Issue #31 decided retention (ADR 0010).
   [ADR 0008](0008-privacy-visibility-and-network-boundary.md),
   [ADR 0010](0010-notes-retention-keep-forever-default.md),
   [ADR 0013](0013-init-and-doctor-trust-boundaries.md).
+
+## Amendments
+
+### 2026-12-28 — issue #50 hook-time capture integration
+
+- **Capture hook phase:** capture runs in `commit-msg` before the pending
+  spool is read (so captured entries get the same trailer hash and note body);
+  `post-commit` never captures, preserving cross-hook consistency and avoiding
+  duplicate capture. Capture makes no network calls, starts no daemon/watch and
+  honors the same hard commit-path timeout/cancellation checkpoints.
+- **Per-clone watermark and durable pending write:** the uncommitted watermark
+  lives at `<common-git-dir>/promptreceipts/capture-watermark.json` beside the
+  org caches and stores only per-`(source, id)` cursor/scan metadata (no prompt
+  text). New redacted entries are validated and atomically merged into
+  `<git-dir>/promptreceipts/pending.json` (temp+fsync+rename, preserving existing
+  entries, deduped by triple); the watermark advances only after that durable
+  pending write. A failed/invalid existing spool leaves the spool untouched and
+  the watermark unadvanced; an at-least-once crash window is absorbed by
+  transport triple dedupe. A commit with no new prompts leaves both spool and
+  watermark untouched and does not rescan session history.
+- **Multi-repo targeting:** prompts are attributed from affected-file evidence
+  (path hints/write-edit/shell paths); in multi-root/ancestor workspaces a
+  prompt with no in-repo evidence is skipped, never leaked across sibling repos;
+  both-repo prompts are emitted by each repo's own hook with repo-relative
+  `filesChanged`.
+- **Missing visibility:** configured override failures and Remote-SSH/dev
+  container storage invisibility warn loudly as missing logs; capture failures
+  are warn-only and never store raw/partial-unredacted entries.
+- Evidence: issue #50; `internal/capture`, `internal/transport/hooks.go`;
+  [transport.md](../transport.md#capture-time-obligations-implemented-in-issue-50);
+  `internal/cli/capture_e2e_test.go`.

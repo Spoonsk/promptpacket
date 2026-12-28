@@ -10,7 +10,7 @@ fast, and constrained any cleanup to be opt-in only and never a silent history
 rewrite. The maintainer also recognised prompt logs as employee data, so an
 organization may eventually want a retention limit as a privacy feature.
 
-Issue #30/#32 measured synthetic note growth (capture is still a stub):
+Issue #30/#32 measured synthetic note growth (at measurement time capture was still a stub; hook-time capture landed in issue #50):
 a typical 2 × 200-character-prompt commit stores ~949 B of note content
 (range 947–951 B), about 0.80 KB notes-only packed; at 250 working days/year
 that is ~10 MB packed notes-only per year at 50 commits/day and ~20 MB/year at
@@ -64,7 +64,7 @@ Gentlest first:
   force-push flow if ever implemented.
 - This retention decision applies to **notes**. The earlier ~30-day local log
   retention decision is separate and represented by the reserved
-  `localLogRetentionDays` setting for a future local log store (capture stub).
+  `localLogRetentionDays` setting for a future local log store (reserved; no local log store shipped).
 
 ## Consequences
 

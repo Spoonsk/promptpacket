@@ -143,3 +143,38 @@ for known-format detection). Explicitly:
   single-binary needs; never a floating/auto-updated dependency on user
   machines, and no upstream contributions are a v1 dependency. The current
   capture implementation remains future work behind the capture interface.
+
+### 2026-12-28 — issue #50 implementation: vendored subset, field adaptation, override
+
+- **Chosen dependency approach (vendored subset over direct module):** issue
+  #50 vendors a minimal adapted subset of SpecStory CLI `v2.17.0` (tag commit
+  `7f45c94839e725957adc67bb4bd6f02fa9ebac0c`) under `internal/capture` with
+  Apache-2.0 `LICENSE` and `NOTICE.md` attribution and an upgrade path. A
+  direct module import of `pkg/providers/{opencode,copilotide}` was rejected
+  because those packages compile `pkg/analytics` (PostHog) and pull the
+  upstream CLI/watcher/exec/markdown/debug-raw/telemetry/cloud surface; the
+  vendored subset removes analytics/cloud/telemetry/watchers/exec/debug-raw/
+  markdown output and adds only our mapper/redaction/schema/watermark logic.
+  `modernc.org/sqlite v1.61.1` (upstream's pinned version) is a normal
+  checksummed pure-Go module dependency; no CGO/network at runtime.
+- **Live field-check adaptation:** live OpenCode 2.4.3 stores assistant content
+  parts in `session_part` (not in `session_message.data.content` as upstream
+  v2.17.0 assumes); the vendored subset reads both shapes. Live VS Code Copilot
+  sessions resolve `copilot/auto` through `autoModeResolution` when present,
+  keep unresolved `copilot/auto` literal, and expose
+  `result.metadata.promptTokens`/`outputTokens` on some requests (mapped to
+  usage). Attachments/images are never decoded or stored; binary/NUL/invalid
+  UTF-8 text is rejected. Human prompts are captured by default; OpenCode
+  child sessions (`parent_id`) are classified orchestrator and excluded (no
+  opt-in added here; follow-up ADR issue).
+- **Remote-SSH / dev-container override:** hooks and `doctor` honor the local
+  per-clone git config key `promptreceipts.copilotideUserDataDir` (path or
+  `copilotide:<path>`, the IDE user-data dir parent of `User` whose
+  `User/workspaceStorage` is read) so a container can mount host VS Code
+  storage; missing/unreadable overrides or invisible storage in a remote
+  container warn loudly as a missing log. This is machine topology config like
+  `excludeConversation`, not a layered behavior setting.
+- Evidence: issue #50; `internal/capture`; `docs/capture-evaluation.md` §15;
+  `docs/schema-proposal.md` §8;
+  [configuration.md](../configuration.md#harness-session-discovery-and-remote-ssh--dev-container-override);
+  `internal/capture/specstory/NOTICE.md`.

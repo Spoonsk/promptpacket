@@ -1,6 +1,6 @@
 # ADR 0007: Layered configuration and pinned org policy
 
-Status: Accepted (2026-12-28)
+Status: Accepted (2026-12-28); amended (2026-12-28)
 
 ## Context
 
@@ -118,3 +118,20 @@ in PR #37.
   [ADR 0005](0005-git-notes-transport-and-commit-path-contract.md),
   [ADR 0010](0010-notes-retention-keep-forever-default.md),
   [ADR 0013](0013-init-and-doctor-trust-boundaries.md).
+
+## Amendments
+
+### 2026-12-28 — issue #50 capture wiring and machine-topology override
+
+- `reasoningTailLength` is now wired end to end into hook-time capture
+  (redact-then-truncate with a bounded raw reasoning suffix for positive
+  lengths); `localLogRetentionDays` remains reserved because no local log store
+  ships (capture writes only the redacted pending spool and per-clone watermark).
+- The local per-clone git config key `promptreceipts.copilotideUserDataDir`
+  (multivalue, never committed) overrides VS Code Copilot user-data discovery
+  for Remote-SSH/dev-container mounts. It is machine topology configuration like
+  `promptreceipts.excludeConversation`, not a documented behavior setting: no
+  env override layer, no org-policy bounds. Missing configured overrides warn
+  loudly as a missing log.
+- Evidence: issue #50; [configuration.md](../configuration.md); `internal/config`,
+  `internal/capture`.

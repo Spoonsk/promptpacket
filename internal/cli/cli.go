@@ -2,13 +2,14 @@
 //
 // init (git-notes wiring, hooks, public-repo lock, reviewSkill config and
 // review skill), config (effective settings/source layers), doctor (read-only
-// diagnostics with safe reversible --fix repairs), extract, review-table,
-// rules and the internal hook entry point are implemented. capture and redact
-// remain stubs that report their planned purpose and exit without side
-// effects; capture and full redaction integration are future work.
+// diagnostics with safe reversible --fix repairs), capture (manual hook-time
+// OpenCode/Copilot session capture into the redacted pending spool), redact
+// (apply the redaction engine to prompt text), extract, review-table, rules
+// and the internal hook entry point are implemented.
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/Spoonsk/promptreceipts/internal/capture"
 	"github.com/Spoonsk/promptreceipts/internal/config"
 	"github.com/Spoonsk/promptreceipts/internal/extract"
 	"github.com/Spoonsk/promptreceipts/internal/gitutil"
@@ -179,10 +181,13 @@ Checks (each has a status and a plain-language fix):
   - Git notes configuration: notes fetch refspec on the selected remote
     (+refs/notes/promptreceipts:refs/notes/promptreceipts), notes.rewriteRef
     includes refs/notes/promptreceipts, notes.rewriteMode concatenate.
-  - Prompt capture: reports honestly that the capture integration is NOT
-    implemented yet (no session scanning, recent sessions or watermark exists);
-    reports pending spool validity/count without prompt content and shows the
-    effective attachStaleWindowDays setting.
+  - Prompt capture: active hook-time capture (OpenCode 2.x SQLite read-only and
+    VS Code/Copilot copilotide workspaceStorage): reports harness session
+    locations, recent sessions visible, the per-clone capture watermark state
+    (sane / stale / ahead of reality / invalid), configured Remote-SSH or
+    dev-container user-data overrides, pending spool validity/count without
+    prompt content, and whether the effective attachStaleWindowDays cutoff
+    would exclude every pending entry.
   - Redaction layers: built-in rules active (synthetic self-check), committed
     repo rules valid or invalid (loud REPO REDACTION RULES ARE NOT IN FORCE),
     org rules cache in force or loud ORG REDACTION RULES ARE NOT IN FORCE, and
@@ -193,7 +198,7 @@ Checks (each has a status and a plain-language fix):
   - Last commit: whether HEAD has a prompt log note attached, whether the
     Promptreceipts trailer is present and its hash matches, and the pending
     spool state; explains likely causes when no log is attached (hooks,
-    config, capture not installed, merge/cherry-pick/rebase skip).
+    config, no new visible harness prompts, merge/cherry-pick/rebase skip).
   - Repository visibility and public-repo acknowledgment: best-effort
     visibility query (bounded by visibilityCheckTimeoutSeconds; optional
     GITHUB_TOKEN/GH_TOKEN or AZURE_DEVOPS_EXT_PAT/AZURE_DEVOPS_PAT; offline or
@@ -212,32 +217,77 @@ spool, notes or history. Unsupported fixes are named but not applied (the
 output says no auto-fixable repairs remain).
 
 Exit codes:
-  0  healthy  (no warnings and no broken checks; deferred capture checks do
-               not degrade the result)
+  0  healthy  (no warnings and no broken checks)
   1  degraded (warning-only issues, for example org rules/policy not in force,
-               a stale-only pending spool, or no log attached with no broken
-               configuration)
+               a stale-only pending spool, a stale/invalid/invalid overridden
+               capture watermark, missing configured harness visibility, or no
+               log attached with no broken configuration)
   2  usage error (unknown flag or unexpected argument)
   3  broken   (a link that prevents prompt logs attaching, invalid committed
                configuration/acknowledgment, or not inside a git work tree)
 
-Capture-dependent checks deferred until capture lands: harness session
-locations, recent sessions visible, capture watermark state, staleness cutoff
-excluding everything, and the stale-watermark fixture. Capture integration is
-not implemented yet in this build; doctor reports that honestly and never
-claims capture works.
+Capture-dependent checks are live: harness session locations, recent sessions
+visible, capture watermark state (sane, not stuck, not ahead of reality),
+configured Remote-SSH/dev-container user-data overrides, the staleness cutoff,
+and a stale-watermark fixture are covered by the capture check and doctor
+tests. Missing configured visibility warns loudly as a missing log.
 
 Details: docs/doctor.md`,
 	},
 	{
-		name:    "capture",
-		summary: "Capture harness session data into a redacted prompt log",
-		docs:    "docs/architecture.md",
+		name:        "capture",
+		summary:     "Capture local OpenCode/Copilot session prompts into the redacted pending spool",
+		docs:        "docs/architecture.md",
+		implemented: true,
+		help: `promptreceipts capture — capture harness session prompts into the redacted prompt log
+
+Usage:
+  promptreceipts capture [--dry-run] [--json]
+
+Runs one hook-time capture sync for the current repository: reads persisted
+local OpenCode (2.x SQLite, read-only) and VS Code/Copilot (copilotide
+workspaceStorage chatSessions) session data, attributes human prompts to this
+repository from affected-file evidence in multi-repo workspaces, redacts
+prompt and reasoning text with the built-in + repo/org/local redaction layers
+before anything is stored, maps entries to promptreceipts-log/0.2, and durably
+merges new redacted entries into the per-worktree pending spool
+(.git/promptreceipts/pending.json). The per-clone capture watermark under
+<common-git-dir>/promptreceipts/capture-watermark.json advances only after the
+pending write is durable, so only newly appended session data is read next time.
+Ordinary commits run this automatically inside the installed commit-msg hook;
+post-commit attaches the pending entries as the git note and trailer.
+
+No daemon/watch, no network calls, no raw prompt/reasoning/tool-output files,
+and no analytics or cloud paths are involved. Provider warnings are value-free
+(paths/counts only). --dry-run performs the read/map/redaction work without
+writing the pending spool or watermark. --json prints a value-free summary.
+
+Exit codes: 0 valid run (including zero new prompts), 1 repository/config/
+capture error, 2 usage errors.
+
+Details: docs/architecture.md, docs/transport.md, docs/configuration.md`,
 	},
 	{
-		name:    "redact",
-		summary: "Apply redaction rules to prompt text (runs at capture time)",
-		docs:    "docs/architecture.md",
+		name:        "redact",
+		summary:     "Apply the capture-time redaction engine to prompt text from stdin",
+		docs:        "docs/architecture.md",
+		implemented: true,
+		help: `promptreceipts redact — apply capture-time redaction rules to prompt text
+
+Usage:
+  promptreceipts redact [--json] < prompt.txt
+
+Reads prompt text from stdin and writes only the redacted text to stdout using
+the always-on built-in redaction engine plus additive committed repo/org-cache/
+local debugging rule layers when run inside a git repository (org rules come
+from the per-clone cache only; no network fetch). Never stores raw input.
+--json prints a value-free structured report including the redacted text and
+placeholder type counts (never the raw input or secret values).
+
+Exit codes: 0 valid input redacted, 1 redaction failure (nothing written), 2
+usage errors.
+
+Details: docs/architecture.md, docs/redaction-rules.md`,
 	},
 	{
 		name:        "extract",
@@ -427,6 +477,10 @@ func Run(args []string, stdout, stderr io.Writer) int {
 			return runConfig(args[1:], stdout, stderr)
 		case "doctor":
 			return runDoctor(args[1:], stdout, stderr)
+		case "capture":
+			return runCapture(args[1:], stdout, stderr)
+		case "redact":
+			return runRedact(args[1:], stdout, stderr)
 		case "extract":
 			return runExtract(args[1:], stdout, stderr)
 		case "review-table":
@@ -823,7 +877,7 @@ func printDoctorReport(w io.Writer, report setup.DoctorReport, fix bool) {
 			ok++
 		}
 	}
-	fmt.Fprintf(w, "Overall: %s (%d broken, %d degraded, %d deferred, %d ok)\n\n", strings.ToUpper(report.Status), broken, warn, deferred, ok)
+	fmt.Fprintf(w, "\nOverall: %s (%d broken, %d degraded, %d deferred, %d ok)\n\n", strings.ToUpper(report.Status), broken, warn, deferred, ok)
 	autoFixable := 0
 	for _, c := range report.Checks {
 		fmt.Fprintf(w, "[%s] %s: %s\n", c.Status, c.Title, c.Summary)
@@ -863,7 +917,7 @@ func printDoctorReport(w io.Writer, report setup.DoctorReport, fix bool) {
 		fmt.Fprintf(w, "Safe repairs are available for %d check(s); run \"%s doctor --fix\" to apply them (safe, reversible, announced; no network, config, skill or acknowledgment writes).\n\n", autoFixable, binaryName)
 	}
 	if len(report.Deferred) > 0 {
-		fmt.Fprintf(w, "Deferred capture-dependent checks (capture integration not implemented yet):\n")
+		fmt.Fprintf(w, "Deferred checks:\n")
 		for _, d := range report.Deferred {
 			fmt.Fprintf(w, "  - %s\n", d)
 		}
@@ -875,6 +929,186 @@ func presenceLabel(present bool) string {
 		return "present"
 	}
 	return "not present"
+}
+
+// captureReport is the value-free JSON shape of `promptreceipts capture --json`.
+type captureReport struct {
+	SchemaVersion    string                 `json:"schemaVersion"`
+	DryRun           bool                   `json:"dryRun"`
+	CapturedEntries  int                    `json:"capturedEntries"`
+	PendingEntries   int                    `json:"pendingEntries"`
+	PendingWritten   bool                   `json:"pendingWritten"`
+	WatermarkUpdated bool                   `json:"watermarkUpdated"`
+	ExcludedCount    int                    `json:"excludedCount"`
+	Warnings         []string               `json:"warnings,omitempty"`
+	Providers        []capture.ProviderInfo `json:"providers,omitempty"`
+}
+
+func runCapture(args []string, stdout, stderr io.Writer) int {
+	dryRun := false
+	jsonOutput := false
+	for _, arg := range args {
+		switch {
+		case arg == "-h" || arg == "--help":
+			cmd, _ := lookup("capture")
+			printCommandHelp(stdout, cmd)
+			return 0
+		case arg == "--dry-run":
+			dryRun = true
+		case arg == "--json":
+			jsonOutput = true
+		case strings.HasPrefix(arg, "-"):
+			fmt.Fprintf(stderr, "%s capture: unknown flag %q\n", binaryName, arg)
+			return 2
+		default:
+			fmt.Fprintf(stderr, "%s capture: unexpected argument %q\n", binaryName, arg)
+			return 2
+		}
+	}
+	repo, err := gitutil.Discover("")
+	if err != nil {
+		fmt.Fprintf(stderr, "%s capture: not a git work tree: %v\n", binaryName, err)
+		return 1
+	}
+	eff := config.Load(config.LoadOptions{RepoRoot: repo.Root, CommonGitDir: repo.CommonGitDir()})
+	if err := eff.HardError(); err != nil {
+		fmt.Fprintf(stderr, "%s capture: %v\n", binaryName, err)
+		return 1
+	}
+	for _, w := range eff.Warnings {
+		fmt.Fprintf(stderr, "%s: warning: %s\n", binaryName, w)
+	}
+	loadedRules := rulelayers.LoadForRepo(repo)
+	for _, w := range loadedRules.Warnings {
+		fmt.Fprintf(stderr, "%s: warning: %s\n", binaryName, w)
+	}
+	reasoningLen := config.DefaultInt(config.SettingReasoningTailLength)
+	if _, ok := eff.ByKey[config.SettingReasoningTailLength]; ok {
+		reasoningLen = eff.Int(config.SettingReasoningTailLength)
+	}
+	res, err := capture.Sync(context.Background(), capture.Options{
+		Repo:                repo,
+		CommonGitDir:        repo.CommonGitDir(),
+		PendingPath:         transport.PendingPath(repo),
+		RuleSets:            loadedRules.RuleSets,
+		ReasoningTailLength: reasoningLen,
+		DryRun:              dryRun,
+	})
+	for _, w := range res.Warnings {
+		fmt.Fprintf(stderr, "%s: warning: capture: %s\n", binaryName, w)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "%s capture: %v\n", binaryName, err)
+		return 1
+	}
+	if jsonOutput {
+		rep := captureReport{
+			SchemaVersion:    "promptreceipts-capture/0.1",
+			DryRun:           dryRun,
+			CapturedEntries:  res.CapturedEntries,
+			PendingEntries:   res.PendingEntries,
+			PendingWritten:   res.PendingWritten,
+			WatermarkUpdated: res.WatermarkUpdated,
+			ExcludedCount:    res.ExcludedCount,
+			Warnings:         res.Warnings,
+			Providers:        res.Providers,
+		}
+		enc := json.NewEncoder(stdout)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(rep); err != nil {
+			fmt.Fprintf(stderr, "%s capture: failed to write output: %v\n", binaryName, err)
+			return 1
+		}
+		return 0
+	}
+	switch {
+	case dryRun:
+		fmt.Fprintf(stdout, "%s capture (dry run): %d new redacted entr(y/ies) would be captured; excluded/skipped %d record(s); no pending spool or watermark written\n", binaryName, res.CapturedEntries, res.ExcludedCount)
+	case res.CapturedEntries > 0 || res.PendingWritten:
+		fmt.Fprintf(stdout, "%s capture: captured %d new redacted entr(y/ies) into pending spool (%d pending total); watermark updated: %t\n", binaryName, res.CapturedEntries, res.PendingEntries, res.WatermarkUpdated)
+	default:
+		fmt.Fprintf(stdout, "%s capture: no new human prompts to capture (pending spool left untouched)\n", binaryName)
+	}
+	return 0
+}
+
+type redactReport struct {
+	SchemaVersion string         `json:"schemaVersion"`
+	Redacted      string         `json:"redacted"`
+	Placeholders  map[string]int `json:"placeholders"`
+	Total         int            `json:"totalPlaceholders"`
+	Summary       string         `json:"summary,omitempty"`
+}
+
+func runRedact(args []string, stdout, stderr io.Writer) int {
+	jsonOutput := false
+	for _, arg := range args {
+		switch {
+		case arg == "-h" || arg == "--help":
+			cmd, _ := lookup("redact")
+			printCommandHelp(stdout, cmd)
+			return 0
+		case arg == "--json":
+			jsonOutput = true
+		case strings.HasPrefix(arg, "-"):
+			fmt.Fprintf(stderr, "%s redact: unknown flag %q\n", binaryName, arg)
+			return 2
+		default:
+			fmt.Fprintf(stderr, "%s redact: unexpected argument %q (prompt text is read from stdin)\n", binaryName, arg)
+			return 2
+		}
+	}
+	data, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		fmt.Fprintf(stderr, "%s redact: could not read prompt text from stdin\n", binaryName)
+		return 1
+	}
+	var sets []*redaction.RuleSet
+	if repo, derr := gitutil.Discover(""); derr == nil {
+		loaded := rulelayers.LoadForRepo(repo)
+		for _, w := range loaded.Warnings {
+			fmt.Fprintf(stderr, "%s: warning: %s\n", binaryName, w)
+		}
+		sets = loaded.RuleSets
+	}
+	input := string(data)
+	var res redaction.Result
+	if len(sets) == 0 {
+		res, err = redaction.Redact(input)
+	} else {
+		res, err = redaction.RedactWithRules(input, sets...)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "%s redact: redaction failed; nothing was written\n", binaryName)
+		return 1
+	}
+	if jsonOutput {
+		placeholders := map[string]int{}
+		for typ, n := range res.Counts {
+			placeholders[string(typ)] = n
+		}
+		rep := redactReport{
+			SchemaVersion: "promptreceipts-redact/0.1",
+			Redacted:      res.Text,
+			Placeholders:  placeholders,
+			Total:         res.Total(),
+			Summary:       res.Summary(),
+		}
+		enc := json.NewEncoder(stdout)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(rep); err != nil {
+			fmt.Fprintf(stderr, "%s redact: failed to write output: %v\n", binaryName, err)
+			return 1
+		}
+		return 0
+	}
+	if _, err := io.WriteString(stdout, res.Text); err != nil {
+		fmt.Fprintf(stderr, "%s redact: failed to write output: %v\n", binaryName, err)
+		return 1
+	}
+	return 0
 }
 
 func runExtract(args []string, stdout, stderr io.Writer) int {
@@ -1335,7 +1569,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintf(w, "\nFlags:\n")
 	fmt.Fprintf(w, "  -h, --help     Show this help\n")
 	fmt.Fprintf(w, "  -v, --version  Print the version\n")
-	fmt.Fprintf(w, "\ninit (git-notes wiring, hooks, public-repo lock, reviewSkill config, review skill, redaction layers, org policy pinning), config (effective settings and source layers), doctor (read-only diagnostics with safe reversible --fix repairs), rules (rules-file validation/test), extract, review-table and hook are implemented. capture and redact are still stubs that report their planned purpose and exit without doing work.\n")
+	fmt.Fprintf(w, "\ninit (git-notes wiring, hooks, public-repo lock, reviewSkill config, review skill, redaction layers, org policy pinning), config (effective settings and source layers), doctor (read-only diagnostics with safe reversible --fix repairs), capture (hook-time OpenCode/Copilot capture into the redacted pending spool), redact (capture-time redaction engine on stdin), rules (rules-file validation/test), extract, review-table and hook are implemented. Wrapper/version-pin installation (init --ecosystem) remains planned per docs/init-design.md.\n")
 }
 
 func printCommandHelp(w io.Writer, cmd command) {

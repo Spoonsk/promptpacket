@@ -570,8 +570,7 @@ versioning choices were approved 2026-12-26 (see §6 and V1 below).
   typed on branch A ride onto a commit made on branch B. Git records checkouts
   in each worktree's HEAD reflog (timestamps have one-second resolution, expire,
   and detached/rebase intervals are ambiguous), while capture-time stamping
-  would need a live prompt-time watcher that capture (still a stub) does not
-  have.
+  would need a live prompt-time watcher that hook-time capture does not have.
 - **Disagreement/gap:** whether branch should be inferred at attach time from
   the HEAD reflog, stamped at capture time, or omitted; how to represent
   unknown vs pre-feature absence; and what to do with off-branch entries.
@@ -593,8 +592,8 @@ versioning choices were approved 2026-12-26 (see §6 and V1 below).
   (attributed individually, unknown marked) while attaching all entries — no
   split/hold/drop in this slice, prompts are never lost; surface an optional
   Branch column in review-table when known or explicitly unknown. Capture-time
-  stamping (`branchBasis: "capture"`) is deferred because capture is a stub and
-  is recorded as a capture-time obligation: when a prompt-time watcher lands,
+  stamping (`branchBasis: "capture"`) remains deferred future work (capture runs
+  at hook time without a prompt-time watcher): when prompt-time stamping lands,
   capture stamps the current branch and basis `capture` (which attach-time
   attribution preserves instead of overwriting).
 - **Decision (2026-12-27):** accepted as recommended. Schema `0.2` additive
@@ -620,52 +619,97 @@ versioning choices were approved 2026-12-26 (see §6 and V1 below).
   (explicit provenance); readers still ignore unknown optional fields within a
   known minor.
 
-## 8. Unverified items (check before implementation locks the contract)
+## 8. Field-check results and mapper notes (issue #50, 2026-12-28)
 
-- Fresh VS Code Copilot session model resolution: whether current sessions still
-  emit unresolved `copilot/auto`, and whether `autoModeResolution` covers all
-  auto-mode turns (the tested run was Feb-2026 sessions [W]).
-- VS Code Copilot token/context usage: none found in the checked format/types;
-  whether newer VS Code session files expose it.
-- Copilotide reasoning: whether the opaque `kind:"thinking"` response item is
-  ever decodable; the tail may remain narration-derived and partial.
-- OpenCode: `model.variant` semantics across providers; live SQLite read under
-  active busy-timeout (from #3 §9); live flush timing at hook time.
-- Claude Code raw JSONL field completeness and version drift against a live
-  install/tester (thinking/signature blocks, `gitBranch`, timestamp offsets,
-  usage fields, subagent file layout); not verified in this survey.
-- Entire per-prompt timestamps/per-turn structure in metadata: not exposed in the
-  checked metadata; whether a current CLI surfaces them outside the transcript;
-  exact multiple-sessions-per-checkpoint behaviour.
-- SpecStory markdown output for providers other than `copilotide`; absence of
-  schema-version marker in markdown output beyond observed headings.
-- Native-store source-side redaction for OpenCode, VS Code/Copilot and Claude
-  Code: not found in the checked format specs/types/parser snapshots; whether
-  any harness redacts at rest is **unverified**.
-- Human vs orchestrator authorship and parent links in VS Code/Copilot chat
-  sessions (no parent link found; older/current format differences unverified).
-- Live hook-time capture flush timing for all three harnesses (from #3 §9) and
-  dev-container topology (from #3 §10) — not schema questions, but they affect
-  whether a mapper receives the complete turn.
-- The exact list of prompt-like records excluded/included in D11 across future
-  harness format versions.
+The pre-implementation unverified items were checked against live Windows
+sessions in issue #50 (details in
+[capture-evaluation.md](capture-evaluation.md#15-issue-50-implementation-field-check-and-dependency-approach-2026-12-28)):
+
+- **VS Code Copilot model resolution (resolved):** live requests carry
+  `modelId` (`copilot/gpt-5-mini` or `copilot/auto`) and `autoModeResolution`
+  response items resolve auto mode when present; unresolved `copilot/auto`
+  stays literal with `model.unresolved: true` (no version). The mapper prefers
+  the resolved id, then request `modelId`, and falls back to
+  `copilot/unknown` unresolved only when a request names no model at all.
+  Human-readable display names are `internal/capture` mapper logic; `rawId`
+  stays verbatim.
+- **VS Code Copilot usage (partially resolved):** some live requests carry
+  `result.metadata.promptTokens`/`outputTokens`; mapped to `inputTokens`/
+  `outputTokens` only when present (cache/reasoning fields stay absent; never
+  zero-filled). Metadata without those keys omits `usage`.
+- **Copilotide reasoning:** opaque `kind:"thinking"` items remain opaque and
+  are not decoded; the tail is narration-derived from tool-call rounds when
+  present (D4 partial/narration-derived rule), redacted then truncated.
+- **OpenCode listener/parts schema (resolved with adaptation):** live OpenCode
+  2.4.3 stores assistant content parts in the `session_part` table
+  (`message_id`, `ordinal`, `type`, `data`) rather than only in
+  `session_message.data.content`; the vendored provider subset merges
+  `session_part` parts when present and still accepts embedded `content` for
+  older databases. `session_v2.directory` is matched case/slash-normalized on
+  Windows. `model.variant` is not mapped to `reasoningEffort` (D3 absent).
+  Encrypted-only reasoning has empty text and is omitted. Child sessions
+  (`parent_id` set) are classified orchestrator and excluded by default.
+- **OpenCode reasoning size (contract note):** live long sessions held
+  ~1.4M characters of reasoning; full reasoning redaction exceeded the hook
+  time budget. For a positive `reasoningTailLength`, capture redacts a bounded
+  raw suffix (`max(2*N+512, 1024)` runes) and then truncates to the last N
+  redacted runes; leading reasoning can never be stored and the retained
+  suffix still preserves redact-then-truncate. `0`/`-1` keeps whole redacted
+  reasoning. Never stores full/raw reasoning.
+- **Files/path mapper notes:** `filesChanged` = write/edit/create/delete tool
+  or `textEditGroup` paths only, repo-relative, filtered to the repo being
+  captured, deduped; read/search/glob/grep path inputs and shell/workdir path
+  hints are targeting evidence only (never stored as changed files). Shell
+  path hints are conservative (absolute paths, paths with separators/`.`/file
+  extension, assignments); bare words/flags/URLs are ignored. OpenCode shell
+  tool commands and read paths only hint; edit/write (`path`/`filePath`) set
+  `filesChanged`.
+- **OpenCode prompt record classification:** `user` records with non-empty text
+  are human prompts; `shell` (`!` commands), `synthetic`, `system`, `skill`,
+  `compaction`, `idle`, `agent-switched`, `model-switched`,
+  `location-switched` and unknown records are excluded/consumed; attachment-
+  only user rows and binary/NUL/invalid-UTF-8 prompt text are dropped and
+  images/attachments are never captured. Child sessions (`parent_id`) are
+  orchestrator-classified and excluded without reading their message history.
+- **Copilot prompt record classification:** request `message.text` with usable
+  text is human; whitespace/empty requests are skipped while retaining their
+  source request position (`sequence` has gaps only when source records were
+  dropped; still 1-based source order, never timestamp sorted); editing-only
+  sessions with no requests produce no entries; no parent/orchestrator signal
+  exists in Copilot chat sessions.
+- **Message-level models:** OpenCode assistant steps can switch models within a
+  prompt; `model` is the first step and `messageModels` lists distinct model
+  ids in order only when more than one distinct model appears (a single model
+  is already carried by `model`). Copilot entries carry the per-request model
+  and omit `messageModels`.
+- **Timestamps:** both mapped providers emit UTC RFC 3339 with source
+  millisecond precision from prompt timestamps; `timestampBasis` is omitted for
+  prompt-level timestamps and set to `exchange` only when a provider falls
+  back to enclosing/session creation time.
+- **Native-store source-side redaction** remains unverified/irrelevant: our
+  capture-time engine redacts before anything is stored.
+- **Still unverified/future:** Claude Code (optional, not in this slice),
+  VS Code Insiders/VSCodium variants, live Remote-SSH/dev-container host run,
+  and future harness format versions' record lists.
 
 ## 9. Non-goals and explicit boundaries
 
 - No implementation code in issue #2: no Go structs, mappers, hooks, scripts or
-  parsers are added here. The JSON block in §5.3 is an illustrative schema shape,
-  not an implementation.
+  parsers are added there. The JSON block in §5.3 is an illustrative schema
+  shape, not an implementation. Capture implementation lives in issue #50
+  (`internal/capture`).
 - No raw prompt, no raw reasoning, no raw tool output or full transcripts in the
   log; no binary/image content (mapper drops/rejects non-text fields; the image
-  policy is recorded in the ADR 0002 amendment).
-- No capture-time branch watcher or prompt-time stamping in issue #25 (capture
-  is still a stub); attach-time reflog correlation only, with `capture` reserved
-  and documented as a capture-time obligation. No split/hold/drop of off-branch
-  entries yet: all pending entries attach and no prompts are dropped.
+  policy is recorded in the ADR 0002 amendment). OpenCode/Copilot attachments
+  and tool output/file payloads are never decoded or stored.
+- No capture-time branch watcher or prompt-time stamping in issue #25 or #50;
+  attach-time reflog correlation only, with `capture` reserved and documented
+  as future work. No split/hold/drop of off-branch entries: all pending entries
+  attach and no prompts are dropped.
 - No tamper-proofing; authors may edit their own log (trust-based).
 - No re-opening of settled 2026-12-24/25 decisions or the capture evaluation;
-  ADR 0002 is Accepted (2026-12-26); capture implementation is outside this
-  issue and begins in later work.
+  ADR 0002 is Accepted (2026-12-26) and amended 2026-12-28 for the vendored
+  dependency approach and live field-check adaptation.
 
 ## 10. Decision status
 
@@ -686,5 +730,6 @@ versioning choices were approved 2026-12-26 (see §6 and V1 below).
   post-commit attribution, warn-only spanning-switch warning, no split/hold/drop
   yet, capture-time stamping deferred as a capture obligation. The 0.x,
   breaking→minor, product semver and release = tag rules are settled.
-- ADR 0002 status: **Accepted** (2026-12-26). No implementation code in issue
-  #2; implementation begins in separate work.
+- ADR 0002 status: **Accepted** (2026-12-26), amended 2026-12-28. Capture
+  implementation landed in issue #50 behind the internal capture interface;
+  the schema itself is unchanged (writer remains `promptreceipts-log/0.2`).

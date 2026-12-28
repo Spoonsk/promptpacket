@@ -123,8 +123,11 @@ updated through reviewed pull requests like the wrapper pin.
 - `version` — exact product version pinned for the repo (binary, wrapper,
   skill). Matches the wrapper manifest for npm/pip ecosystems.
 - `ecosystem` — `npm`, `pip` or `config`.
-- `harnesses` — capture harnesses this repo enables (written for the
-  capture integration to read; no capture logic is part of this issue).
+- `harnesses` - capture harnesses this repo enables (preserved for forward
+  compatibility; issue #50 capture reads both implemented providers
+  (`opencode` and `copilot`) by default via hook-time session discovery, and no
+  repo-specific orchestrator/top-level opt-in setting is added yet — follow-up
+  ADR issue).
 - `reviewSkill` — whether `init` installs/updates the review skill. Set to
   `false` by `--no-review-skill`; default `true`; `--review-skill` stores
   `true` and overrides an existing opt-out.
@@ -468,5 +471,11 @@ issues land. The review skill itself is installed by `init` (or opted out).
   vs user cache).
 - Drift handling when `.promptreceipts.json` `version` and the npm/pip pin
   disagree.
-- Dev-container topology (host session files vs in-container repo) — a
-  separate documented question per architecture, not settled by `init`.
+- Dev-container topology (host session files vs in-container repo) — settled
+  for hooks by issue #50 without changing `init`: mount the host VS Code
+  user-data directory (parent of `User`, e.g. `<mount>/Code`) and set the local
+  per-clone `git config --local --add promptreceipts.copilotideUserDataDir
+  copilotide:<mount>/Code` override; OpenCode session data lives inside the
+  container. Missing visibility warns loudly as a missing log; `init` does not
+  write this local key automatically. See
+  [configuration.md](configuration.md#harness-session-discovery-and-remote-ssh--dev-container-override).

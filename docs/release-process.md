@@ -368,8 +368,8 @@ workflow](#release-workflow)), or treat the first published release as final.
 - **Workspace smoke:** using that downloaded Windows amd64 release binary in
   a scratch repository: `init --dry-run --accept-public-repo scratch-repo`
   (exit 0), `init --accept-public-repo scratch-repo` (exit 0), `config --json`
-  (exit 0), `doctor` (exit 1 — expected degraded capture-stub/deferred checks,
-  not broken), synthetic v0.2 pending spool, commit produced
+  (exit 0), `doctor` (exit 1 — at v0.1.0 verification time expected degraded
+  capture-stub/deferred capture checks, not broken), synthetic v0.2 pending spool, commit produced
   `Promptreceipts-Log: promptreceipts-log/0.2` and `Promptreceipts-Count: 1`
   trailers, note attached with prompt / `ses_workspace_demo` /
   `[REDACTED:api-key]`, `extract HEAD` (exit 0, state `present`) and

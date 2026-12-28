@@ -1,6 +1,6 @@
 # ADR 0004: Prompt-log schema and independent schema versioning
 
-Status: Accepted (2026-12-28)
+Status: Accepted (2026-12-28); amended (2026-12-28)
 
 ## Context
 
@@ -152,3 +152,29 @@ evidence live in [schema-proposal.md](../schema-proposal.md).
   [ADR 0005](0005-git-notes-transport-and-commit-path-contract.md),
   [ADR 0006](0006-advisory-review-model-and-skill-pipeline-split.md),
   [ADR 0009](0009-product-versioning-and-release-process.md).
+
+## Amendments
+
+### 2026-12-28 — issue #50 capture mapper field results
+
+- The issue #50 implementation lives in `internal/capture` and keeps the
+  written schema unchanged (`promptreceipts-log/0.2`). Field-check results and
+  mapper notes (live OpenCode 2.4.3 `session_part` parts table, Copilot model
+  resolution/usage, messageModels only on model switches, source-order
+  sequences with gaps only for dropped source records, prompt-level UTC
+  millisecond timestamps) are recorded in
+  [schema-proposal.md](../schema-proposal.md) §8 and
+  [capture-evaluation.md](../capture-evaluation.md) §15.
+- **D4 reasoning tail precision:** full reasoning can be megabytes in live
+  sessions; for a positive `reasoningTailLength` capture redacts a bounded raw
+  suffix (`max(2*N+512, 1024)` runes) before keeping the last N redacted runes.
+  Leading reasoning could never be stored, and the retained suffix still obeys
+  redact-then-truncate; `0`/`-1` keeps the whole redacted reasoning. Full or raw
+  reasoning is never stored.
+- **Classification:** human prompts are captured by default; OpenCode
+  `system`/`synthetic`/`skill`/`compaction`/`idle`/lifecycle/`shell` records and
+  child sessions (`parent_id`, classified orchestrator) are excluded without
+  adding a top-level/orchestrator opt-in; attachments/images and tool-output
+  payloads are never decoded or stored.
+- Evidence: issue #50; `internal/capture`; `docs/schema-proposal.md` §8;
+  `docs/capture-evaluation.md` §15.

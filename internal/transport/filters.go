@@ -57,6 +57,9 @@ type HookOptions struct {
 	// effective is the resolved configuration for the hook run (set by the
 	// wrapper after loading repo/machine/org-policy cache config locally).
 	effective *config.Effective
+	// commonGitDir is resolved once during config bootstrap and reused by
+	// capture for the per-clone watermark location (no extra git child).
+	commonGitDir string
 }
 
 func (o HookOptions) currentTime() time.Time {
@@ -86,6 +89,17 @@ func (o HookOptions) staleWindowDays() int {
 		}
 	}
 	return config.DefaultInt(config.SettingAttachStaleWindowDays)
+}
+
+// reasoningTailLength resolves the capture redact-then-truncate setting. An
+// explicit 0/-1 in config means keep the whole redacted reasoning text.
+func (o HookOptions) reasoningTailLength() int {
+	if o.effective != nil {
+		if _, ok := o.effective.ByKey[config.SettingReasoningTailLength]; ok {
+			return o.effective.Int(config.SettingReasoningTailLength)
+		}
+	}
+	return config.DefaultInt(config.SettingReasoningTailLength)
 }
 
 // step is the per-phase cancellation checkpoint for a hook run. It returns

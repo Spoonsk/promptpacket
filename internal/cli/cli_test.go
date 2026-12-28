@@ -2,6 +2,8 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 
@@ -52,8 +54,8 @@ func TestUsageListsAllSubcommands(t *testing.T) {
 			t.Errorf("usage output missing subcommand %q:\n%s", name, stdout)
 		}
 	}
-	if !strings.Contains(stdout, "stubs") {
-		t.Errorf("usage output does not explain remaining stubs:\n%s", stdout)
+	if !strings.Contains(stdout, "implemented") {
+		t.Errorf("usage output does not explain implemented commands:\n%s", stdout)
 	}
 }
 
@@ -109,35 +111,7 @@ func TestVersionRejectsInvalidInjectedVersion(t *testing.T) {
 	}
 }
 
-func TestStubSubcommandsExitCleanly(t *testing.T) {
-	tests := []struct {
-		name     string
-		wantDocs string
-	}{
-		{name: "capture", wantDocs: "docs/architecture.md"},
-		{name: "redact", wantDocs: "docs/architecture.md"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			code, stdout, stderr := run(t, tt.name)
-			if code != 0 {
-				t.Fatalf("exit code = %d, want 0", code)
-			}
-			if stderr != "" {
-				t.Errorf("stderr = %q, want empty", stderr)
-			}
-			if !strings.Contains(stdout, tt.name+": not implemented yet") {
-				t.Errorf("stdout missing not-implemented notice:\n%s", stdout)
-			}
-			if !strings.Contains(stdout, tt.wantDocs) {
-				t.Errorf("stdout missing planned design %q:\n%s", tt.wantDocs, stdout)
-			}
-		})
-	}
-}
-
-func TestStubCommandHelp(t *testing.T) {
+func TestCaptureAndRedactHelpAndUsageErrors(t *testing.T) {
 	for _, name := range []string{"capture", "redact"} {
 		for _, args := range [][]string{{name, "--help"}, {name, "-h"}, {"help", name}} {
 			code, stdout, stderr := run(t, args...)
@@ -151,33 +125,81 @@ func TestStubCommandHelp(t *testing.T) {
 			if !strings.Contains(stdout, "promptreceipts "+name+" — ") {
 				t.Errorf("args %v: stdout missing command heading:\n%s", args, stdout)
 			}
-			if !strings.Contains(stdout, "Usage:\n  promptreceipts "+name+"\n") {
+			if !strings.Contains(stdout, "Usage:\n  promptreceipts "+name) {
 				t.Errorf("args %v: stdout missing command usage:\n%s", args, stdout)
 			}
-			if !strings.Contains(stdout, "Status: not implemented yet") {
-				t.Errorf("args %v: stdout missing not-implemented status:\n%s", args, stdout)
+			if strings.Contains(stdout, "Status: not implemented yet") {
+				t.Errorf("args %v: %s still claims not implemented:\n%s", args, name, stdout)
+			}
+			if !strings.Contains(stdout, "docs/") {
+				t.Errorf("args %v: stdout missing docs reference:\n%s", args, stdout)
 			}
 		}
 	}
+	// Unknown flags and unexpected positional args are usage errors.
+	if code, stdout, stderr := run(t, "capture", "--nope"); code != 2 || stdout != "" || !strings.Contains(stderr, "unknown flag") {
+		t.Errorf("capture --nope = (%d, %q, %q), want exit 2 unknown-flag", code, stdout, stderr)
+	}
+	if code, stdout, stderr := run(t, "capture", "extra"); code != 2 || stdout != "" || !strings.Contains(stderr, "unexpected argument") {
+		t.Errorf("capture extra = (%d, %q, %q), want exit 2 unexpected-argument", code, stdout, stderr)
+	}
+	if code, stdout, stderr := run(t, "redact", "--dry-run"); code != 2 || stdout != "" || !strings.Contains(stderr, "unknown flag") {
+		t.Errorf("redact --dry-run = (%d, %q, %q), want exit 2 unknown-flag", code, stdout, stderr)
+	}
 }
 
-func TestStubSubcommandsRejectArguments(t *testing.T) {
-	for _, name := range []string{"capture", "redact"} {
-		code, stdout, stderr := run(t, name, "--dry-run")
-		if code != 2 {
-			t.Errorf("%s --dry-run: exit code = %d, want 2", name, code)
-		}
-		if stdout != "" {
-			t.Errorf("%s --dry-run: stdout = %q, want empty", name, stdout)
-		}
-		if !strings.Contains(stderr, "unexpected argument") {
-			t.Errorf("%s --dry-run: stderr = %q, want unexpected-argument message", name, stderr)
-		}
+func runWithStdin(t *testing.T, stdin string, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
+	old := os.Stdin
+	f, err := os.CreateTemp(t.TempDir(), "stdin-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(stdin); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Seek(0, 0); err != nil {
+		t.Fatal(err)
+	}
+	os.Stdin = f
+	t.Cleanup(func() {
+		os.Stdin = old
+		_ = f.Close()
+	})
+	var out, errOut bytes.Buffer
+	code = Run(args, &out, &errOut)
+	return code, out.String(), errOut.String()
+}
+
+func TestRedactCommandAppliesCaptureRedactionFromStdin(t *testing.T) {
+	const secret = "sk-CLIredactfixture0000000000000000000000"
+	code, stdout, stderr := runWithStdin(t, "Fix the bug with API_KEY="+secret+" and keep [REDACTED:api-key]", "redact")
+	if code != 0 || stderr != "" {
+		t.Fatalf("redact = code %d stderr %q", code, stderr)
+	}
+	if strings.Contains(stdout, secret) || !strings.Contains(stdout, "[REDACTED:api-key]") {
+		t.Errorf("redact output not redacted: %q", stdout)
+	}
+	code, stdout, stderr = runWithStdin(t, "Use "+secret, "redact", "--json")
+	if code != 0 || stderr != "" {
+		t.Fatalf("redact --json = code %d stderr %q", code, stderr)
+	}
+	var rep struct {
+		SchemaVersion string         `json:"schemaVersion"`
+		Redacted      string         `json:"redacted"`
+		Placeholders  map[string]int `json:"placeholders"`
+		Total         int            `json:"totalPlaceholders"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &rep); err != nil {
+		t.Fatalf("redact --json output not JSON: %v\n%s", err, stdout)
+	}
+	if rep.SchemaVersion != "promptreceipts-redact/0.1" || strings.Contains(rep.Redacted, secret) || rep.Total == 0 || rep.Placeholders["api-key"] == 0 {
+		t.Errorf("redact --json report = %+v", rep)
 	}
 }
 
 func TestImplementedCommandHelp(t *testing.T) {
-	for _, name := range []string{"init", "extract", "review-table", "hook"} {
+	for _, name := range []string{"init", "capture", "redact", "extract", "review-table", "hook"} {
 		for _, args := range [][]string{{name, "--help"}, {name, "-h"}, {"help", name}} {
 			code, stdout, stderr := run(t, args...)
 			if code != 0 {

@@ -1,6 +1,6 @@
 # ADR 0008: Privacy, visibility, pollution exclusions and network boundary
 
-Status: Accepted (2026-12-28)
+Status: Accepted (2026-12-28); amended (2026-12-28)
 
 ## Context
 
@@ -116,3 +116,22 @@ consideration, ADR 0010).
   [ADR 0005](0005-git-notes-transport-and-commit-path-contract.md),
   [ADR 0010](0010-notes-retention-keep-forever-default.md),
   [ADR 0013](0013-init-and-doctor-trust-boundaries.md).
+
+## Amendments
+
+### 2026-12-28 — issue #50 capture privacy and no-telemetry boundary
+
+- Capture-time exclusion is implemented in the hook-time providers: non-human
+  records (system/generated/synthetic/compaction/idle/lifecycle/shell) and
+  OpenCode child/subagent sessions are excluded by default, attachments/images
+  are never decoded/stored, and the local per-clone `excludeConversation` key
+  remains the transport-side drop. The privacy notice that attached prompts are
+  published into repo history remains in README/transport docs.
+- The vendored SpecStory subset compiles no analytics/cloud/telemetry code
+  (PostHog/OTLP/cloud packages are not imported, vendored or called); capture
+  reads local session files/SQLite read-only and adds no network call site.
+  Missing configured Remote-SSH/dev-container storage visibility warns loudly
+  as a missing log; `doctor` capture diagnostics are local reads only and never
+  print prompt/session content.
+- Evidence: issue #50; `internal/capture`; `internal/capture/specstory/NOTICE.md`;
+  [capture-evaluation.md](../capture-evaluation.md) §15.

@@ -76,10 +76,10 @@ policy`, `locked/forced to true|false by org policy`).
 | --- | --- | --- | --- | --- | --- | --- |
 | `attachStaleWindowDays` | integer (days) | 30 | 1..3650 | default, repo, machine, org-policy | Pending entries older than N days are skipped and dropped from attach in both commit hooks (count-only warning). | Smaller values drop older prompts and spool rows sooner; larger values keep delayed or suspended work eligible but retain older pending prompts longer. |
 | `hookTimeoutSeconds` | integer (seconds) | 5 | 1..300 | default, repo, machine, org-policy | Hard internal timeout for each commit-msg and post-commit hook run; on timeout the hook warns value-free, stops promptly and exits 0 (the commit succeeds). | Smaller bounds stall less but may skip trailer/note attach on slow machines; larger tolerates slow machines while stalling a commit longer. |
-| `reasoningTailLength` | integer (characters) | 180 | -1..10000 (0 or -1 = whole) | default, repo, machine, org-policy | Length of the optional reasoning tail: positive keeps the last N characters (after redaction; redact-then-truncate); 0 or -1 keeps the whole reasoning text untruncated. Capture is a stub; the value is validated, inspectable and a pure truncation helper is wired, with capture wiring deferred. | Shorter tails reduce stored text, review tokens and redaction surface; whole text widens both. |
+| `reasoningTailLength` | integer (characters) | 180 | -1..10000 (0 or -1 = whole) | default, repo, machine, org-policy | Length of the optional reasoning tail: positive keeps the last N characters of the redacted reasoning text in memory (redact-then-truncate; capture bounds the raw reasoning suffix it redacts to keep the commit path fast); 0 or -1 keeps the whole redacted reasoning text untruncated. | Shorter tails reduce stored text, review tokens and redaction surface; whole text widens both. |
 | `orgRulesFetchTimeoutSeconds` | integer (seconds) | 30 | 1..600 | default, repo, machine, org-policy | Timeout for init's pinned git fetch of the orgRules and orgPolicy sources (local git executable, bounded wait; no network on the commit path). | Shorter fails faster on slow or offline networks; longer tolerates slow networks while delaying init. |
 | `visibilityCheckTimeoutSeconds` | integer (seconds) | 5 | 1..300 | default, repo, machine, org-policy | HTTP timeout for init's (and doctor's) best-effort forge visibility check; timeout or error maps to unknown visibility (treated as public). | Shorter fails closed to unknown/public faster; longer waits for slow forge APIs. |
-| `localLogRetentionDays` | integer (days) | 30 | 1..3650 | default, repo, machine, org-policy | Local log retention target (~30-day architecture retention decision). No local log store exists yet (capture is a stub); reserved, validated and inspectable for the local log store when it lands. | Shorter local retention limits local exposure; longer keeps local debugging data. |
+| `localLogRetentionDays` | integer (days) | 30 | 1..3650 | default, repo, machine, org-policy | Local log retention target (~30-day architecture retention decision). No local log store exists yet; capture writes only the redacted per-worktree pending spool and the per-clone uncommitted watermark, so this setting stays reserved, validated and inspectable until a local log store lands. | Shorter local retention limits local exposure; longer keeps local debugging data. |
 | `notesRetentionDays` | integer (days) | 0 | 0..36500 (0 = keep forever) | default, repo, machine, org-policy | Reserved retention cut-off for prompt notes; no pruning is implemented in v1; 0 keeps notes forever; positive values are validated/inspectable only until an opt-in prune/archive feature ships. | Keeping notes forever preserves long-tail coaching/audit history; a positive cut-off would bound notes growth and support privacy-driven retention once an opt-in feature ships, but cleanup carries history-rewrite and stale-clone resurrection risk when it is ever run. |
 | `reviewSkill` | boolean | true | true or false | default, repo (top-level reviewSkill), machine (settings), org-policy | Whether init installs or updates the embedded version-stamped review skill; init --review-skill and --no-review-skill update the committed repo layer. | Disabling keeps skill files out of the repository; enabling keeps reviewers on the skill matched to the pinned binary version. |
 <!-- promptreceipts-settings-table:end -->
@@ -106,12 +106,15 @@ Notes on settings with deferred or partial wiring:
 - **`reasoningTailLength`** semantics: positive truncates the reasoning tail to
   the last N characters after redaction (`redact-then-truncate`, D4); `0` or
   `-1` keeps the whole reasoning text untruncated; values below `-1` or above
-  `10000` are rejected as out of range; non-integers are rejected. Capture is
-  still a stub (the optional reasoning-tail schema field exists but no capture
-  writer exists), so the value is validated/inspectable and a pure truncation
-  helper (`internal/config` reasoning-tail helper and tests) is wired; actual
-  capture population is deferred with the capture slice and documented
-  honestly.
+  `10000` are rejected as out of range; non-integers are rejected. It is wired
+  into capture: the `commit-msg` hook passes the effective value to the capture
+  mapper, which redacts in memory and then keeps the last N characters of the
+  redacted reasoning text. Because live sessions can contain megabytes of full
+  reasoning, a positive tail length bounds the raw reasoning suffix it redacts
+  (`max(2*N+512, 1024)` runes) to keep the commit-path timeout budget; leading
+  reasoning before that suffix could never be stored after truncation, and the
+  retained suffix is still redacted before truncation (see
+  [capture-evaluation.md](capture-evaluation.md) and schema-proposal D4 notes).
 - **`orgRulesFetchTimeoutSeconds`** is wired into `init`'s pinned `orgRules`
   and `orgPolicy` `git fetch` (local git executable; timeout from the effective
   value known before the policy fetch, repo/machine override applied). It does
@@ -121,9 +124,11 @@ Notes on settings with deferred or partial wiring:
   cache is present) and into `promptreceipts doctor`'s read-only visibility
   check ([doctor.md](doctor.md)).
 - **`localLogRetentionDays`** reflects the architecture decision (~30 days
-  local logs need not live longer). No local log store exists yet (capture is
-  a stub); the setting is reserved, validated, overridable and inspectable for
-  the local log store when it lands.
+  local logs need not live longer). No local log store exists yet; the setting
+  is reserved, validated, overridable and inspectable for a local log store
+  when it lands. Capture in this slice writes only the redacted per-worktree
+  pending spool and the per-clone uncommitted capture watermark, both governed
+  by local git-dir cleanup, not by a local prompt log store.
 - **`notesRetentionDays`** is reserved for prompt-notes retention and defaults
   to **0 = keep notes forever**; positive values up to 36500 are a future
   opt-in cut-off. **No pruning, archive or fetch-side implementation ships in
@@ -142,6 +147,45 @@ Notes on settings with deferred or partial wiring:
   in-force policy naming `reviewSkill`, and only installs/updates the skill
   when the effective value is true. In repo config `reviewSkill` must stay at
   the top-level field (putting it under `settings` is a loud validation error).
+
+## Harness session discovery and Remote-SSH / dev-container override
+
+Capture reads persisted harness session data at hook time; those session
+locations are machine topology, not behavior settings (they are not in the
+canonical settings table and do not use environment overrides):
+
+- **OpenCode (`opencode`):** reads the 2.x SQLite database read-only
+  (`session_v2`/`session_message`, plus `session_part` when present) at
+  `$XDG_DATA_HOME/opencode/opencode.db`, falling back to
+  `~/.local/share/opencode/opencode.db` on every OS. OpenCode's own
+  `OPENCODE_DB` environment variable (absolute path, relative name, or
+  `:memory:`) is honored exactly as OpenCode itself resolves it. The watermark
+  and capture never read the `account`/`credential` tables and make no network
+  calls.
+- **VS Code / GitHub Copilot (`copilotide`):** reads
+  `Code/User/workspaceStorage/<id>/chatSessions/*.json|.jsonl` on the host where
+  git and the hooks run; the OS default location is
+  `%APPDATA%/Code/User/workspaceStorage` on Windows,
+  `~/.config/Code/User/workspaceStorage` on Linux and
+  `~/Library/Application Support/Code/User/workspaceStorage` on macOS.
+- **Remote-SSH / dev containers:** when git/hooks run on a remote host or in a
+  container, mount the host VS Code user-data directory (the directory whose
+  child is `User`, e.g. `<mount>/Code`) and configure the local per-clone git
+  config key (multivalue, never committed):
+
+  ```bash
+  git config --local --add promptreceipts.copilotideUserDataDir copilotide:/mnt/host/Code
+  ```
+
+  The `copilotide:` prefix matching SpecStory's `--user-data-dir` convention is
+  optional; a value ending in `workspaceStorage` is also accepted. The hook and
+  `promptreceipts doctor` resolve `<override>/User/workspaceStorage` and match
+  workspace entries by direct path or remote-URI folder basename. A configured
+  override that is missing/unreadable, or a remote/container environment where
+  no storage is visible and no override is configured, produces a loud
+  missing-log warning (capture never silently passes). `promptreceipts init`
+  itself does not write this key; set it per clone inside the container/remote
+  checkout.
 
 ## Repo and machine config examples
 
@@ -389,6 +433,8 @@ Fixed non-configurable constants (not behavior settings) audited from the code:
 | Review-table short conversation identifier truncation | `maxRunes = 12` | `internal/reviewtable/reviewtable.go` | Fixed review-table presentation contract (short conversation id column), not a behavior/time setting; full ids remain in the note. |
 | Reflog timestamp resolution | 1 second (Git reflog format) | `internal/transport/branch.go` | Inherent Git reflog one-second timestamp granularity; attribution is conservative and resolves same-second ambiguity to explicit `unknown` (no configurable clock). |
 | Warning token/list bounds | `maxTokenRunes = 128`, `maxListed = 10` | `internal/transport/filters.go` | Value-free warning output bound; formatting safety, not behavior. |
+| Capture reasoning raw suffix bound (positive tail) | `max(2*reasoningTailLength+512, 1024)` runes | `internal/capture/mapper.go` | Bounds commit-path redaction work on megabyte-scale full reasoning; stored `reasoningTail` remains redacted-then-truncated and never stores raw reasoning. |
+| Capture pending/watermark durability | temp file + fsync + atomic rename | `internal/capture/watermark.go` | Durability ordering: pending spool write completes before the per-clone watermark advances. |
 | Git child pipe wait guards | `commandWaitDelay = 250ms`, `orgFetchWaitDelay = 2s` | `internal/gitutil/git.go`, `internal/rulelayers/org.go` | Bounded `WaitDelay` after a cancelled/killed git child so inherited pipes cannot hang; cleanup safety after the configurable hook/fetch timeout fires. |
 | Org fetch pin syntax / integrity | full 40-char lowercase commit SHA, `sha256:<64 hex>`, strict pointer fields | `internal/rulelayers/org.go` | Pin integrity and credential-free config; fixed security format. |
 | Visibility API response limit | 1 MiB (`io.LimitReader`) | `internal/setup/visibility.go` | Bounded HTTP response memory; timeout is the configurable `visibilityCheckTimeoutSeconds` setting. |
@@ -407,4 +453,5 @@ notes retention (`notesRetentionDays`, reserved, default 0 keep-forever) and
 `reviewSkill` (existing repo config default true). Transport pollution guard
 constants beyond the stale window (orchestrator default exclusion, future-skew
 warning, dedupe order) are fixed documented behavior from #26, not time-bound
-metrics; capture stubs carry no hidden tuning constants.
+metrics; capture carries the fixed documented reasoning-suffix/rehydration
+bounds in the fixed-constants table above, not hidden tunable constants.

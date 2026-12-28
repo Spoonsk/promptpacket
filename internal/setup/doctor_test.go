@@ -2,6 +2,7 @@ package setup
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Spoonsk/promptreceipts/internal/capture"
 	"github.com/Spoonsk/promptreceipts/internal/gitutil"
 	"github.com/Spoonsk/promptreceipts/internal/logschema"
 	"github.com/Spoonsk/promptreceipts/internal/rulelayers"
@@ -136,26 +138,28 @@ func TestDoctorHealthyRepoDiagnosesAllLinks(t *testing.T) {
 		}
 	}
 	capture := findDoctorCheck(t, report, DoctorCheckCapture)
-	if capture.Status != DoctorStatusDeferred {
-		t.Errorf("capture status = %q, want deferred", capture.Status)
+	if capture.Status != DoctorStatusOK {
+		t.Errorf("capture status = %q, want ok", capture.Status)
 	}
-	if !strings.Contains(capture.Summary, "not implemented yet") {
-		t.Errorf("capture summary does not report capture stub honestly: %q", capture.Summary)
+	if !strings.Contains(capture.Summary, "Prompt capture is healthy") {
+		t.Errorf("capture summary does not report healthy capture: %q", capture.Summary)
 	}
 	joinedCapture := strings.Join(capture.Details, "\n")
-	for _, want := range []string{"stale-entry window (attachStaleWindowDays): 30 days (source: default)", "pending spool: not present"} {
+	for _, want := range []string{
+		"stale-entry window (attachStaleWindowDays): 30 days (source: default)",
+		"pending spool: not present",
+		"opencode session database:",
+		"VS Code Copilot workspaceStorage:",
+		"copilotide workspaces matching this repository:",
+		"capture watermark:",
+		"capture integration: active",
+	} {
 		if !strings.Contains(joinedCapture, want) {
 			t.Errorf("capture details missing %q:\n%s", want, joinedCapture)
 		}
 	}
-	if len(report.Deferred) < 5 {
-		t.Errorf("deferred capture checks = %v, want session locations/recent sessions/watermark/staleness/stale-watermark", report.Deferred)
-	}
-	joinedDeferred := strings.Join(report.Deferred, "\n")
-	for _, want := range []string{"session locations", "recent sessions", "watermark", "staleness cutoff", "stale-watermark"} {
-		if !strings.Contains(joinedDeferred, want) {
-			t.Errorf("deferred capture list missing %q:\n%s", want, joinedDeferred)
-		}
+	if len(report.Deferred) != 0 {
+		t.Errorf("deferred capture checks = %v, want empty (capture checks are live)", report.Deferred)
 	}
 	config := findDoctorCheck(t, report, DoctorCheckConfig)
 	joinedConfig := strings.Join(config.Details, "\n")
@@ -863,8 +867,8 @@ func TestDoctorCaptureSpoolStates(t *testing.T) {
 		opts.Executable = exe
 		report := Doctor(repo, opts)
 		capture := findDoctorCheck(t, report, DoctorCheckCapture)
-		if capture.Status != DoctorStatusDeferred {
-			t.Errorf("valid spool capture status = %q, want deferred", capture.Status)
+		if capture.Status != DoctorStatusOK {
+			t.Errorf("valid spool capture status = %q, want ok", capture.Status)
 		}
 		if !strings.Contains(strings.Join(capture.Details, "\n"), "pending spool: present, 2 valid entry(ies)") {
 			t.Errorf("valid spool details missing count: %v", capture.Details)
@@ -946,7 +950,7 @@ func TestDoctorLastCommitStates(t *testing.T) {
 			t.Fatalf("malformed note = %q (%q)", last.Status, last.Summary)
 		}
 	})
-	t.Run("no note and no trailer explains capture stub as degraded", func(t *testing.T) {
+	t.Run("no note and no trailer explains missing/new capture as degraded", func(t *testing.T) {
 		repo, _ := newDoctorFixture(t)
 		setupGitRun(t, repo.Root, "commit", "--allow-empty", "-m", "ordinary commit")
 		report := Doctor(repo, doctorPrivateOptions())
@@ -954,8 +958,8 @@ func TestDoctorLastCommitStates(t *testing.T) {
 		if last.Status != DoctorStatusWarn {
 			t.Fatalf("no log last commit status = %q, want warn (%q)", last.Status, last.Summary)
 		}
-		if !strings.Contains(last.Summary, "capture integration is not implemented yet") {
-			t.Errorf("no log explanation missing capture stub: %q", last.Summary)
+		if !strings.Contains(last.Summary, "capture found no new human prompts") {
+			t.Errorf("no log explanation missing capture wording: %q", last.Summary)
 		}
 		if report.Status != DoctorOverallDegraded || report.ExitCode != DoctorExitDegraded {
 			t.Errorf("no log overall = %q/%d, want degraded/1", report.Status, report.ExitCode)
@@ -1154,4 +1158,199 @@ func TestDoctorVisibilityCheckBoundedByConfiguredTimeout(t *testing.T) {
 	if !strings.Contains(strings.Join(vis.Details, "\n"), "check timeout 1s, source: repo") {
 		t.Errorf("visibility details missing configured timeout/source: %v", vis.Details)
 	}
+}
+
+func writeDoctorWatermark(t *testing.T, repo gitutil.Repo, wm capture.Watermark) string {
+	t.Helper()
+	path := capture.WatermarkPath(repo.CommonGitDir())
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(wm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestDoctorCaptureChecksWatermarkStatesOverridesAndLocations(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 28, 6, 0, 0, 0, time.UTC)
+	baseOpts := func() DoctorOptions {
+		opts := doctorPrivateOptions()
+		opts.now = func() time.Time { return fixedNow }
+		return opts
+	}
+
+	t.Run("stale watermark fixture warns stuck capture", func(t *testing.T) {
+		repo, _ := newDoctorFixture(t)
+		staleAt := fixedNow.Add(-40 * 24 * time.Hour)
+		stamp := staleAt.Format(time.RFC3339)
+		writeDoctorWatermark(t, repo, capture.Watermark{
+			SchemaVersion: capture.WatermarkSchemaVersion,
+			UpdatedAt:     stamp,
+			LastSyncAt:    stamp,
+			Conversations: map[string]capture.ConversationState{
+				"opencode/ses_old": {Source: "opencode", ConversationID: "ses_old", LastEntryID: "msg_old", LastSequence: 1, UpdatedAt: stamp},
+			},
+		})
+		report := Doctor(repo, baseOpts())
+		captureCheck := findDoctorCheck(t, report, DoctorCheckCapture)
+		if captureCheck.Status != DoctorStatusWarn {
+			t.Fatalf("stale watermark capture status = %q (%q)", captureCheck.Status, captureCheck.Summary)
+		}
+		joined := strings.Join(captureCheck.Details, "\n")
+		if !strings.Contains(joined, "capture watermark staleness") || !strings.Contains(captureCheck.Summary, "stale") {
+			t.Errorf("stale watermark details/summary missing staleness: %v | %q", captureCheck.Details, captureCheck.Summary)
+		}
+		if !strings.Contains(captureCheck.Fix, "new commit") {
+			t.Errorf("stale watermark fix = %q", captureCheck.Fix)
+		}
+		if report.Status != DoctorOverallDegraded || report.ExitCode != DoctorExitDegraded {
+			t.Errorf("stale watermark overall = %q/%d, want degraded/1", report.Status, report.ExitCode)
+		}
+	})
+
+	t.Run("watermark timestamp in the future is ahead of reality", func(t *testing.T) {
+		repo, _ := newDoctorFixture(t)
+		future := fixedNow.Add(3 * time.Hour).Format(time.RFC3339)
+		writeDoctorWatermark(t, repo, capture.Watermark{
+			SchemaVersion: capture.WatermarkSchemaVersion,
+			UpdatedAt:     future,
+			LastSyncAt:    future,
+			Conversations: map[string]capture.ConversationState{},
+		})
+		report := Doctor(repo, baseOpts())
+		captureCheck := findDoctorCheck(t, report, DoctorCheckCapture)
+		if captureCheck.Status != DoctorStatusWarn || !strings.Contains(captureCheck.Summary, "ahead of reality") {
+			t.Errorf("future watermark check = %q (%q)", captureCheck.Status, captureCheck.Summary)
+		}
+		if !strings.Contains(strings.Join(captureCheck.Details, "\n"), "in the future") {
+			t.Errorf("future watermark details = %v", captureCheck.Details)
+		}
+	})
+
+	t.Run("watermark referencing missing Copilot session file is ahead", func(t *testing.T) {
+		repo, _ := newDoctorFixture(t)
+		stamp := fixedNow.Add(-time.Minute).Format(time.RFC3339)
+		missingFile := filepath.Join(t.TempDir(), "gone-session.jsonl")
+		writeDoctorWatermark(t, repo, capture.Watermark{
+			SchemaVersion: capture.WatermarkSchemaVersion,
+			UpdatedAt:     stamp,
+			LastSyncAt:    stamp,
+			Conversations: map[string]capture.ConversationState{
+				"copilot/session-gone": {
+					Source: "copilot", ConversationID: "session-gone", UpdatedAt: stamp,
+					Copilot: &capture.CopilotCursor{FilePath: missingFile, FileSize: 10, LastSequence: 1},
+				},
+			},
+		})
+		report := Doctor(repo, baseOpts())
+		captureCheck := findDoctorCheck(t, report, DoctorCheckCapture)
+		if captureCheck.Status != DoctorStatusWarn || !strings.Contains(captureCheck.Summary, "ahead of reality") {
+			t.Errorf("missing copilot file watermark check = %q (%q)", captureCheck.Status, captureCheck.Summary)
+		}
+		if !strings.Contains(strings.Join(captureCheck.Details, "\n"), "Copilot session file that no longer exists") {
+			t.Errorf("missing copilot file details = %v", captureCheck.Details)
+		}
+	})
+
+	t.Run("invalid watermark warns and doctor stays read-only", func(t *testing.T) {
+		repo, _ := newDoctorFixture(t)
+		path := capture.WatermarkPath(repo.CommonGitDir())
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		invalid := []byte(`{"schemaVersion":"wrong","conversations":[]}`)
+		if err := os.WriteFile(path, invalid, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		report := Doctor(repo, baseOpts())
+		captureCheck := findDoctorCheck(t, report, DoctorCheckCapture)
+		if captureCheck.Status != DoctorStatusWarn || !strings.Contains(captureCheck.Summary, "watermark") {
+			t.Errorf("invalid watermark check = %q (%q)", captureCheck.Status, captureCheck.Summary)
+		}
+		if !strings.Contains(strings.Join(captureCheck.Details, "\n"), "invalid or unreadable") {
+			t.Errorf("invalid watermark details = %v", captureCheck.Details)
+		}
+		if !strings.Contains(captureCheck.Fix, "Remove or repair") {
+			t.Errorf("invalid watermark fix = %q", captureCheck.Fix)
+		}
+		after, err := os.ReadFile(path)
+		if err != nil || string(after) != string(invalid) {
+			t.Errorf("doctor modified the watermark (err=%v)", err)
+		}
+	})
+
+	t.Run("OpenCode watermark cursor ahead of session data warns", func(t *testing.T) {
+		repo, _ := newDoctorFixture(t)
+		dbPath := filepath.Join(t.TempDir(), "opencode-doctor.db")
+		db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(dbPath))
+		if err != nil {
+			t.Fatal(err)
+		}
+		db.SetMaxOpenConns(1)
+		for _, stmt := range []string{
+			`CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, title TEXT, version TEXT, model TEXT, time_created INTEGER, time_updated INTEGER)`,
+			`CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT)`,
+		} {
+			if _, err := db.Exec(stmt); err != nil {
+				t.Fatal(err)
+			}
+		}
+		nowMs := fixedNow.Add(-2 * time.Hour).UnixMilli()
+		if _, err := db.Exec(`INSERT INTO session_v2 VALUES (?,?,?,?,?,?,?,?)`, "ses_ahead", nil, repo.Root, "", "2.4.3", "", nowMs, nowMs); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO session_message VALUES (?,?,?,?,?,?,?)`, "msg_1", "ses_ahead", "user", 1, nowMs, nowMs, `{"text":"synthetic ahead fixture"}`); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		stamp := fixedNow.Add(-time.Minute).Format(time.RFC3339)
+		writeDoctorWatermark(t, repo, capture.Watermark{
+			SchemaVersion: capture.WatermarkSchemaVersion,
+			UpdatedAt:     stamp,
+			LastSyncAt:    stamp,
+			Conversations: map[string]capture.ConversationState{
+				"opencode/ses_ahead": {
+					Source: "opencode", ConversationID: "ses_ahead", UpdatedAt: stamp,
+					OpenCode: &capture.OpenCodeCursor{LastRowSeq: 5, MessageCount: 1, LastMessageUpdate: nowMs, LastMessageSeq: 5},
+				},
+			},
+		})
+		opts := baseOpts()
+		opts.OpenCodeDBPath = dbPath
+		report := Doctor(repo, opts)
+		captureCheck := findDoctorCheck(t, report, DoctorCheckCapture)
+		if captureCheck.Status != DoctorStatusWarn || !strings.Contains(captureCheck.Summary, "ahead of reality") {
+			t.Errorf("ahead OpenCode watermark check = %q (%q)", captureCheck.Status, captureCheck.Summary)
+		}
+		joined := strings.Join(captureCheck.Details, "\n")
+		if !strings.Contains(joined, "message cursor is ahead") {
+			t.Errorf("ahead OpenCode watermark details = %v", captureCheck.Details)
+		}
+	})
+
+	t.Run("missing configured Copilot user-data override warns loudly as missing log", func(t *testing.T) {
+		repo, _ := newDoctorFixture(t)
+		missing := filepath.Join(t.TempDir(), "not-mounted-code")
+		opts := baseOpts()
+		opts.CopilotUserDataDirs = []string{missing}
+		report := Doctor(repo, opts)
+		captureCheck := findDoctorCheck(t, report, DoctorCheckCapture)
+		if captureCheck.Status != DoctorStatusWarn || !strings.Contains(captureCheck.Summary, "missing log") {
+			t.Errorf("missing override check = %q (%q)", captureCheck.Status, captureCheck.Summary)
+		}
+		joined := strings.Join(captureCheck.Details, "\n")
+		if !strings.Contains(joined, "configured VS Code user-data override missing") {
+			t.Errorf("missing override details = %v", captureCheck.Details)
+		}
+		if !strings.Contains(captureCheck.Fix, capture.CopilotUserDataDirConfigKey) {
+			t.Errorf("missing override fix = %q", captureCheck.Fix)
+		}
+	})
 }
