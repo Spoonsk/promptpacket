@@ -11,13 +11,13 @@ import (
 )
 
 // TestMain lets the test binary act as a fake stuck `git` executable when it is
-// re-executed with PROMPTRECEIPTS_GITUTIL_TEST_HELPER=stuck (cross-platform,
+// re-executed with PROMPTPACKET_GITUTIL_TEST_HELPER=stuck (cross-platform,
 // no shell wrapper needed). It writes a marker proving it started, then sleeps
 // long enough that only a real exec.CommandContext cancellation can make the
 // caller return promptly.
 func TestMain(m *testing.M) {
-	if os.Getenv("PROMPTRECEIPTS_GITUTIL_TEST_HELPER") == "stuck" {
-		marker := os.Getenv("PROMPTRECEIPTS_GITUTIL_TEST_MARKER")
+	if os.Getenv("PROMPTPACKET_GITUTIL_TEST_HELPER") == "stuck" {
+		marker := os.Getenv("PROMPTPACKET_GITUTIL_TEST_MARKER")
 		if marker != "" {
 			_ = os.WriteFile(marker, []byte("started\n"), 0o644)
 		}
@@ -72,8 +72,8 @@ func TestRunContextKillsStuckGitChild(t *testing.T) {
 	markerDir := t.TempDir()
 	marker := filepath.Join(markerDir, "helper-started")
 	oldPath := os.Getenv("PATH")
-	t.Setenv("PROMPTRECEIPTS_GITUTIL_TEST_HELPER", "stuck")
-	t.Setenv("PROMPTRECEIPTS_GITUTIL_TEST_MARKER", marker)
+	t.Setenv("PROMPTPACKET_GITUTIL_TEST_HELPER", "stuck")
+	t.Setenv("PROMPTPACKET_GITUTIL_TEST_MARKER", marker)
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+oldPath)
 
 	repo := Repo{Root: t.TempDir()}

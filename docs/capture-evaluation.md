@@ -11,7 +11,7 @@ capture slice and live field check are in §15.*
 **Borrow SpecStory's capture layer in-process (behind our internal capture
 interface) as the one integration for all three harnesses** — VS Code
 Copilot (`copilotide`), OpenCode (`opencode`) and Claude Code
-(`claudecode`) — then keep promptreceipts' own per-harness field mappers,
+(`claudecode`) — then keep PromptPacket's own per-harness field mappers,
 capture-time redaction, post-commit hook and git-notes transport.
 
 - **Not Entire.** Its capture is tied to its own agent hooks, its own
@@ -184,7 +184,7 @@ borrowed tool's raw debug/cloud artefacts.
   CLI docs/README/tree. It exports redacted markdown to
   `.specstory/history/` and optionally indexes/searches/syncs to its cloud.
   This fits our transport exactly: our post-commit hook invokes our capture
-  integration, then writes the trailer + note (`refs/notes/promptreceipts`).
+  integration, then writes the trailer + note (`refs/notes/promptpacket`).
   No competing store, no competing trailer.
 - **Entire:** own commit-link model: agent hooks collect session context,
   git hooks add an `Entire-Checkpoint` trailer when a commit is made, and
@@ -498,7 +498,7 @@ Alternatives considered:
    literal/unresolved when unresolved, and maps `promptTokens`/`outputTokens`
    from result metadata when present (usage was previously "none found").
 4. Confirmed (2026-12-28, issue #50): the hook-time override is the local
-   per-clone git config key `promptreceipts.copilotideUserDataDir` (the
+   per-clone git config key `promptpacket.copilotideUserDataDir` (the
    documented `--user-data-dir` style path, optional `copilotide:` prefix);
    mount the host `Code`/user-data directory (parent of `User`) and set it in
    the container clone; missing visibility warns loudly as a missing log. See
@@ -616,7 +616,7 @@ SpecStory name not used in user-facing branding or to imply endorsement.
     a missing path made `capture --dry-run` warn loudly with the config key
     (missing log).
 - **Remote/container:** discovery resolves default OS workspaceStorage and
-  configured `promptreceipts.copilotideUserDataDir` overrides; remote
+  configured `promptpacket.copilotideUserDataDir` overrides; remote
   `vscode-remote://ssh-remote`/`tunnel`/`dev-container` folder URIs use direct
   path or basename matching and local/unmatched visibility without an override
   warns loudly as a missing log. A live Remote-SSH/dev-container run on a

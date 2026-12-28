@@ -1,23 +1,23 @@
-# Example promptreceipts PR comment pipelines (copy and own)
+# Example PromptPacket PR comment pipelines (copy and own)
 
-These are **examples, not installed tooling**. `promptreceipts init` never
+These are **examples, not installed tooling**. `promptpacket init` never
 installs, writes, or manages pipeline files: it wires local git hooks/notes
-config, `.promptreceipts.json` `reviewSkill`, and the review skill only. Copy
+config, `.promptpacket.json` `reviewSkill`, and the review skill only. Copy
 what you need, adapt it to your environment, and own the copies in your
 repository.
 
 | Platform | Example files | Suggested copy destinations |
 | --- | --- | --- |
-| GitHub Actions | `github-actions/promptreceipts-pr-comment.yml`, `github-actions/upsert-pr-comment.py` | `.github/workflows/promptreceipts-pr-comment.yml`, `.github/promptreceipts/upsert-pr-comment.py` |
-| Azure DevOps | `azure-devops/promptreceipts-pr-comment.yml`, `azure-devops/upsert-pr-comment.py` | `azure-pipelines/promptreceipts-pr-comment.yml`, `azure-pipelines/upsert-pr-comment.py` |
+| GitHub Actions | `github-actions/promptpacket-pr-comment.yml`, `github-actions/upsert-pr-comment.py` | `.github/workflows/promptpacket-pr-comment.yml`, `.github/promptpacket/upsert-pr-comment.py` |
+| Azure DevOps | `azure-devops/promptpacket-pr-comment.yml`, `azure-devops/upsert-pr-comment.py` | `azure-pipelines/promptpacket-pr-comment.yml`, `azure-pipelines/upsert-pr-comment.py` |
 
 ## What the examples do
 
 On PR creation/update (GitHub `opened`, `synchronize`, `reopened`; Azure DevOps
 PR build from a Build validation branch policy):
 
-1. **Fetch `refs/notes/promptreceipts` explicitly** with
-   `git fetch --no-tags --force origin "+refs/notes/promptreceipts:refs/notes/promptreceipts"`.
+1. **Fetch `refs/notes/promptpacket` explicitly** with
+   `git fetch --no-tags --force origin "+refs/notes/promptpacket:refs/notes/promptpacket"`.
    Prefixing with `ls-remote --exit-code` lets the pipeline continue when the
    remote has no notes ref yet (rendering the missing-log notice) instead of
    failing. Notes do not travel with normal branch fetches; shallow CI clones
@@ -26,14 +26,14 @@ PR build from a Build validation branch policy):
    `git merge-base <base> <head>` .. `<head>` — GitHub uses the PR event's
    `base.sha`/`head.sha`; Azure DevOps uses the PR target branch and
    `System.PullRequest.SourceCommitId`.
-3. **Call the deterministic CLI**: `promptreceipts extract <range>` produces
-   JSON with `state` = `present`, `empty` or `missing`; `promptreceipts
+3. **Call the deterministic CLI**: `promptpacket extract <range>` produces
+   JSON with `state` = `present`, `empty` or `missing`; `promptpacket
    review-table <range>` renders the prompt/model table and explicit states.
    The examples never supply acceptance criteria or a verdict: pipelines never
    invent criteria, and the table/review is advisory only. Findings identify
    entry type/location only and never quote prompt text or suspected secrets.
 4. **Create or update exactly one PR comment** identified by the hidden marker
-   `<!-- promptreceipts-pr-comment -->`: the helper lists existing comments,
+   `<!-- promptpacket-pr-comment -->`: the helper lists existing comments,
    matches the marker, and updates that comment in place on new commits; it
    creates a comment only when none exists. A missing or empty log renders a
    visible **No prompt log attached** (or empty-log) notice alongside the
@@ -47,15 +47,15 @@ upsert helpers use the Python 3 standard library only.
 
 ## Prerequisites and copy-and-own contract
 
-- **promptreceipts binary:** put a pinned `promptreceipts` binary on `PATH` or
-  set `PROMPTRECEIPTS_BIN` (GitHub workflow env / Azure Pipelines variable).
+- **PromptPacket binary:** put a pinned `promptpacket` binary on `PATH` or
+  set `PROMPTPACKET_BIN` (GitHub workflow env / Azure Pipelines variable).
   The examples do not download or install it; build from source or provision a
   pinned release according to your repository's pinning rules. Re-provision if
   the binary moves or is upgraded.
 - **Python 3**, `git` and `bash` are used by the steps on the hosted Ubuntu
   agents; the helpers need only Python's standard library (no pip packages).
-- **Notes must be pushed:** authors or CI must push `refs/notes/promptreceipts`
-  (the `promptreceipts init` pre-push helper does this alongside branch
+- **Notes must be pushed:** authors or CI must push `refs/notes/promptpacket`
+  (the `promptpacket init` pre-push helper does this alongside branch
   pushes). The pipeline fetches that ref; it never creates notes.
 - **Do not edit the marker** in your copy: changing it would create a second
   comment instead of updating the existing one.
@@ -69,13 +69,13 @@ upsert helpers use the Python 3 standard library only.
 
 ### GitHub Actions copy steps
 
-1. Copy `github-actions/promptreceipts-pr-comment.yml` to
-   `.github/workflows/promptreceipts-pr-comment.yml`.
+1. Copy `github-actions/promptpacket-pr-comment.yml` to
+   `.github/workflows/promptpacket-pr-comment.yml`.
 2. Copy `github-actions/upsert-pr-comment.py` to
-   `.github/promptreceipts/upsert-pr-comment.py` (or update
-   `PROMPTRECEIPTS_COMMENT_SCRIPT` in the workflow).
-3. Provision the `promptreceipts` binary on the runner or set
-   `PROMPTRECEIPTS_BIN`.
+   `.github/promptpacket/upsert-pr-comment.py` (or update
+   `PROMPTPACKET_COMMENT_SCRIPT` in the workflow).
+3. Provision the `promptpacket` binary on the runner or set
+   `PROMPTPACKET_BIN`.
 4. Open a PR: the workflow requests `contents: read` and `pull-requests: write`,
    which is enough for the built-in `GITHUB_TOKEN` to upsert one PR comment.
    On public repositories, pull requests from forks receive a read-only
@@ -85,8 +85,8 @@ upsert helpers use the Python 3 standard library only.
 
 ### Azure DevOps copy steps
 
-1. Copy `azure-devops/promptreceipts-pr-comment.yml` to
-   `azure-pipelines/promptreceipts-pr-comment.yml` and
+1. Copy `azure-devops/promptpacket-pr-comment.yml` to
+   `azure-pipelines/promptpacket-pr-comment.yml` and
    `azure-devops/upsert-pr-comment.py` to
    `azure-pipelines/upsert-pr-comment.py` in your repository.
 2. Create a pipeline that points at that YAML file. For **Azure Repos Git**,
@@ -101,9 +101,9 @@ upsert helpers use the Python 3 standard library only.
    project **Build Service** identity permission to contribute to pull requests
    (Repos > Repositories > Permissions or project-level permissions); otherwise
    the REST call returns 403.
-4. Provision the `promptreceipts` binary on the agent or set the
-   `PROMPTRECEIPTS_BIN` pipeline variable. If you move the helper, update the
-   helper path in the last step (or set a `PROMPTRECEIPTS_COMMENT_SCRIPT`
+4. Provision the `promptpacket` binary on the agent or set the
+   `PROMPTPACKET_BIN` pipeline variable. If you move the helper, update the
+   helper path in the last step (or set a `PROMPTPACKET_COMMENT_SCRIPT`
    pipeline variable). The example runs on `ubuntu-latest` with
    `checkout: self` (`fetchDepth: 0`, `persistCredentials: true`) and checks
    out the PR merge commit; the range step derives the source commit and
@@ -124,7 +124,7 @@ your team. To check for upstream changes:
 - Read the diff and merge relevant changes through a reviewed PR. The hidden
   marker is stable, so an upgraded copy keeps updating the same PR comment in
   place.
-- Running `promptreceipts init` will never add, update or remove your pipeline
+- Running `promptpacket init` will never add, update or remove your pipeline
   files; example upgrades are always manual and owned by your team.
 
 ## Manual test checklist and live-platform limitations
@@ -138,9 +138,9 @@ a live GitHub Actions or Azure DevOps pipeline.
 
 ### GitHub Actions manual test
 
-1. In a test repository or fork with the `promptreceipts` binary provisioned
+1. In a test repository or fork with the `promptpacket` binary provisioned
    (build from source if needed), copy the two files as above. Push a commit
-   with a `refs/notes/promptreceipts` note and open a PR.
+   with a `refs/notes/promptpacket` note and open a PR.
 2. Verify one comment appears with the prompt/model table (criteria marked
    missing, no verdict).
 3. Push another commit (with or without notes) and verify the **same** comment
@@ -170,6 +170,6 @@ a live GitHub Actions or Azure DevOps pipeline.
    job): the marked table comment, in-place update on a new commit (same thread,
    no duplicate marker), and the explicit **No prompt log attached** notice were
    verified. If your project has no hosted parallel job, adapt `pool` and
-   provision a binary for that agent's OS; otherwise provision `promptreceipts`
-   on the hosted Ubuntu agent or set the `PROMPTRECEIPTS_BIN` pipeline variable.
+   provision a binary for that agent's OS; otherwise provision `promptpacket`
+   on the hosted Ubuntu agent or set the `PROMPTPACKET_BIN` pipeline variable.
    Confirm the workflow on your test PR before relying on it.

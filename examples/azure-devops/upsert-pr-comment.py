@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Create or update the single promptreceipts PR comment on Azure DevOps.
+"""Create or update the single promptpacket PR comment on Azure DevOps.
 
 Copy-and-own example, Python 3 standard library only. Credentials come from
 the pipeline's own System.AccessToken (SYSTEM_ACCESSTOKEN); no server or
 webhook auth.
 
 Inputs:
-  --extract-json PATH   output of `promptreceipts extract <range>`
-  --body-file PATH      output of `promptreceipts review-table <range>`
+  --extract-json PATH   output of `promptpacket extract <range>`
+  --body-file PATH      output of `promptpacket review-table <range>`
 Environment (populated from Azure Pipelines variables):
   SYSTEM_TEAMFOUNDATIONCOLLECTIONURI  collection URL (fallback SYSTEM_COLLECTIONURI)
   SYSTEM_TEAMPROJECTID / SYSTEM_TEAMPROJECT
@@ -24,24 +24,24 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-MARKER = "<!-- promptreceipts-pr-comment -->"
+MARKER = "<!-- promptpacket-pr-comment -->"
 
 MISSING_NOTICE = (
-    "**No prompt log attached** — no `refs/notes/promptreceipts` note exists for "
+    "**No prompt log attached** — no `refs/notes/promptpacket` note exists for "
     "any commit in this PR range. This is an advisory finding, not a merge "
-    "blocker: check that `promptreceipts init` and capture are working in the "
+    "blocker: check that `promptpacket init` and capture are working in the "
     "author's clone and that the notes ref was pushed."
 )
 
 EMPTY_NOTICE = (
-    "**No prompt entries attached** — a `refs/notes/promptreceipts` note exists "
+    "**No prompt entries attached** — a `refs/notes/promptpacket` note exists "
     "in this PR range but contains zero entries (empty prompt log). This is an "
     "advisory finding, not a merge blocker."
 )
 
 FOOTER = (
     "This comment is updated in place on new commits by the example "
-    "promptreceipts pipeline (advisory only; never blocks a PR and never "
+    "promptpacket pipeline (advisory only; never blocks a PR and never "
     "replaces code review)."
 )
 
@@ -128,7 +128,7 @@ class AzureDevOpsAPI:
         matches = self.find_marker()
         if len(matches) > 1:
             print(
-                "Found %d comments with the promptreceipts marker; updating the first and leaving the others untouched."
+                "Found %d comments with the promptpacket marker; updating the first and leaving the others untouched."
                 % len(matches)
             )
         if matches:
@@ -165,10 +165,10 @@ class AzureDevOpsAPI:
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="Create or update the single marker-identified promptreceipts PR comment."
+        description="Create or update the single marker-identified promptpacket PR comment."
     )
-    parser.add_argument("--extract-json", required=True, help="promptreceipts extract output file")
-    parser.add_argument("--body-file", required=True, help="promptreceipts review-table markdown file")
+    parser.add_argument("--extract-json", required=True, help="promptpacket extract output file")
+    parser.add_argument("--body-file", required=True, help="promptpacket review-table markdown file")
     args = parser.parse_args(argv)
 
     collection_uri = (
@@ -203,7 +203,7 @@ def main(argv=None):
 
     api = AzureDevOpsAPI(collection_uri, project, repository, pull_request_id, token)
     action, location = api.upsert(body)
-    print("promptreceipts PR comment %s (%s)" % (action, location))
+    print("promptpacket PR comment %s (%s)" % (action, location))
     return 0
 
 

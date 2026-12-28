@@ -53,7 +53,7 @@
       "id": "near-misses/public-url/docs-and-dns",
       "category": "near-misses/public-url",
       "description": "Public documentation URLs and a public DNS address: should stay untouched, and over-redaction would still be acceptable loss.",
-      "prompt": "See https://example.com/docs/redaction?page=2 and https://github.com/Spoonsk/promptreceipts (public DNS 8.8.8.8) for the example docs.",
+      "prompt": "See https://example.com/docs/redaction?page=2 and https://github.com/Spoonsk/promptpacket (public DNS 8.8.8.8) for the example docs.",
       "acceptableLoss": true
     },
     {

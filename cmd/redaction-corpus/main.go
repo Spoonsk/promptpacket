@@ -16,8 +16,8 @@ import (
 	"io"
 	"os"
 
-	"github.com/Spoonsk/promptreceipts/internal/redaction"
-	"github.com/Spoonsk/promptreceipts/internal/redaction/corpus"
+	"github.com/Spoonsk/promptpacket/internal/redaction"
+	"github.com/Spoonsk/promptpacket/internal/redaction/corpus"
 )
 
 const usage = `Usage:

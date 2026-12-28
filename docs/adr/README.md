@@ -1,6 +1,6 @@
 # Architecture decision records (ADRs)
 
-Promptreceipts records durable, expensive-to-reverse decisions in this
+PromptPacket records durable, expensive-to-reverse decisions in this
 directory. Topic docs (`docs/architecture.md`, `docs/transport.md`,
 `docs/configuration.md`, etc.) describe the detailed behavior and evidence;
 each ADR records the accepted decision and links to those docs rather than
@@ -13,20 +13,21 @@ duplicating them.
 | [0001](0001-single-binary-core-thin-ecosystem-wrappers.md) | Accepted (2026-12-24); amended (2026-12-25) | Single static Go binary core with thin pinned per-ecosystem wrappers; `init` wires wrapper/pin, hooks and config. |
 | [0002](0002-capture-integration.md) | Accepted (2026-12-26); amended (2026-12-28) | Borrow SpecStory providers in-process behind one capture interface; per-harness fallback; image policy, dependency shape and #50 vendored-subset/field adaptation/override/Provider seam and read bounds. |
 | [0003](0003-redaction-security-model-and-immutable-floor.md) | Accepted (2026-12-28); amended (2026-12-28) | Capture-time deterministic redaction, never store raw, aggressive/no quarantine, corpus, immutable built-in floor and additive repo/org/local rule layers; #50 capture-time mapper fail-closed and bounded reasoning-suffix residual. |
-| [0004](0004-prompt-log-schema-and-versioning.md) | Accepted (2026-12-28); amended (2026-12-28) | Entry-level normalized prompt-log schema, D1–D13 decisions, independent per-entry `promptreceipts-log/0.x` versioning and compatibility rules; #50 mapper field results, sparse sequence semantics, Copilot human origin and bounded reasoning suffix residual. |
-| [0005](0005-git-notes-transport-and-commit-path-contract.md) | Accepted (2026-12-28); amended (2026-12-28) | Git-notes transport (`refs/notes/promptreceipts`), warn-only split hooks, spool, rewrite/squash behavior, pollution guards, branch attribution, commit-path timeout/no-network contract; #50 hook-time capture phase, watermark, durable pending merge and honest cooperative timeout/capture-fixture wiring. |
+| [0004](0004-prompt-log-schema-and-versioning.md) | Accepted (2026-12-28); amended (2026-12-28) | Entry-level normalized prompt-log schema, D1–D13 decisions, independent per-entry `promptpacket-log/0.x` versioning and compatibility rules; #50 mapper field results, sparse sequence semantics, Copilot human origin and bounded reasoning suffix residual. |
+| [0005](0005-git-notes-transport-and-commit-path-contract.md) | Accepted (2026-12-28); amended (2026-12-28) | Git-notes transport (`refs/notes/promptpacket`), warn-only split hooks, spool, rewrite/squash behavior, pollution guards, branch attribution, commit-path timeout/no-network contract; #50 hook-time capture phase, watermark, durable pending merge and honest cooperative timeout/capture-fixture wiring. |
 | [0006](0006-advisory-review-model-and-skill-pipeline-split.md) | Accepted (2026-12-28) | Advisory trust-based review, deterministic review table, external criteria only, prompt-injection safety, always-on secret scan, installed skill vs copy-and-own pipelines. |
 | [0007](0007-layered-configuration-and-org-policy.md) | Accepted (2026-12-28); amended (2026-12-28) | Canonical documented behavior settings, default→repo→machine→org-policy bounds/locks precedence, no env overrides, pinned `orgPolicy` fetch/cache and immutable redaction floor; #50 reasoning-tail capture wiring and local Copilot user-data override topology key. |
 | [0008](0008-privacy-visibility-and-network-boundary.md) | Accepted (2026-12-28); amended (2026-12-28) | Repo-reader visibility model, public/unknown-repository acknowledgment lock, pollution exclusions, authorship limitation, no telemetry and enumerated network boundary; #50 capture exclusion and no-analytics vendored subset. |
 | [0009](0009-product-versioning-and-release-process.md) | Accepted (2026-12-28) | One product semver for binary/wrappers/skill, `0.x` policy, tag-as-release strict guardrails, tag-minus-`v` distribution versions, GitHub Releases and checksummed assets. |
 | [0010](0010-notes-retention-keep-forever-default.md) | Accepted (2026-12-28) | Keep notes forever by default; no v1 fetch-side/archive/prune cleanup; reserved `notesRetentionDays=0` and future sequencing/prune constraints. |
 | [0011](0011-strict-parsing-and-value-free-diagnostics.md) | Accepted (2026-12-28) | Strict JSON/input validation everywhere, bounded hardened pointers, and value-free/sanitized errors, warnings, findings and diagnostics. |
-| [0012](0012-testing-and-canary-strategy.md) | Accepted (2026-12-28) | Four-layer testing strategy; fixtures/ephemeral repos/stubbed forge API are the required PR gate; secret-gated live canary is nightly/manual only; token hygiene and cleanup. |
+| [0012](0012-testing-and-canary-strategy.md) | Accepted (2026-12-28); amended (2026-12-28) | Four-layer testing strategy; fixtures/ephemeral repos/stubbed forge API are the required PR gate; secret-gated live canary is nightly/manual only; token hygiene and cleanup. |
 | [0013](0013-init-and-doctor-trust-boundaries.md) | Accepted (2026-12-28); amended (2026-12-28) | `init` idempotence/safety, hook preservation/chaining, warn-only fetch failures; `doctor` read-only default, narrow reversible `--fix`, exit codes and honest deferred checks; #50 capture checks live with generic provider inspection and honest healthy/fix wording. |
+| [0014](0014-promptpacket-product-identity-and-rename.md) | Accepted (2026-12-28) | PromptPacket / `promptpacket` no-dash identity across repo, module, CLI, config/env/notes/schema/trailers, skill, comment marker, canaries and release assets; clean break with no retired-name aliases; next release `v0.2.0`; avoid `PromptPack` alias/tagline. |
 
 ## When to write or update an ADR
 
-Write a new ADR (next number `0014`) or amend an existing ADR **in the same PR**
+Write a new ADR (next number `0015`) or amend an existing ADR **in the same PR**
 when a change introduces or changes an expensive-to-reverse decision. Treat
 this as an acceptance criterion of the issue/PR; do not leave the decision only
 in an issue comment, PR description or scattered topic doc.
@@ -45,7 +46,8 @@ Trigger areas (non-exhaustive):
 - notes/local-log retention or history-rewrite policy (ADR 0010);
 - strict parsing, value-free diagnostics or secret-handling posture (ADR 0011);
 - testing layers, CI gates, live canary or credential policy (ADR 0012);
-- `init` safety/hook chaining or `doctor` diagnostic/repair boundaries (ADR 0013).
+- `init` safety/hook chaining or `doctor` diagnostic/repair boundaries (ADR 0013);
+- product/repository/package identity, canonical identifiers or retired-name compatibility/aliases (ADR 0014).
 
 If it is unclear whether a decision is expensive to reverse, flag it in the
 issue/PR for the maintainer to decide; do not silently skip the ADR step.

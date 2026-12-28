@@ -1,4 +1,4 @@
-// Package skill embeds the promptreceipts review skill payload, renders it
+// Package skill embeds the promptpacket review skill payload, renders it
 // stamped with the product version, and inspects installed copies so `init`
 // can install, update, or preserve locally modified files safely.
 package skill
@@ -11,19 +11,19 @@ import (
 )
 
 // Name is the installed review skill name (directory name and frontmatter name).
-const Name = "promptreceipts-review"
+const Name = "promptpacket-review"
 
 // Embedded management lines. The body hash covers the skill content without
 // these stamp lines, so local edits (including frontmatter edits) are detected.
 const (
-	ManagedMarker     = "<!-- promptreceipts-skill: installed by `promptreceipts init`; managed. Do not edit. -->"
-	versionPrefix     = "<!-- promptreceipts-skill-version: "
-	bodyHashPrefix    = "<!-- promptreceipts-skill-body-sha256: "
+	ManagedMarker     = "<!-- promptpacket-skill: installed by `promptpacket init`; managed. Do not edit. -->"
+	versionPrefix     = "<!-- promptpacket-skill-version: "
+	bodyHashPrefix    = "<!-- promptpacket-skill-body-sha256: "
 	stampLineSuffix   = " -->"
-	skillTemplatePath = "promptreceipts-review/SKILL.md"
+	skillTemplatePath = "promptpacket-review/SKILL.md"
 )
 
-//go:embed promptreceipts-review/SKILL.md
+//go:embed promptpacket-review/SKILL.md
 var skillFS embed.FS
 
 // Harness describes one supported harness skill installation target.

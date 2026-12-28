@@ -8,9 +8,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/Spoonsk/promptreceipts/internal/config"
-	"github.com/Spoonsk/promptreceipts/internal/gitutil"
-	"github.com/Spoonsk/promptreceipts/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/config"
+	"github.com/Spoonsk/promptpacket/internal/gitutil"
+	"github.com/Spoonsk/promptpacket/internal/logschema"
 )
 
 // Log pollution guards (issue #26) run identically in commit-msg and
@@ -23,7 +23,7 @@ import (
 // ExcludeConversationConfigKey is the local per-clone git config key
 // (multivalue) listing `<source>/<id>` conversations the transport must skip
 // and intentionally drop. It is not committable: every clone must set it.
-const ExcludeConversationConfigKey = "promptreceipts.excludeConversation"
+const ExcludeConversationConfigKey = "promptpacket.excludeConversation"
 
 // DefaultStaleWindow is the built-in default attach eligibility window: pending
 // entries older than this are not attached (matching the ~30-day local log
@@ -254,7 +254,7 @@ func loadFilterConfigContext(ctx context.Context, r gitutil.Repo) FilterConfig {
 
 // filterPendingEntries applies the transport pollution filters:
 //
-//  1. locally excluded conversations (`promptreceipts.excludeConversation`) are
+//  1. locally excluded conversations (`promptpacket.excludeConversation`) are
 //     skipped and dropped;
 //  2. entries labelled `promptOrigin: "orchestrator"` are skipped and dropped by
 //     default (only top-level/human prompts attach by default, matching D10);
@@ -329,7 +329,7 @@ func filterWarnings(report FilterReport, cfg FilterConfig) []string {
 		out = append(out, fmt.Sprintf("%s has %d malformed or empty value(s); invalid values were ignored (expected <source>/<id>)", ExcludeConversationConfigKey, cfg.Malformed))
 	}
 	if report.ExcludedEntries > 0 {
-		out = append(out, fmt.Sprintf("promptreceipts.excludeConversation skipped %d pending entries from locally excluded conversation(s) [%s]; excluded entries are intentionally dropped and never attached",
+		out = append(out, fmt.Sprintf("promptpacket.excludeConversation skipped %d pending entries from locally excluded conversation(s) [%s]; excluded entries are intentionally dropped and never attached",
 			report.ExcludedEntries, conversationListLabel(report.ExcludedConversations)))
 	}
 	if report.OrchestratorEntries > 0 {

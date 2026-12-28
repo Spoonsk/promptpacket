@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/Spoonsk/promptreceipts/internal/rulelayers"
+	"github.com/Spoonsk/promptpacket/internal/rulelayers"
 )
 
 // PolicyStatus reports the committed orgPolicy pointer and its per-clone cache
@@ -160,7 +160,7 @@ func Load(opts LoadOptions) Effective {
 	eff.Policy = status
 
 	repoScope := RepoConfigFile
-	machineScope := "machine config promptreceipts/config.json"
+	machineScope := "machine config promptpacket/config.json"
 
 	for _, def := range settingDefs {
 		repoVal, repoHas := repo.Values[def.Key]

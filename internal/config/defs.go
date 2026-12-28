@@ -1,4 +1,4 @@
-// Package config defines the documented promptreceipts behavior settings, their
+// Package config defines the documented promptpacket behavior settings, their
 // defaults, the layered configuration resolution (built-in default -> committed
 // repository config -> per-machine user config -> org policy bounds/locks), the
 // pinned orgPolicy cache reader and the effective-config inspection report.
@@ -31,16 +31,16 @@ const (
 // Config surface paths and formats.
 const (
 	// RepoConfigFile is the committed repository config at the repo root.
-	RepoConfigFile = ".promptreceipts.json"
+	RepoConfigFile = ".promptpacket.json"
 	// MachineConfigSubdir and MachineConfigFileName locate the per-machine
 	// user config under the OS user config directory:
-	// <UserConfigDir>/promptreceipts/config.json (XDG_CONFIG_HOME / AppData).
-	MachineConfigSubdir   = "promptreceipts"
+	// <UserConfigDir>/promptpacket/config.json (XDG_CONFIG_HOME / AppData).
+	MachineConfigSubdir   = "promptpacket"
 	MachineConfigFileName = "config.json"
 	// PolicySchemaVersion is the org policy document schema identifier. It is
 	// optional in the policy document (the example form is {"settings":{...}});
 	// when present it must equal this value.
-	PolicySchemaVersion = "promptreceipts-policy/0.1"
+	PolicySchemaVersion = "promptpacket-policy/0.1"
 	// MaxPolicyFileBytes bounds an org policy file at 1 MiB.
 	MaxPolicyFileBytes = 1 << 20
 )

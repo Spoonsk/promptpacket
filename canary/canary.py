@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Env-driven live forge canary for promptreceipts (issue #11).
+"""Env-driven live forge canary for promptpacket (issue #11).
 
 Python 3 standard library only. The script is deliberately generic and
 maintainer-agnostic: organization/project/repository/credentials come from
@@ -35,7 +35,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-MARKER = "<!-- promptreceipts-pr-comment -->"
+MARKER = "<!-- promptpacket-pr-comment -->"
 
 # Synthetic marker fixture identities. `ses_canary1` is exactly 12 characters so
 # the review-table short conversation label keeps it unchanged.
@@ -57,7 +57,7 @@ ORG_RAW_HIGH = "ORGONLY_FAKE1234567890"
 ORG_RAW_LOW = "ORGONLY_FAKEAAAAAAAA"
 ORG_REDACTED_TOKEN = "[REDACTED:token]"
 
-GIT_NOTE_REF = "refs/notes/promptreceipts"
+GIT_NOTE_REF = "refs/notes/promptpacket"
 
 
 class CanaryError(Exception):
@@ -260,7 +260,7 @@ def credential_helper_main():
     if not host:
         return 0
     try:
-        table = json.loads(os.environ.get("PROMPTRECEIPTS_CANARY_GIT_AUTH_JSON", "") or "{}")
+        table = json.loads(os.environ.get("PROMPTPACKET_CANARY_GIT_AUTH_JSON", "") or "{}")
     except Exception:
         return 0
     for entry in table.get("entries") or []:
@@ -279,11 +279,11 @@ def credential_helper_main():
 def git_env(auth_entries=None):
     env = dict(os.environ)
     # The local debugging rules override must never be load-bearing in a canary.
-    env.pop("PROMPTRECEIPTS_RULES_FILE", None)
-    env.pop("PROMPTRECEIPTS_CANARY_GIT_AUTH_JSON", None)
+    env.pop("PROMPTPACKET_RULES_FILE", None)
+    env.pop("PROMPTPACKET_CANARY_GIT_AUTH_JSON", None)
     env["GIT_TERMINAL_PROMPT"] = "0"
     # Canary pushes branches/notes explicitly; suppress the hook's nested push.
-    env["PROMPTRECEIPTS_PRE_PUSH_ACTIVE"] = "1"
+    env["PROMPTPACKET_PRE_PUSH_ACTIVE"] = "1"
     if not auth_entries:
         return env
     entries = []
@@ -292,7 +292,7 @@ def git_env(auth_entries=None):
             entries.append({"host": host.lower(), "username": username, "token": token})
     if not entries:
         return env
-    env["PROMPTRECEIPTS_CANARY_GIT_AUTH_JSON"] = json.dumps({"entries": entries})
+    env["PROMPTPACKET_CANARY_GIT_AUTH_JSON"] = json.dumps({"entries": entries})
     try:
         count = int(env.get("GIT_CONFIG_COUNT", "0") or "0")
     except ValueError:
@@ -343,66 +343,66 @@ class Settings:
 
 
 def load_settings():
-    forge = env_str("PROMPTRECEIPTS_CANARY_FORGE").lower()
+    forge = env_str("PROMPTPACKET_CANARY_FORGE").lower()
     if not forge:
-        raise SkipCanary("PROMPTRECEIPTS_CANARY_FORGE is not set (github or azuredevops)")
+        raise SkipCanary("PROMPTPACKET_CANARY_FORGE is not set (github or azuredevops)")
     if forge not in ("github", "azuredevops"):
-        raise ConfigError("unsupported PROMPTRECEIPTS_CANARY_FORGE value; expected 'github' or 'azuredevops'")
+        raise ConfigError("unsupported PROMPTPACKET_CANARY_FORGE value; expected 'github' or 'azuredevops'")
 
     settings = Settings()
     settings.forge = forge
-    settings.poll_timeout = parse_positive_seconds("PROMPTRECEIPTS_CANARY_POLL_TIMEOUT", 300.0)
-    settings.poll_interval = parse_positive_seconds("PROMPTRECEIPTS_CANARY_POLL_INTERVAL", 5.0)
-    settings.bin_env = env_str("PROMPTRECEIPTS_BIN") or "promptreceipts"
+    settings.poll_timeout = parse_positive_seconds("PROMPTPACKET_CANARY_POLL_TIMEOUT", 300.0)
+    settings.poll_interval = parse_positive_seconds("PROMPTPACKET_CANARY_POLL_INTERVAL", 5.0)
+    settings.bin_env = env_str("PROMPTPACKET_BIN") or "promptpacket"
 
     if forge == "github":
-        repository = env_str("PROMPTRECEIPTS_CANARY_GITHUB_REPOSITORY")
-        token = env_str("PROMPTRECEIPTS_CANARY_GITHUB_TOKEN")
+        repository = env_str("PROMPTPACKET_CANARY_GITHUB_REPOSITORY")
+        token = env_str("PROMPTPACKET_CANARY_GITHUB_TOKEN")
         register_secret(token)
         missing = []
         if not repository:
-            missing.append("PROMPTRECEIPTS_CANARY_GITHUB_REPOSITORY")
+            missing.append("PROMPTPACKET_CANARY_GITHUB_REPOSITORY")
         if not token:
-            missing.append("PROMPTRECEIPTS_CANARY_GITHUB_TOKEN")
+            missing.append("PROMPTPACKET_CANARY_GITHUB_TOKEN")
         if missing:
             raise SkipCanary("GitHub canary environment is not configured; missing " + ", ".join(missing))
-        owner, repo = parse_repo_slug(repository, "PROMPTRECEIPTS_CANARY_GITHUB_REPOSITORY")
-        api_url = (env_str("PROMPTRECEIPTS_CANARY_GITHUB_API_URL") or "https://api.github.com").rstrip("/")
-        validate_source_value(api_url, "PROMPTRECEIPTS_CANARY_GITHUB_API_URL")
+        owner, repo = parse_repo_slug(repository, "PROMPTPACKET_CANARY_GITHUB_REPOSITORY")
+        api_url = (env_str("PROMPTPACKET_CANARY_GITHUB_API_URL") or "https://api.github.com").rstrip("/")
+        validate_source_value(api_url, "PROMPTPACKET_CANARY_GITHUB_API_URL")
         if "://" not in api_url or source_scheme(api_url) not in ("http", "https") or not source_host(api_url):
-            raise ConfigError("PROMPTRECEIPTS_CANARY_GITHUB_API_URL must be an http(s) URL with a host")
-        git_url = env_str("PROMPTRECEIPTS_CANARY_GITHUB_GIT_URL") or ("https://github.com/%s.git" % repository)
-        validate_source_value(git_url, "PROMPTRECEIPTS_CANARY_GITHUB_GIT_URL")
+            raise ConfigError("PROMPTPACKET_CANARY_GITHUB_API_URL must be an http(s) URL with a host")
+        git_url = env_str("PROMPTPACKET_CANARY_GITHUB_GIT_URL") or ("https://github.com/%s.git" % repository)
+        validate_source_value(git_url, "PROMPTPACKET_CANARY_GITHUB_GIT_URL")
         settings.repository = repository
         settings.owner = owner
         settings.repo = repo
         settings.token = token
         settings.api_url = api_url
         settings.git_url = git_url
-        settings.base_branch = env_str("PROMPTRECEIPTS_CANARY_GITHUB_BASE_BRANCH") or "main"
+        settings.base_branch = env_str("PROMPTPACKET_CANARY_GITHUB_BASE_BRANCH") or "main"
         return settings
 
-    organization = env_str("PROMPTRECEIPTS_CANARY_ADO_ORGANIZATION")
-    project = env_str("PROMPTRECEIPTS_CANARY_ADO_PROJECT")
-    repository = env_str("PROMPTRECEIPTS_CANARY_ADO_REPOSITORY")
-    pat = env_str("PROMPTRECEIPTS_CANARY_ADO_PAT")
+    organization = env_str("PROMPTPACKET_CANARY_ADO_ORGANIZATION")
+    project = env_str("PROMPTPACKET_CANARY_ADO_PROJECT")
+    repository = env_str("PROMPTPACKET_CANARY_ADO_REPOSITORY")
+    pat = env_str("PROMPTPACKET_CANARY_ADO_PAT")
     register_secret(pat)
     missing = []
     if not organization:
-        missing.append("PROMPTRECEIPTS_CANARY_ADO_ORGANIZATION")
+        missing.append("PROMPTPACKET_CANARY_ADO_ORGANIZATION")
     if not project:
-        missing.append("PROMPTRECEIPTS_CANARY_ADO_PROJECT")
+        missing.append("PROMPTPACKET_CANARY_ADO_PROJECT")
     if not repository:
-        missing.append("PROMPTRECEIPTS_CANARY_ADO_REPOSITORY")
+        missing.append("PROMPTPACKET_CANARY_ADO_REPOSITORY")
     if not pat:
-        missing.append("PROMPTRECEIPTS_CANARY_ADO_PAT")
+        missing.append("PROMPTPACKET_CANARY_ADO_PAT")
     if missing:
         raise SkipCanary("Azure DevOps canary environment is not configured; missing " + ", ".join(missing))
-    collection_uri = (env_str("PROMPTRECEIPTS_CANARY_ADO_COLLECTION_URI") or ("https://dev.azure.com/%s" % organization)).rstrip("/")
-    validate_source_value(collection_uri, "PROMPTRECEIPTS_CANARY_ADO_COLLECTION_URI")
+    collection_uri = (env_str("PROMPTPACKET_CANARY_ADO_COLLECTION_URI") or ("https://dev.azure.com/%s" % organization)).rstrip("/")
+    validate_source_value(collection_uri, "PROMPTPACKET_CANARY_ADO_COLLECTION_URI")
     if "://" not in collection_uri or source_scheme(collection_uri) not in ("http", "https") or not source_host(collection_uri):
-        raise ConfigError("PROMPTRECEIPTS_CANARY_ADO_COLLECTION_URI must be an http(s) URL with a host")
-    git_url = env_str("PROMPTRECEIPTS_CANARY_ADO_GIT_URL") or (
+        raise ConfigError("PROMPTPACKET_CANARY_ADO_COLLECTION_URI must be an http(s) URL with a host")
+    git_url = env_str("PROMPTPACKET_CANARY_ADO_GIT_URL") or (
         "https://dev.azure.com/%s/%s/_git/%s"
         % (
             urllib.parse.quote(organization, safe=""),
@@ -410,14 +410,14 @@ def load_settings():
             urllib.parse.quote(repository, safe=""),
         )
     )
-    validate_source_value(git_url, "PROMPTRECEIPTS_CANARY_ADO_GIT_URL")
+    validate_source_value(git_url, "PROMPTPACKET_CANARY_ADO_GIT_URL")
     settings.organization = organization
     settings.project = project
     settings.repository = repository
     settings.pat = pat
     settings.collection_uri = collection_uri
     settings.git_url = git_url
-    settings.base_branch = env_str("PROMPTRECEIPTS_CANARY_ADO_BASE_BRANCH") or "main"
+    settings.base_branch = env_str("PROMPTPACKET_CANARY_ADO_BASE_BRANCH") or "main"
     return settings
 
 
@@ -440,7 +440,7 @@ def ado_repo_api(settings):
 def api_headers(settings):
     headers = {
         "Accept": "application/json",
-        "User-Agent": "promptreceipts-canary",
+        "User-Agent": "promptpacket-canary",
     }
     if settings.forge == "github":
         headers["Accept"] = "application/vnd.github+json"
@@ -461,7 +461,7 @@ def github_credential_error(detail):
 def ado_credential_error(detail):
     return CredentialError(
         "Azure DevOps PAT is expired or invalid (%s); this is a credential problem, not a tool regression. "
-        "Rotate the PAT secret (PROMPTRECEIPTS_CANARY_ADO_PAT) and re-run." % detail
+        "Rotate the PAT secret (PROMPTPACKET_CANARY_ADO_PAT) and re-run." % detail
     )
 
 
@@ -554,44 +554,44 @@ class OrgRules:
 
 
 def resolve_org_rules(settings, workdir):
-    source_override = env_str("PROMPTRECEIPTS_CANARY_ORG_RULES_SOURCE")
-    repository = env_str("PROMPTRECEIPTS_CANARY_ORG_RULES_REPOSITORY")
-    path = env_str("PROMPTRECEIPTS_CANARY_ORG_RULES_PATH") or "rules.json"
-    token = env_str("PROMPTRECEIPTS_CANARY_ORG_RULES_TOKEN") or env_str("PROMPTRECEIPTS_CANARY_GITHUB_TOKEN")
+    source_override = env_str("PROMPTPACKET_CANARY_ORG_RULES_SOURCE")
+    repository = env_str("PROMPTPACKET_CANARY_ORG_RULES_REPOSITORY")
+    path = env_str("PROMPTPACKET_CANARY_ORG_RULES_PATH") or "rules.json"
+    token = env_str("PROMPTPACKET_CANARY_ORG_RULES_TOKEN") or env_str("PROMPTPACKET_CANARY_GITHUB_TOKEN")
     register_secret(token)
 
     if source_override:
-        validate_source_value(source_override, "PROMPTRECEIPTS_CANARY_ORG_RULES_SOURCE")
+        validate_source_value(source_override, "PROMPTPACKET_CANARY_ORG_RULES_SOURCE")
         source = canonicalize_local_source(source_override) if is_local_source(source_override) else source_override
         from_override = True
     elif repository:
-        validate_source_value("https://github.com/" + repository + ".git", "PROMPTRECEIPTS_CANARY_ORG_RULES_REPOSITORY")
+        validate_source_value("https://github.com/" + repository + ".git", "PROMPTPACKET_CANARY_ORG_RULES_REPOSITORY")
         parts = repository.split("/")
         if len(parts) != 2 or not parts[0] or not parts[1]:
-            raise ConfigError("PROMPTRECEIPTS_CANARY_ORG_RULES_REPOSITORY must be owner/repo")
+            raise ConfigError("PROMPTPACKET_CANARY_ORG_RULES_REPOSITORY must be owner/repo")
         source = "https://github.com/%s.git" % repository
         from_override = False
     else:
-        return None, "PROMPTRECEIPTS_CANARY_ORG_RULES_REPOSITORY/SOURCE is not configured"
+        return None, "PROMPTPACKET_CANARY_ORG_RULES_REPOSITORY/SOURCE is not configured"
 
     if source_scheme(source) in ("http", "https") and not token:
-        return None, "PROMPTRECEIPTS_CANARY_ORG_RULES_TOKEN is not configured"
+        return None, "PROMPTPACKET_CANARY_ORG_RULES_TOKEN is not configured"
 
     commit_override = ""
     sha_override = ""
     if from_override:
-        commit_override = env_str("PROMPTRECEIPTS_CANARY_ORG_RULES_COMMIT")
-        sha_override = env_str("PROMPTRECEIPTS_CANARY_ORG_RULES_SHA256")
+        commit_override = env_str("PROMPTPACKET_CANARY_ORG_RULES_COMMIT")
+        sha_override = env_str("PROMPTPACKET_CANARY_ORG_RULES_SHA256")
         if commit_override and not re.fullmatch(r"[0-9a-f]{40}", commit_override):
             raise ConfigError(
-                "PROMPTRECEIPTS_CANARY_ORG_RULES_COMMIT must be a full 40-character lowercase hex commit SHA"
+                "PROMPTPACKET_CANARY_ORG_RULES_COMMIT must be a full 40-character lowercase hex commit SHA"
             )
         if sha_override:
             if re.fullmatch(r"[0-9a-f]{64}", sha_override):
                 sha_override = "sha256:" + sha_override
             if not re.fullmatch(r"sha256:[0-9a-f]{64}", sha_override):
                 raise ConfigError(
-                    "PROMPTRECEIPTS_CANARY_ORG_RULES_SHA256 must be sha256:<64 lowercase hex characters>"
+                    "PROMPTPACKET_CANARY_ORG_RULES_SHA256 must be sha256:<64 lowercase hex characters>"
                 )
 
     auth = org_auth_entries(source, token)
@@ -647,7 +647,7 @@ def resolve_org_pin(workdir, source, path, commit_override, sha_override, auth):
     if sha_override:
         if sha_override != computed:
             raise ConfigError(
-                "PROMPTRECEIPTS_CANARY_ORG_RULES_SHA256 override does not match the file digest at the pinned commit"
+                "PROMPTPACKET_CANARY_ORG_RULES_SHA256 override does not match the file digest at the pinned commit"
             )
         sha = sha_override
     else:
@@ -674,15 +674,15 @@ def init_display_name(settings, clone_dir):
 
 
 def resolve_binary(settings):
-    candidate = settings.bin_env or "promptreceipts"
+    candidate = settings.bin_env or "promptpacket"
     if os.path.dirname(candidate):
         path = os.path.abspath(candidate)
         if not os.path.isfile(path):
-            raise CanaryError("promptreceipts binary not found at PROMPTRECEIPTS_BIN")
+            raise CanaryError("promptpacket binary not found at PROMPTPACKET_BIN")
         return path
     found = shutil.which(candidate)
     if not found:
-        raise CanaryError("promptreceipts binary not found on PATH (set PROMPTRECEIPTS_BIN)")
+        raise CanaryError("promptpacket binary not found on PATH (set PROMPTPACKET_BIN)")
     return os.path.abspath(found)
 
 
@@ -705,7 +705,7 @@ def clone_target(settings, workdir, clone_dir, auth):
         cwd=workdir,
         auth_entries=auth,
     )
-    for key, value in (("user.name", "promptreceipts canary"), ("user.email", "canary@example.invalid"), ("commit.gpgsign", "false")):
+    for key, value in (("user.name", "promptpacket canary"), ("user.email", "canary@example.invalid"), ("commit.gpgsign", "false")):
         run_git(["config", key, value], cwd=clone_dir, auth_entries=auth)
 
 
@@ -752,7 +752,7 @@ def synthetic_entry(prompt):
     # window never turns the canary fixture into a time bomb.
     recent = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() - 3600))
     return {
-        "schemaVersion": "promptreceipts-log/0.2",
+        "schemaVersion": "promptpacket-log/0.2",
         "entryId": "canary-entry-1",
         "conversation": {"source": CONVERSATION_SOURCE, "id": CONVERSATION_ID},
         "sequence": 1,
@@ -783,17 +783,17 @@ def stage_and_commit(clone_dir, auth, files_to_add, message):
     return sha
 
 
-def write_promptreceipts_config_preserving(root, org, bad_commit=None):
-    path = os.path.join(root, ".promptreceipts.json")
+def write_promptpacket_config_preserving(root, org, bad_commit=None):
+    path = os.path.join(root, ".promptpacket.json")
     data = {}
     if os.path.exists(path):
         try:
             with open(path, "r", encoding="utf-8") as handle:
                 existing = json.load(handle)
         except Exception:
-            raise CanaryError(".promptreceipts.json in the canary target repository is not valid JSON")
+            raise CanaryError(".promptpacket.json in the canary target repository is not valid JSON")
         if not isinstance(existing, dict):
-            raise CanaryError(".promptreceipts.json in the canary target repository must be a JSON object")
+            raise CanaryError(".promptpacket.json in the canary target repository must be a JSON object")
         data.update(existing)
     data["orgRules"] = {
         "source": org.source,
@@ -830,16 +830,16 @@ def scenario_org(state, org):
     clone_dir = state.clone_dir
     org_auth = org_auth_entries(org.source, org.token)
 
-    write_promptreceipts_config_preserving(clone_dir, org)
+    write_promptpacket_config_preserving(clone_dir, org)
     code, stdout, stderr = run_init_in_clone(settings, clone_dir, org_auth)
     combined = stdout + "\n" + stderr
     if code != 0:
-        raise CanaryError("promptreceipts init failed in the org-rules canary clone (exit %d): %s" % (code, sanitize(combined)[:300]))
+        raise CanaryError("promptpacket init failed in the org-rules canary clone (exit %d): %s" % (code, sanitize(combined)[:300]))
     if "ORG REDACTION RULES ARE NOT IN FORCE" in combined:
-        raise CanaryError("promptreceipts init warned that org redaction rules are not in force in the success scenario")
+        raise CanaryError("promptpacket init warned that org redaction rules are not in force in the success scenario")
     common = git_dir_absolute(clone_dir, auth)
-    cache_rules = os.path.join(common, "promptreceipts", "org-rules.json")
-    cache_meta = os.path.join(common, "promptreceipts", "org-rules.meta.json")
+    cache_rules = os.path.join(common, "promptpacket", "org-rules.json")
+    cache_meta = os.path.join(common, "promptpacket", "org-rules.meta.json")
     if not os.path.isfile(cache_rules) or not os.path.isfile(cache_meta):
         raise CanaryError("org rules cache was not installed by init in the success scenario")
     with open(cache_rules, "rb") as handle:
@@ -851,21 +851,21 @@ def scenario_org(state, org):
         "Synthetic fake canary prompt for org rules: use %s and %s in the synthetic fixture."
         % (ORG_RAW_HIGH, ORG_RAW_LOW)
     )
-    pending_dir = os.path.join(common, "promptreceipts")
+    pending_dir = os.path.join(common, "promptpacket")
     os.makedirs(pending_dir, exist_ok=True)
     write_file(os.path.join(pending_dir, "pending.json"), encode_note([synthetic_entry(prompt)]))
 
     sha = stage_and_commit(
         clone_dir,
         auth,
-        [".promptreceipts.json"],
+        [".promptpacket.json"],
         "Synthetic canary org-rules fixture commit",
     )
     state.created_commits.append(sha)
 
     note = git_text(["notes", "--ref", GIT_NOTE_REF, "show", sha], cwd=clone_dir, auth_entries=auth, check=False)
     if not note:
-        raise CanaryError("org-rules canary commit did not get a promptreceipts note from the installed hooks")
+        raise CanaryError("org-rules canary commit did not get a promptpacket note from the installed hooks")
     if ORG_RAW_HIGH in note or ORG_RAW_LOW in note:
         raise CanaryError("org-rules canary note contains a raw synthetic org token marker (redaction missed)")
     if ORG_REDACTED_TOKEN not in note:
@@ -885,21 +885,21 @@ def run_bad_pin_scenario(state, org):
     bad_root = os.path.join(state.workdir, "badpin")
     clone_target(settings, state.workdir, bad_root, state.auth)
     bad_commit = "0" * 40
-    write_promptreceipts_config_preserving(bad_root, org, bad_commit=bad_commit)
+    write_promptpacket_config_preserving(bad_root, org, bad_commit=bad_commit)
     org_auth = org_auth_entries(org.source, org.token)
     code, stdout, stderr = run_init_in_clone(settings, bad_root, org_auth)
     combined = stdout + "\n" + stderr
     if code != 0:
         raise CanaryError(
-            "promptreceipts init in the bad-pin scenario must stay warn-only exit 0, got exit %d" % code
+            "promptpacket init in the bad-pin scenario must stay warn-only exit 0, got exit %d" % code
         )
     if "ORG REDACTION RULES ARE NOT IN FORCE" not in combined:
         raise CanaryError(
-            "promptreceipts init in the bad-pin scenario did not warn loudly (ORG REDACTION RULES ARE NOT IN FORCE missing)"
+            "promptpacket init in the bad-pin scenario did not warn loudly (ORG REDACTION RULES ARE NOT IN FORCE missing)"
         )
     common = git_dir_absolute(bad_root, state.auth)
     for name in ("org-rules.json", "org-rules.meta.json"):
-        if os.path.exists(os.path.join(common, "promptreceipts", name)):
+        if os.path.exists(os.path.join(common, "promptpacket", name)):
             raise CanaryError("bad-pin scenario installed an org rules cache entry despite the stale pin")
 
 
@@ -908,7 +908,7 @@ def scenario_basic(state):
     clone_dir = state.clone_dir
     write_file(
         os.path.join(clone_dir, "canary-fixture.txt"),
-        "Synthetic fake canary fixture for promptreceipts integration testing (never real data).\n",
+        "Synthetic fake canary fixture for promptpacket integration testing (never real data).\n",
     )
     sha = stage_and_commit(
         clone_dir,
@@ -953,7 +953,7 @@ def create_pr(state):
     settings = state.settings
     title = "Synthetic canary PR (fake prompt fixture)"
     body = (
-        "Synthetic canary fixture opened by promptreceipts canary integration testing; "
+        "Synthetic canary fixture opened by promptpacket canary integration testing; "
         "safe to close and delete. Never real data."
     )
     if settings.forge == "github":
@@ -1034,7 +1034,7 @@ def ado_marker_comments(settings, pr_id):
 def verify_pr_comment(body, org_expected):
     required = [
         MARKER,
-        "# promptreceipts review table",
+        "# promptpacket review table",
         "Log state: **present**",
         CONVERSATION_LABEL,
         MODEL_LABEL,
@@ -1065,14 +1065,14 @@ def poll_for_comment(state):
             matches = ado_marker_comments(settings, state.pr_id)
         if len(matches) > 1:
             raise CanaryError(
-                "PR comment assertion failed: expected exactly one comment with the promptreceipts marker, found %d"
+                "PR comment assertion failed: expected exactly one comment with the promptpacket marker, found %d"
                 % len(matches)
             )
         if len(matches) == 1:
             verify_pr_comment(matches[0], state.org_expected)
             return
         if time.monotonic() >= deadline:
-            raise CanaryError("timed out waiting for the promptreceipts PR comment marker")
+            raise CanaryError("timed out waiting for the promptpacket PR comment marker")
         time.sleep(settings.poll_interval)
 
 
@@ -1187,7 +1187,7 @@ def rmtree_force(path):
 
 def run_canary(settings):
     preflight(settings)
-    workdir = tempfile.mkdtemp(prefix="promptreceipts-canary-")
+    workdir = tempfile.mkdtemp(prefix="promptpacket-canary-")
     state = State(settings, workdir)
     cleanup_errors = []
     try:

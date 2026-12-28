@@ -2,7 +2,7 @@
 // borrow-backed harness providers (OpenCode and VS Code/Copilot). It reads
 // persisted local session data at hook time, normalizes it into an in-memory
 // session contract, applies our own capture-time redaction, maps entries to the
-// promptreceipts-log/0.2 schema, and appends newly captured entries to the
+// promptpacket-log/0.2 schema, and appends newly captured entries to the
 // per-worktree pending spool. Raw prompts exist only in memory; nothing in this
 // package writes raw prompt, reasoning or tool output to disk, logs or tests.
 package capture
@@ -12,9 +12,9 @@ import (
 	"encoding/json"
 	"time"
 
-	"github.com/Spoonsk/promptreceipts/internal/gitutil"
-	"github.com/Spoonsk/promptreceipts/internal/logschema"
-	"github.com/Spoonsk/promptreceipts/internal/redaction"
+	"github.com/Spoonsk/promptpacket/internal/gitutil"
+	"github.com/Spoonsk/promptpacket/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/redaction"
 )
 
 // Conversation source identifiers written into logschema.Conversation.Source
@@ -31,8 +31,8 @@ const (
 // dev-container mounts where default OS discovery cannot see the host IDE
 // storage. Values may optionally be prefixed with "copilotide:" (matching the
 // SpecStory --user-data-dir convention). It is local config, like
-// promptreceipts.excludeConversation, and never committed.
-const CopilotUserDataDirConfigKey = "promptreceipts.copilotideUserDataDir"
+// promptpacket.excludeConversation, and never committed.
+const CopilotUserDataDirConfigKey = "promptpacket.copilotideUserDataDir"
 
 // PromptOrigin values exposed by the source or inferred from the harness's
 // conversation model. Capture emits human prompts by default; orchestrator

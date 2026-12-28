@@ -77,7 +77,7 @@ for known-format detection). Explicitly:
   directly for known-format detection. Never trust the borrowed layer alone
   and never write its intermediate markdown/raw artefacts into the repo.
 - **Transport:** unchanged — post-commit hook, trailer identifiers, git
-  notes (`refs/notes/promptreceipts`); SpecStory has no competing transport.
+  notes (`refs/notes/promptpacket`); SpecStory has no competing transport.
 - **Hook-time sync over watch:** read persisted session data at hook time
   (stateless, no daemon); accept that a commit made mid-turn may miss the
   latest turn until the next commit, reported as a missing-log finding.
@@ -170,7 +170,7 @@ for known-format detection). Explicitly:
   child sessions (`parent_id`) are classified orchestrator and excluded (no
   opt-in added here; follow-up ADR issue).
 - **Remote-SSH / dev-container override:** hooks and `doctor` honor the local
-  per-clone git config key `promptreceipts.copilotideUserDataDir` (path or
+  per-clone git config key `promptpacket.copilotideUserDataDir` (path or
   `copilotide:<path>`, the IDE user-data dir parent of `User` whose
   `User/workspaceStorage` is read) so a container can mount host VS Code
   storage; missing/unreadable overrides or invisible storage in a remote

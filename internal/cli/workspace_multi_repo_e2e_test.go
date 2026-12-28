@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Spoonsk/promptreceipts/internal/logschema"
-	"github.com/Spoonsk/promptreceipts/internal/transport"
+	"github.com/Spoonsk/promptpacket/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/transport"
 )
 
 // newSiblingRepo initializes a repository at an explicit path so two repos can
@@ -119,14 +119,14 @@ func TestE2EMultiRepoWorkspaceIsolation(t *testing.T) {
 	if pushA.code != 0 {
 		t.Fatalf("repo A push failed (code %d): %s", pushA.code, pushA.stderr)
 	}
-	if strings.Contains(pushA.stderr, "failed to push refs/notes/promptreceipts") {
+	if strings.Contains(pushA.stderr, "failed to push refs/notes/promptpacket") {
 		t.Errorf("repo A pre-push notes warning:\n%s", pushA.stderr)
 	}
 	pushB := repoB.gitRes("push", "-q", "origin", "main")
 	if pushB.code != 0 {
 		t.Fatalf("repo B push failed (code %d): %s", pushB.code, pushB.stderr)
 	}
-	if strings.Contains(pushB.stderr, "failed to push refs/notes/promptreceipts") {
+	if strings.Contains(pushB.stderr, "failed to push refs/notes/promptpacket") {
 		t.Errorf("repo B pre-push notes warning:\n%s", pushB.stderr)
 	}
 

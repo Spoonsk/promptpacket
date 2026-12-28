@@ -19,7 +19,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/Spoonsk/promptreceipts/internal/redaction"
+	"github.com/Spoonsk/promptpacket/internal/redaction"
 )
 
 //go:embed cases/*.json
@@ -512,7 +512,7 @@ func WriteReport(w io.Writer, report Report) error {
 		catWidth = nmWidth
 	}
 
-	fmt.Fprintln(&b, "promptreceipts redaction corpus report")
+	fmt.Fprintln(&b, "promptpacket redaction corpus report")
 	fmt.Fprintln(&b, "")
 	fmt.Fprintf(&b, "Secret-bearing cases: %d in %d categories\n", report.SecretCases, len(report.Categories))
 	fmt.Fprintf(&b, "  %-*s  %8s  %6s  %10s\n", catWidth, "CATEGORY", "CAUGHT", "CASES", "CATCH RATE")

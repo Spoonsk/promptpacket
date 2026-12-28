@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Spoonsk/promptreceipts/internal/redaction"
-	"github.com/Spoonsk/promptreceipts/internal/redaction/corpus"
+	"github.com/Spoonsk/promptpacket/internal/redaction"
+	"github.com/Spoonsk/promptpacket/internal/redaction/corpus"
 )
 
 func TestRunHelp(t *testing.T) {
@@ -55,7 +55,7 @@ func TestRunValidCorpusExitsZeroAndReportLeaksNoSyntheticValues(t *testing.T) {
 	}
 	report := out.String()
 	for _, want := range []string{
-		"promptreceipts redaction corpus report",
+		"promptpacket redaction corpus report",
 		"Secret-bearing cases:",
 		"CATCH RATE",
 		"Near-miss cases (acceptable-loss",

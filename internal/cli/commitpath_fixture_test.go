@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Spoonsk/promptreceipts/internal/logschema"
-	"github.com/Spoonsk/promptreceipts/internal/redaction"
-	"github.com/Spoonsk/promptreceipts/internal/rulelayers"
-	"github.com/Spoonsk/promptreceipts/internal/transport"
+	"github.com/Spoonsk/promptpacket/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/redaction"
+	"github.com/Spoonsk/promptpacket/internal/rulelayers"
+	"github.com/Spoonsk/promptpacket/internal/transport"
 )
 
 // Synthetic fixture sizes for the commit-path budget (issue #27). Everything
@@ -112,7 +112,7 @@ func newCommitPathFixture(tb testing.TB, env []string, large bool) *commitPathFi
 	commonGitDir := strings.TrimSpace(repo.git("rev-parse", "--path-format=absolute", "--git-common-dir"))
 	captureFixture := writeCommitPathSessionFixtures(tb, workspace, repo.dir, commonGitDir, large, ordinarySecond)
 	repo.env = withEnv(repo.env, "OPENCODE_DB="+captureFixture.dbPath)
-	repo.git("config", "--local", "--add", "promptreceipts.copilotideUserDataDir", captureFixture.copilotUserDataDir)
+	repo.git("config", "--local", "--add", "promptpacket.copilotideUserDataDir", captureFixture.copilotUserDataDir)
 	f := &commitPathFixture{
 		tb:                 tb,
 		repo:               repo,
@@ -140,12 +140,12 @@ func newCommitPathFixture(tb testing.TB, env []string, large bool) *commitPathFi
 	if large {
 		repoRule := `{"schemaVersion":"` + redaction.RulesSchemaVersion + `","rules":[{"id":"acme-internal-token","pattern":"ACME_[A-Za-z0-9]{16,}","type":"token"}]}`
 		orgRule := `{"schemaVersion":"` + redaction.RulesSchemaVersion + `","rules":[{"id":"org-token-probe","pattern":"token-probe-[A-Za-z0-9-]+","type":"token"}]}`
-		repo.writeFile(".promptreceipts-rules.json", repoRule)
+		repo.writeFile(".promptpacket-rules.json", repoRule)
 		sum := sha256.Sum256([]byte(orgRule))
 		sha := "sha256:" + hex.EncodeToString(sum[:])
 		commit := strings.Repeat("a", 40)
 		source := "https://127.0.0.1:1/synthetic-org-rules.git"
-		repo.writeFile(".promptreceipts.json", cliOrgConfig(source, "rules.json", commit, sha))
+		repo.writeFile(".promptpacket.json", cliOrgConfig(source, "rules.json", commit, sha))
 		pointer := rulelayers.OrgRulesPointer{Source: source, Path: "rules.json", Commit: commit, SHA256: sha}
 		commonDir := strings.TrimSpace(repo.git("rev-parse", "--path-format=absolute", "--git-common-dir"))
 		if err := rulelayers.WriteOrgCache(commonDir, pointer, []byte(orgRule)); err != nil {
@@ -253,7 +253,7 @@ func (f *commitPathFixture) verifyWarmup(res cmdResult) {
 	head := strings.TrimSpace(f.repo.git("rev-parse", "HEAD"))
 	noteBody, ok := f.repo.note(head)
 	if !ok {
-		tb.Fatal("warmup commit did not attach a promptreceipts note")
+		tb.Fatal("warmup commit did not attach a promptpacket note")
 	}
 	entries, err := logschema.ParseStream([]byte(noteBody))
 	if err != nil {

@@ -4,7 +4,7 @@
 Transport work (#5) implements the per-clone git-notes wiring, hook shims
 (`commit-msg`, `post-commit`, `pre-push`) and the manual setup equivalents; see
 [transport.md](transport.md) for shipped hook mechanics. Review-skill
-installation and the `reviewSkill` field in committed `.promptreceipts.json`
+installation and the `reviewSkill` field in committed `.promptpacket.json`
 are implemented too; see [review.md](review.md). The public-repository lock
 (best-effort visibility detection and typed acknowledgment at init) is
 implemented; see
@@ -24,16 +24,16 @@ Items under
 
 ## Purpose
 
-`init` is the convenience entry point for adopting promptreceipts in one
+`init` is the convenience entry point for adopting PromptPacket in one
 repository, per [ADR 0001](adr/0001-single-binary-core-thin-ecosystem-wrappers.md)
 and the Distribution section of [architecture.md](architecture.md). It can be
-invoked through the pinned wrapper (`npx promptreceipts init`, the pip
+invoked through the pinned wrapper (`npx promptpacket init`, the pip
 wrapper) or directly from the binary, and it:
 
 1. installs the ecosystem-appropriate **thin wrapper / version pin** at the
    same version as the running binary;
 2. wires the **git hooks** in the local clone, warn-only;
-3. wires the per-clone **git-notes configuration** (`refs/notes/promptreceipts`
+3. wires the per-clone **git-notes configuration** (`refs/notes/promptpacket`
    fetch/push refspecs and `notes.rewriteRef`);
 4. writes the committed **repository config**;
 5. installs the **review skill** into the harness, version-pinned, with an
@@ -70,29 +70,29 @@ refuses to run outside a git work tree.
 
 ## 1. Wrapper / pin installation
 
-Identity is the running binary's version (`promptreceipts --version`, i.e. the
+Identity is the running binary's version (`promptpacket --version`, i.e. the
 single product version shared by binary, wrappers and skill).
 
 | Ecosystem | Detection (proposed) | What `init` installs |
 | --- | --- | --- |
-| Node | `package.json` at repo root | Exact `promptreceipts` dev dependency: `npm install --save-dev --save-exact promptreceipts@<version>` (lockfile pins it). `node_modules/.bin/promptreceipts` is the invocation path hooks use. |
-| Python | `pyproject.toml` and/or `requirements*.txt` without `package.json` | Exact `promptreceipts==<version>` pin in the repository's existing dependency manifest, plus `pip install` instructions/execution for the active environment. The pip package is a thin wrapper that resolves the matching binary. |
-| Everything else (`config`) | No Node/Python manifest | Writes the pinned version into repository config (`.promptreceipts.json`, see below). The hook installer/launcher fetches the platform binary for that exact version from the GitHub release and verifies it against the release checksums (`SHA256SUMS`) before caching it outside the working tree (per-clone cache under `.git/promptreceipts/` or the user cache; not committed). |
+| Node | `package.json` at repo root | Exact `promptpacket` dev dependency: `npm install --save-dev --save-exact promptpacket@<version>` (lockfile pins it). `node_modules/.bin/promptpacket` is the invocation path hooks use. |
+| Python | `pyproject.toml` and/or `requirements*.txt` without `package.json` | Exact `promptpacket==<version>` pin in the repository's existing dependency manifest, plus `pip install` instructions/execution for the active environment. The pip package is a thin wrapper that resolves the matching binary. |
+| Everything else (`config`) | No Node/Python manifest | Writes the pinned version into repository config (`.promptpacket.json`, see below). The hook installer/launcher fetches the platform binary for that exact version from the GitHub release and verifies it against the release checksums (`SHA256SUMS`) before caching it outside the working tree (per-clone cache under `.git/promptpacket/` or the user cache; not committed). |
 
 The wrapper packages themselves (binary selection/download, checksum
 verification, CLI forwarding) are implementation work in their own follow-up
 issues; `init` only pins them. For Node and Python repos the wrapper manifest
-is the authoritative pin; `.promptreceipts.json` mirrors the same version so
+is the authoritative pin; `.promptpacket.json` mirrors the same version so
 all repos have one inspectable declaration (see open question about drift).
 
 ## 2. Repository config (committed)
 
-Proposed file: `.promptreceipts.json` at the repository root, committed and
+Proposed file: `.promptpacket.json` at the repository root, committed and
 updated through reviewed pull requests like the wrapper pin.
 
 ```json
 {
-  "version": "0.1.0",
+  "version": "0.2.0",
   "ecosystem": "config",
   "harnesses": ["copilot", "opencode"],
   "reviewSkill": true,
@@ -102,7 +102,7 @@ updated through reviewed pull requests like the wrapper pin.
     "risk": "This is a public repository (or its visibility could not be determined): anyone who can read this repository can read the redacted prompts stored in its git notes. Redaction reduces the risk of leaking secrets, but it does not eliminate it."
   },
   "orgRules": {
-    "source": "https://github.com/acme/promptreceipts-rules.git",
+    "source": "https://github.com/acme/promptpacket-rules.git",
     "path": "rules.json",
     "commit": "0123456789abcdef0123456789abcdef01234567",
     "sha256": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -112,7 +112,7 @@ updated through reviewed pull requests like the wrapper pin.
     "hookTimeoutSeconds": 8
   },
   "orgPolicy": {
-    "source": "https://github.com/acme/promptreceipts-policy.git",
+    "source": "https://github.com/acme/promptpacket-policy.git",
     "path": "policy.json",
     "commit": "0123456789abcdef0123456789abcdef01234567",
     "sha256": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -146,7 +146,7 @@ updated through reviewed pull requests like the wrapper pin.
   `source` or bad path/commit/sha256 fail `init` like other config validation.
   `init` fetches/pins the declarative rules file using the local git executable
   and existing git credentials into the per-clone common git dir cache
-  (`promptreceipts/org-rules.json` + `org-rules.meta.json`, 0o600, not committed
+  (`promptpacket/org-rules.json` + `org-rules.meta.json`, 0o600, not committed
   or tracked, shared by worktrees). Fetch/verify/validation failures print a
   loud `ORG REDACTION RULES ARE NOT IN FORCE` warning and stay warn-only;
   `--dry-run` plans the fetch/cache action without fetching or writing. See
@@ -159,16 +159,16 @@ updated through reviewed pull requests like the wrapper pin.
 - `orgPolicy` — optional pinned org policy pointer (`source`, repo-relative
   `path`, pinned full 40-char lowercase hex `commit`, `sha256:<64 hex>`
   digest), fetched/verified by `init` into the per-clone common git dir cache
-  (`promptreceipts/org-policy.json` + `org-policy.meta.json`, 0o600, not
+  (`promptpacket/org-policy.json` + `org-policy.meta.json`, 0o600, not
   committed); malformed pointer fails `init` loudly, unavailable/stale/invalid
   cache warns loudly `ORG POLICY IS NOT IN FORCE`, `--dry-run` plans the fetch
   without fetching or writing. See [configuration.md](configuration.md) for
   layering, policy JSON format, validation and the immutable redaction floor.
 
-Current implementation: `init` creates/updates `.promptreceipts.json` to
+Current implementation: `init` creates/updates `.promptpacket.json` to
 manage `reviewSkill` (default `true`; flags override; committed `false` is
 respected), `publicRepoAcknowledgment`, validates `orgRules`, `orgPolicy` and
-`settings`, validates the committed repo rules file `.promptreceipts-rules.json`
+`settings`, validates the committed repo rules file `.promptpacket-rules.json`
 strictly before applying changes (invalid file fails init; match-nothing
 warns), fetches/pins org rules and org policy into the common git dir cache,
 and preserves any other fields present in an existing file. The remaining
@@ -184,7 +184,7 @@ additive/backward-compatible so older binaries ignore unknown fields.
 
 ## Public-repository lock (implemented)
 
-promptreceipts stores redacted prompts in the repository's git notes. A missed
+PromptPacket stores redacted prompts in the repository's git notes. A missed
 secret committed to a public repository can be scraped quickly, so public use
 must be deliberate and visible in committed config. `init` therefore performs
 a best-effort visibility check before any planned action is applied. A public
@@ -193,8 +193,8 @@ treated exactly like public), stops `init` until the user supplies an explicit
 typed acknowledgment:
 
 ```bash
-promptreceipts init --accept-public-repo owner/repo
-promptreceipts init --accept-public-repo=owner/repo
+promptpacket init --accept-public-repo owner/repo
+promptpacket init --accept-public-repo=owner/repo
 ```
 
 **Risk (recorded in committed config and shown on refusal):** This is a public
@@ -286,13 +286,13 @@ Windows ships the shell git uses to run hooks) that:
   warn-only decision);
 - preserves any pre-existing user hook: if `.git/hooks/post-commit` already
   exists and is not ours, `init` moves it aside (e.g.
-  `post-commit.pre-promptreceipts`) and the shim chains it, keeping its output
+  `post-commit.pre-promptpacket`) and the shim chains it, keeping its output
   and discarding its non-zero exit status (`|| true`) so a failing user hook
   never blocks a commit or push after `init` (warn-only design).
 
 Hooks `init` wires (implemented in #5; see [transport.md](transport.md)):
 
-- `commit-msg` — appends the `Promptreceipts-*` identifier trailer to the
+- `commit-msg` — appends the `PromptPacket-*` identifier trailer to the
   commit message before the commit object is created. A `post-commit` hook
   cannot edit the commit message without rewriting the commit (hash change and
   hook recursion), so the trailer is written here and the note attaches below.
@@ -304,10 +304,10 @@ Hooks `init` wires (implemented in #5; see [transport.md](transport.md)):
   exits 0. Push never blocks.
 
 `init` marks its shim structurally (exact `#!/bin/sh`, fixed sentinel line
-`# promptreceipts-managed-hook: installed by ...`, plus `hook_path`/`bin`
+`# promptpacket-managed-hook: installed by ...`, plus `hook_path`/`bin`
 invocation markers) so re-runs replace only its own shim and leave user hooks
 untouched — a user hook that merely mentions the sentinel text is
-preserved/backed up (`<hook>.pre-promptreceipts` is chained by the shim). Hook
+preserved/backed up (`<hook>.pre-promptpacket` is chained by the shim). Hook
 shims currently embed the running binary's absolute path recorded at init time;
 the wrapper/pin invocation paths below are planned follow-ups (re-run `init` if
 the binary moves or upgrades).
@@ -320,13 +320,13 @@ equivalent (see [Manual setup](#6-manual-setup-readme-documented)).
 
 - **Fetch refspec** — add to the remote's fetch refspecs, idempotently (skip
   when the canonical value is already present exactly once; a conflicting
-  mapping that names `refs/notes/promptreceipts` on either side is replaced
+  mapping that names `refs/notes/promptpacket` on either side is replaced
   with the canonical forced refspec, duplicate canonical entries are collapsed,
   and all other refspecs — including wildcard notes mappings — are preserved):
 
   ```bash
   git config --local --add remote.<remote>.fetch \
-    "+refs/notes/promptreceipts:refs/notes/promptreceipts"
+    "+refs/notes/promptpacket:refs/notes/promptpacket"
   ```
 
   The `+` allows the notes ref to be updated on fetch when history was
@@ -335,26 +335,26 @@ equivalent (see [Manual setup](#6-manual-setup-readme-documented)).
   can overwrite local unpushed notes; the `pre-push` helper below pushes notes
   promptly on every branch push, and the manual push remains the fallback.
 
-- **Push** — the notes ref is `refs/notes/promptreceipts`. `init` wires the
+- **Push** — the notes ref is `refs/notes/promptpacket`. `init` wires the
   `pre-push` hook helper to push it explicitly to the same remote (settled in
   #5):
 
   ```bash
-  git push <remote> refs/notes/promptreceipts:refs/notes/promptreceipts
+  git push <remote> refs/notes/promptpacket:refs/notes/promptpacket
   ```
 
-  run with an environment guard (`PROMPTRECEIPTS_PRE_PUSH_ACTIVE`) and
+  run with an environment guard (`PROMPTPACKET_PRE_PUSH_ACTIVE`) and
   `--no-verify` so the helper's nested push does not recurse into the hook.
   The helper is warn-only: a notes push failure prints a banner and still
   exits 0 so the branch push proceeds. A manual
-  `git push <remote> refs/notes/promptreceipts:refs/notes/promptreceipts`
+  `git push <remote> refs/notes/promptpacket:refs/notes/promptpacket`
   remains the fallback and is documented in the README.
 
   Known side effects (settled in #5, documented in
   [transport.md](transport.md)): Git runs the `pre-push` hook for
   `git push --dry-run` with identical arguments/environment/stdin, so the
   helper's nested notes push can update the remote notes ref during a dry-run
-  (set `PROMPTRECEIPTS_PRE_PUSH_ACTIVE=1` to skip the helper for that push);
+  (set `PROMPTPACKET_PRE_PUSH_ACTIVE=1` to skip the helper for that push);
   and because the hook runs before branch acceptance, a branch push rejected
   later can still leave the notes ref pushed.
 
@@ -367,7 +367,7 @@ equivalent (see [Manual setup](#6-manual-setup-readme-documented)).
 - **Rewrite following** — so amend/rebase copy notes to rewritten commits:
 
   ```bash
-  git config --local notes.rewriteRef refs/notes/promptreceipts
+  git config --local notes.rewriteRef refs/notes/promptpacket
   git config --local notes.rewriteMode concatenate
   ```
 
@@ -385,14 +385,14 @@ Worktrees share the notes ref and the clone's git config/hooks, so running
 The review skill ships in this repository and must match the binary version
 (skill/schema drift breaks review silently), so it is installed, not an
 example (unlike pipeline files). The payload lives at
-`internal/skill/promptreceipts-review/SKILL.md`, is embedded in the binary with
+`internal/skill/promptpacket-review/SKILL.md`, is embedded in the binary with
 `go:embed`, and its content contract is documented in [review.md](review.md).
 
 Implemented behaviour:
 
 - Default: `init` installs the embedded skill payload into the supported
   harness skill directories, stamped with the binary's product version (a
-  managed marker, `promptreceipts-skill-version`, and a body hash after the
+  managed marker, `promptpacket-skill-version`, and a body hash after the
   frontmatter) so drift is detected on the next `init` or upgrade. The
   installed files are committed so the team upgrades the skill through reviewed
   pull requests alongside the wrapper pin.
@@ -400,12 +400,12 @@ Implemented behaviour:
 
   | Harness | Path |
   | --- | --- |
-  | OpenCode | `.opencode/skills/promptreceipts-review/SKILL.md` |
-  | Claude Code | `.claude/skills/promptreceipts-review/SKILL.md` |
-  | VS Code/Copilot | `.github/skills/promptreceipts-review/SKILL.md` |
+  | OpenCode | `.opencode/skills/promptpacket-review/SKILL.md` |
+  | Claude Code | `.claude/skills/promptpacket-review/SKILL.md` |
+  | VS Code/Copilot | `.github/skills/promptpacket-review/SKILL.md` |
 
 - Opt-out: `--no-review-skill` (and `"reviewSkill": false` in
-  `.promptreceipts.json`) records the opt-out in committed config, skips
+  `.promptpacket.json`) records the opt-out in committed config, skips
   installing/updating the skill and leaves any existing skill files untouched;
   `--review-skill` re-enables it and stores `reviewSkill: true`. The flags
   cannot be combined; a committed opt-out is respected by default reruns.
@@ -425,16 +425,16 @@ equivalents:
 
 ```bash
 # Fetch/push the notes ref explicitly (notes do not travel by default).
-git config --add remote.origin.fetch "+refs/notes/promptreceipts:refs/notes/promptreceipts"
-git config notes.rewriteRef refs/notes/promptreceipts
+git config --add remote.origin.fetch "+refs/notes/promptpacket:refs/notes/promptpacket"
+git config notes.rewriteRef refs/notes/promptpacket
 git config notes.rewriteMode concatenate
 
 # Push notes (also done by init's pre-push helper once installed).
-git push origin refs/notes/promptreceipts:refs/notes/promptreceipts
+git push origin refs/notes/promptpacket:refs/notes/promptpacket
 ```
 
 Remaining manual equivalents — installing the wrapper/pin, writing the
-remaining `.promptreceipts.json` pin fields (`version`, `ecosystem`,
+remaining `.promptpacket.json` pin fields (`version`, `ecosystem`,
 `harnesses`), and ecosystem detection — are summarised in the README's Manual
 setup section; they are not runnable until the corresponding implementation
 issues land. The review skill itself is installed by `init` (or opted out).
@@ -469,12 +469,12 @@ issues land. The review skill itself is installed by `init` (or opted out).
   reconfirm with real harnesses as capture integrations land.)*
 - Where the verified config-pin binary is cached (per-clone under `.git/`
   vs user cache).
-- Drift handling when `.promptreceipts.json` `version` and the npm/pip pin
+- Drift handling when `.promptpacket.json` `version` and the npm/pip pin
   disagree.
 - Dev-container topology (host session files vs in-container repo) — settled
   for hooks by issue #50 without changing `init`: mount the host VS Code
   user-data directory (parent of `User`, e.g. `<mount>/Code`) and set the local
-  per-clone `git config --local --add promptreceipts.copilotideUserDataDir
+  per-clone `git config --local --add promptpacket.copilotideUserDataDir
   copilotide:<mount>/Code` override; OpenCode session data lives inside the
   container. Missing visibility warns loudly as a missing log; `init` does not
   write this local key automatically. See

@@ -4,7 +4,7 @@
 // Source builds report "dev". Release builds inject the release tag at link
 // time:
 //
-//	-ldflags "-X github.com/Spoonsk/promptreceipts/internal/version.Version=v0.1.0"
+//	-ldflags "-X github.com/Spoonsk/promptpacket/internal/version.Version=v0.1.0"
 package version
 
 // Version is the product version. It is overridden at build time via ldflags.

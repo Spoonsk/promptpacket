@@ -82,17 +82,17 @@ jobs:
             ext=".exe"
           fi
 
-          out="dist/promptreceipts_${version}_${{ matrix.goos }}_${{ matrix.goarch }}${ext}"
+          out="dist/promptpacket_${version}_${{ matrix.goos }}_${{ matrix.goarch }}${ext}"
           mkdir -p dist
           CGO_ENABLED=0 GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} \
             go build -trimpath \
-              -ldflags "-s -w -X github.com/Spoonsk/promptreceipts/internal/version.Version=${version}" \
-              -o "${out}" ./cmd/promptreceipts
+              -ldflags "-s -w -X github.com/Spoonsk/promptpacket/internal/version.Version=${version}" \
+              -o "${out}" ./cmd/promptpacket
           echo "built ${out}"
 
       - name: Upload binary artifact
         uses: actions/upload-artifact@v7
         with:
-          name: promptreceipts_${{ matrix.goos }}_${{ matrix.goarch }}
-          path: dist/promptreceipts_*
+          name: promptpacket_${{ matrix.goos }}_${{ matrix.goarch }}
+          path: dist/promptpacket_*
           if-no-files-found: error

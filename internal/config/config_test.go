@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Spoonsk/promptreceipts/internal/redaction"
-	"github.com/Spoonsk/promptreceipts/internal/rulelayers"
+	"github.com/Spoonsk/promptpacket/internal/redaction"
+	"github.com/Spoonsk/promptpacket/internal/rulelayers"
 )
 
 func sha256Pin(data []byte) string {
@@ -20,7 +20,7 @@ func sha256Pin(data []byte) string {
 
 func validPolicyPointer(policyBytes []byte) rulelayers.OrgPolicyPointer {
 	return rulelayers.OrgPolicyPointer{
-		Source: "https://github.com/acme/promptreceipts-policy.git",
+		Source: "https://github.com/acme/promptpacket-policy.git",
 		Path:   "policy.json",
 		Commit: strings.Repeat("a", 40),
 		SHA256: sha256Pin(policyBytes),
@@ -72,8 +72,8 @@ func normalizeConfigDoc(doc string) string {
 
 func settingsTableFromConfigDoc(doc string) (string, bool) {
 	text := normalizeConfigDoc(doc)
-	const start = "<!-- promptreceipts-settings-table:start -->\n"
-	const end = "<!-- promptreceipts-settings-table:end -->"
+	const start = "<!-- promptpacket-settings-table:start -->\n"
+	const end = "<!-- promptpacket-settings-table:end -->"
 	si := strings.Index(text, start)
 	ei := strings.Index(text, end)
 	if si < 0 || ei < 0 || ei <= si {
@@ -205,7 +205,7 @@ func TestParsePolicyBytesRejectsInvalid(t *testing.T) {
 		{"non-object", `[]`, []string{"must be a JSON object"}, nil},
 		{"missing settings", `{"schemaVersion":"` + PolicySchemaVersion + `"}`, []string{"settings is required"}, nil},
 		{"settings not object", `{"settings":[]}`, []string{"settings must be a JSON object"}, nil},
-		{"bad schema version", `{"schemaVersion":"promptreceipts-policy/9.9","settings":{}}`, []string{"schemaVersion"}, nil},
+		{"bad schema version", `{"schemaVersion":"promptpacket-policy/9.9","settings":{}}`, []string{"schemaVersion"}, nil},
 		{"unknown root key marker", `{"settings":{},"MARKER_POLICY_ROOT":1}`, []string{"unknown key", "MARKER_POLICY_ROOT"}, nil},
 		{"unknown setting marker", `{"settings":{"MARKER_POLICY_SETTING":7}}`, []string{"unknown setting", "MARKER_POLICY_SETTING"}, nil},
 		{"duplicate root key", `{"settings":{},"settings":{}}`, []string{"duplicate JSON object key"}, nil},
@@ -277,7 +277,7 @@ func TestResolutionPrecedenceAndPolicyConstraints(t *testing.T) {
 	t.Run("repo then machine precedence", func(t *testing.T) {
 		root := t.TempDir()
 		writeTestFile(t, filepath.Join(root, RepoConfigFile), `{"settings":{"attachStaleWindowDays":14,"hookTimeoutSeconds":8}}`)
-		machinePath := filepath.Join(t.TempDir(), "promptreceipts", "config.json")
+		machinePath := filepath.Join(t.TempDir(), "promptpacket", "config.json")
 		writeTestFile(t, machinePath, `{"settings":{"attachStaleWindowDays":7}}`)
 		eff := Load(LoadOptions{RepoRoot: root, MachineConfigPath: machinePath, CommonGitDir: t.TempDir()})
 		if err := eff.HardError(); err != nil {
@@ -395,7 +395,7 @@ func TestResolutionPrecedenceAndPolicyConstraints(t *testing.T) {
 			t.Errorf("fallback stale window = %+v, want default 30 clamped to policy max 10 org-policy", stale)
 		}
 
-		machinePath := filepath.Join(t.TempDir(), "promptreceipts", "config.json")
+		machinePath := filepath.Join(t.TempDir(), "promptpacket", "config.json")
 		writeTestFile(t, machinePath, `{"settings":{"attachStaleWindowDays":5}}`)
 		writeTestFile(t, filepath.Join(root, RepoConfigFile), repoConfigWithPolicy(pointer, `{"attachStaleWindowDays":8}`))
 		effM := Load(LoadOptions{RepoRoot: root, MachineConfigPath: machinePath, CommonGitDir: common})
@@ -463,7 +463,7 @@ func TestResolutionPrecedenceAndPolicyConstraints(t *testing.T) {
 
 		// Digest tamper.
 		tampered := append(append([]byte(nil), policyBytes...), '\n')
-		if err := os.WriteFile(filepath.Join(common, "promptreceipts", rulelayers.OrgPolicyCachePolicyName), tampered, 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(common, "promptpacket", rulelayers.OrgPolicyCachePolicyName), tampered, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		writeTestFile(t, filepath.Join(root, RepoConfigFile), repoConfigWithPolicy(pointer, `{"attachStaleWindowDays":12}`))
@@ -524,7 +524,7 @@ func TestSettingsAndMachineValidationFailLoudNamingSetting(t *testing.T) {
 		{"machine notes retention out of range", "", `{"settings":{"notesRetentionDays":-5}}`, []string{"machine config", "out of range", "notesRetentionDays"}, SettingNotesRetentionDays},
 		{"repo top-level misplaced setting", `{"attachStaleWindowDays":14}`, "", []string{"settings", "attachStaleWindowDays"}, SettingAttachStaleWindowDays},
 		{"repo reviewSkill under settings", `{"settings":{"reviewSkill":false}}`, "", []string{"reviewSkill", "top-level"}, SettingReviewSkill},
-		{"repo malformed JSON", `{not json`, "", []string{".promptreceipts.json", "not valid JSON"}, ""},
+		{"repo malformed JSON", `{not json`, "", []string{".promptpacket.json", "not valid JSON"}, ""},
 		{"repo duplicate key", `{"settings":{"hookTimeoutSeconds":5,"hookTimeoutSeconds":6}}`, "", []string{"duplicate JSON object key"}, ""},
 		{"machine unknown setting", "", `{"settings":{"hookTimeoutSecond":5}}`, []string{"machine config", "unknown setting", "hookTimeoutSecond"}, ""},
 		{"machine wrong type", "", `{"settings":{"attachStaleWindowDays":true}}`, []string{"machine config", "must be an integer", "attachStaleWindowDays"}, SettingAttachStaleWindowDays},
@@ -538,7 +538,7 @@ func TestSettingsAndMachineValidationFailLoudNamingSetting(t *testing.T) {
 			if tc.repoBody != "" {
 				writeTestFile(t, filepath.Join(root, RepoConfigFile), tc.repoBody)
 			}
-			machinePath := filepath.Join(t.TempDir(), "promptreceipts", "config.json")
+			machinePath := filepath.Join(t.TempDir(), "promptpacket", "config.json")
 			if tc.machine != "" {
 				writeTestFile(t, machinePath, tc.machine)
 			}
@@ -600,7 +600,7 @@ func TestRedactionFloorAttemptsRefusedLoudlyAcrossLayers(t *testing.T) {
 
 	t.Run("machine settings", func(t *testing.T) {
 		root := t.TempDir()
-		machinePath := filepath.Join(t.TempDir(), "promptreceipts", "config.json")
+		machinePath := filepath.Join(t.TempDir(), "promptpacket", "config.json")
 		writeTestFile(t, machinePath, `{"settings":{"rawPrompts":true,"redactionThreshold":0}}`)
 		eff := Load(LoadOptions{RepoRoot: root, MachineConfigPath: machinePath, CommonGitDir: t.TempDir()})
 		if findProblemContaining(eff.Problems, "machine config", "built-in redaction is an immutable security floor", "rawPrompts") == "" {
@@ -695,7 +695,7 @@ func TestNotesRetentionDaysDefaultOverrideValidationAndPolicy(t *testing.T) {
 			t.Errorf("notesRetentionDays repo override = %+v, want 90 repo", svRepo)
 		}
 
-		machinePath := filepath.Join(t.TempDir(), "promptreceipts", "config.json")
+		machinePath := filepath.Join(t.TempDir(), "promptpacket", "config.json")
 		writeTestFile(t, machinePath, `{"settings":{"notesRetentionDays":30}}`)
 		effMachine := Load(LoadOptions{RepoRoot: root, MachineConfigPath: machinePath, CommonGitDir: t.TempDir()})
 		if err := effMachine.HardError(); err != nil {

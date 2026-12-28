@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/Spoonsk/promptreceipts/internal/gitutil"
+	"github.com/Spoonsk/promptpacket/internal/gitutil"
 )
 
 // copilotCursor is the provider-owned per-conversation cursor/file identity JSON

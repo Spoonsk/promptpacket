@@ -21,22 +21,22 @@ settings. Issue #31 decided retention (ADR 0010).
 
 ### Storage and attachment model
 
-- Prompt logs live in **git notes** under `refs/notes/promptreceipts`, not
+- Prompt logs live in **git notes** under `refs/notes/promptpacket`, not
   shadow refs (shadow refs are revisited only if notes-ref push conflicts prove
   real in practice). One note per commit matches Git's model and keeps v1 small.
 - A note is a JSON container `{"entries":[...]}` per ADR 0004. The commit
-  message stays clean: a `Promptreceipts-*` trailer block carries identifiers
-  only (`Promptreceipts-Log`, `-Count`, `-Hash`, `-Session`, `-Model`). The hash
+  message stays clean: a `PromptPacket-*` trailer block carries identifiers
+  only (`PromptPacket-Log`, `-Count`, `-Hash`, `-Session`, `-Model`). The hash
   matches the exact note-body bytes and lets readers detect a missing
   `commit-msg` hook or mismatch.
 - Pending input is a per-worktree spool
-  (`<git-dir>/promptreceipts/pending.json`), already redacted by capture and
+  (`<git-dir>/promptpacket/pending.json`), already redacted by capture and
   defensively validated/re-redacted on attach. Note attach has a single commit
   point: the spool is consumed only after successful note write. Worktrees
   share the repo's notes ref.
 - `init` wires per-clone configuration: forced fetch refspec
-  `+refs/notes/promptreceipts:refs/notes/promptreceipts`,
-  `notes.rewriteRef refs/notes/promptreceipts`, and
+  `+refs/notes/promptpacket:refs/notes/promptpacket`,
+  `notes.rewriteRef refs/notes/promptpacket`, and
   `notes.rewriteMode concatenate`. Notes are pushed/fetched explicitly because
   git notes do not travel by default. Manual setup commands in the README
   remain equivalent.
@@ -77,7 +77,7 @@ settings. Issue #31 decided retention (ADR 0010).
 - Cherry-pick/revert note copying is Git-version/config dependent; no custom
   wiring is added in v1 and this is an accepted open limitation. `pre-push` can
   push notes before the branch is accepted and `git push --dry-run` can still
-  update remote notes (documented; `PROMPTRECEIPTS_PRE_PUSH_ACTIVE=1`
+  update remote notes (documented; `PROMPTPACKET_PRE_PUSH_ACTIVE=1`
   suppresses the helper); these are accepted warn-only side effects.
 - Branch deletion is safe (notes live on the notes ref) and worktrees share
   notes.
@@ -92,7 +92,7 @@ settings. Issue #31 decided retention (ADR 0010).
   history scan). Commit hooks share the same filters/attribution so the
   trailer hash matches the note body.
 - Guards include: local per-clone exclusion
-  `git config --local --add promptreceipts.excludeConversation <source>/<id>`
+  `git config --local --add promptpacket.excludeConversation <source>/<id>`
   (skips and intentionally drops matching entries, warns count/source-id,
   drains spool; privacy rules in ADR 0008); stale attach window
   (`attachStaleWindowDays`, default 30 days); default exclusion of
@@ -188,10 +188,10 @@ settings. Issue #31 decided retention (ADR 0010).
   duplicate capture. Capture makes no network calls, starts no daemon/watch and
   honors the same hard commit-path timeout/cancellation checkpoints.
 - **Per-clone watermark and durable pending write:** the uncommitted watermark
-  lives at `<common-git-dir>/promptreceipts/capture-watermark.json` beside the
+  lives at `<common-git-dir>/promptpacket/capture-watermark.json` beside the
   org caches and stores only per-`(source, id)` cursor/scan metadata (no prompt
   text). New redacted entries are validated and atomically merged into
-  `<git-dir>/promptreceipts/pending.json` (temp+fsync+rename, preserving existing
+  `<git-dir>/promptpacket/pending.json` (temp+fsync+rename, preserving existing
   entries, deduped by triple); the watermark advances only after that durable
   pending write. A failed/invalid existing spool leaves the spool untouched and
   the watermark unadvanced; an at-least-once crash window is absorbed by
@@ -213,7 +213,7 @@ settings. Issue #31 decided retention (ADR 0010).
   guard, not a real-time preemption claim. The commit-path benchmark/test
   fixture now wires real synthetic OpenCode SQLite and Copilot workspaceStorage
   fixtures through explicit isolated discovery (`OPENCODE_DB` + local
-  `promptreceipts.copilotideUserDataDir`), pre-seeds a watermark for the large
+  `promptpacket.copilotideUserDataDir`), pre-seeds a watermark for the large
   history and captures only new appended prompts on warmup; steady commits skip
   unchanged providers. `internal/capture` tests prove cancellation, fail-closed
   redaction, read-only OpenCode DB access and bounded reads.

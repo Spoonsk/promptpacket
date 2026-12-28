@@ -5,5 +5,5 @@
 
 # Local build outputs.
 /dist/
-/promptreceipts
-/promptreceipts.exe
+/promptpacket
+/promptpacket.exe

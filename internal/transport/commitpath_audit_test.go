@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-var commitPathInternalImportPrefix = "github.com/Spoonsk/promptreceipts/"
+var commitPathInternalImportPrefix = "github.com/Spoonsk/promptpacket/"
 
 // TestCommitPathSourceAuditNoNetworkCalls is a static AST guard on the
 // commit-path hook packages and their transitive internal import closure:

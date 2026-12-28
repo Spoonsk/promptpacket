@@ -14,7 +14,7 @@ The product version (ADR 0009) and the log schema version are separate.
 The schema decisions in issue #2 were escalated as disagreements D1–D12 and
 decided by the maintainer on 2026-12-27; D13 (branch attribution, issue #25) was
 accepted on 2026-12-27 and bumped the writer schema to
-`promptreceipts-log/0.2`. The detailed field rules, source comparison tables and
+`promptpacket-log/0.2`. The detailed field rules, source comparison tables and
 evidence live in [schema-proposal.md](../schema-proposal.md).
 
 ## Decision
@@ -43,8 +43,8 @@ evidence live in [schema-proposal.md](../schema-proposal.md).
 
 - Product version: one semver for binary, wrappers, skill and config pin (ADR
   0009). Log schema version: `<name>/<major>.<minor>` per entry; current writer
-  is `promptreceipts-log/0.2`.
-- Readers accept legacy `promptreceipts-log/0.1` and `promptreceipts-log/0.2`
+  is `promptpacket-log/0.2`.
+- Readers accept legacy `promptpacket-log/0.1` and `promptpacket-log/0.2`
   without warning; old 0.1 logs have no branch fields and render no Branch
   column. Readers read each entry by its own `schemaVersion` because entries
   from several binary versions can coexist.
@@ -142,7 +142,7 @@ evidence live in [schema-proposal.md](../schema-proposal.md).
 ## Decision record
 
 - Status: **Accepted** (2026-12-28), consolidating: schema proposal from issue
-  #2 (PR #12); V1 versioning choices approved 2026-12-26 (`promptreceipts-log/0.1`,
+  #2 (PR #12); V1 versioning choices approved 2026-12-26 (`promptpacket-log/0.1`,
   optional-additive bump rule, generic placeholder) recorded with ADR 0002 in
   PR #17; D1–D12 recorded 2026-12-27 (PR #18); D13 and 0.2 writer 2026-12-27
   (issue #25, PR #33).
@@ -160,7 +160,7 @@ evidence live in [schema-proposal.md](../schema-proposal.md).
 ### 2026-12-28 — issue #50 capture mapper field results
 
 - The issue #50 implementation lives in `internal/capture` and keeps the
-  written schema unchanged (`promptreceipts-log/0.2`). Field-check results and
+  written schema unchanged (`promptpacket-log/0.2`). Field-check results and
   mapper notes (live OpenCode 2.4.3 `session_part` parts table, Copilot model
   resolution/usage, messageModels only on model switches, source-order
   sequences with gaps only for dropped source records, prompt-level UTC

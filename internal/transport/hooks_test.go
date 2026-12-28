@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Spoonsk/promptreceipts/internal/gitutil"
+	"github.com/Spoonsk/promptpacket/internal/gitutil"
 )
 
 func writeReflogAction(t *testing.T, gitDir, action string) {
@@ -85,7 +85,7 @@ func TestSequenceWarningsAreConditionalAndAccurate(t *testing.T) {
 			kind:       "cherry-pick",
 			hasTrailer: true,
 			hasNote:    true,
-			want:       []string{"this cherry-pick commit carries a promptreceipts trailer and note copied", "no new note or pending entries"},
+			want:       []string{"this cherry-pick commit carries a promptpacket trailer and note copied", "no new note or pending entries"},
 			forbid:     []string{"notes are not copied", "no prompt log is attached to this commit"},
 		},
 		{
@@ -93,7 +93,7 @@ func TestSequenceWarningsAreConditionalAndAccurate(t *testing.T) {
 			kind:       "cherry-pick",
 			hasTrailer: true,
 			hasNote:    false,
-			want:       []string{"carries a promptreceipts trailer copied from its source commit message", "may appear after this hook", "no new note or pending entries"},
+			want:       []string{"carries a promptpacket trailer copied from its source commit message", "may appear after this hook", "no new note or pending entries"},
 			forbid:     []string{"notes are not copied", "no prompt log is attached to this commit"},
 		},
 		{
@@ -101,7 +101,7 @@ func TestSequenceWarningsAreConditionalAndAccurate(t *testing.T) {
 			kind:       "revert",
 			hasTrailer: false,
 			hasNote:    true,
-			want:       []string{"carries a promptreceipts note copied", "without a matching promptreceipts trailer"},
+			want:       []string{"carries a promptpacket note copied", "without a matching promptpacket trailer"},
 			forbid:     []string{"notes are not copied"},
 		},
 		{

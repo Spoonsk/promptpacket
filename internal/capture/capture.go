@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Spoonsk/promptreceipts/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/logschema"
 )
 
 // defaultCaptureProviders returns the built-in provider registry in stable
@@ -22,7 +22,7 @@ func defaultCaptureProviders() []Provider {
 // Sync performs one hook-time capture pass for opts.Repo: it reads persisted
 // local session data from the registered providers, filters and attributes
 // prompts to this repository, redacts prompt/reasoning text with our engine,
-// maps entries to promptreceipts-log/0.2, durably merges new entries into the
+// maps entries to promptpacket-log/0.2, durably merges new entries into the
 // per-worktree pending spool, and only then advances the per-clone watermark.
 //
 // It makes no network calls, starts no daemon or watcher, and writes no raw

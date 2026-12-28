@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Spoonsk/promptreceipts/internal/gitutil"
+	"github.com/Spoonsk/promptpacket/internal/gitutil"
 )
 
 func testFileURI(path string) string {
@@ -411,5 +411,5 @@ func newCaptureRepoAt(t *testing.T, dir string) (gitutil.Repo, string, string) {
 		t.Fatalf("git init: %v\n%s", err, out)
 	}
 	common := filepath.Join(dir, ".git")
-	return gitutil.Repo{Root: dir, GitDir: common}, common, filepath.Join(common, "promptreceipts", "pending.json")
+	return gitutil.Repo{Root: dir, GitDir: common}, common, filepath.Join(common, "promptpacket", "pending.json")
 }

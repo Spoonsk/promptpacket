@@ -11,19 +11,19 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Spoonsk/promptreceipts/internal/capture"
-	"github.com/Spoonsk/promptreceipts/internal/config"
-	"github.com/Spoonsk/promptreceipts/internal/gitutil"
-	"github.com/Spoonsk/promptreceipts/internal/logschema"
-	"github.com/Spoonsk/promptreceipts/internal/redaction"
-	"github.com/Spoonsk/promptreceipts/internal/rulelayers"
+	"github.com/Spoonsk/promptpacket/internal/capture"
+	"github.com/Spoonsk/promptpacket/internal/config"
+	"github.com/Spoonsk/promptpacket/internal/gitutil"
+	"github.com/Spoonsk/promptpacket/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/redaction"
+	"github.com/Spoonsk/promptpacket/internal/rulelayers"
 )
 
 func warn(w io.Writer, format string, args ...any) {
 	if w == nil {
 		return
 	}
-	fmt.Fprintf(w, "promptreceipts: warning: "+format+"\n", args...)
+	fmt.Fprintf(w, "promptpacket: warning: "+format+"\n", args...)
 }
 
 // hookTimedOut reports whether a hook run hit its internal timeout (or its
@@ -53,7 +53,7 @@ func contextErr(ctx context.Context, err error) error {
 func hookTimeoutWarning(hookName string, timeout time.Duration) string {
 	switch hookName {
 	case "commit-msg":
-		return fmt.Sprintf("commit-msg hook exceeded the %s internal commit-path timeout; this run stopped promptly before writing any promptreceipts trailer (the commit message is unchanged and the commit succeeds; warn-only)", timeout)
+		return fmt.Sprintf("commit-msg hook exceeded the %s internal commit-path timeout; this run stopped promptly before writing any promptpacket trailer (the commit message is unchanged and the commit succeeds; warn-only)", timeout)
 	default:
 		return fmt.Sprintf("post-commit hook exceeded the %s internal commit-path timeout; this run stopped promptly and did not complete the note attach (an existing note is not rewritten by this run, pending entries may remain in the spool for the next commit, and the commit already succeeded; warn-only)", timeout)
 	}
@@ -309,8 +309,8 @@ func hookCommitMsg(ctx context.Context, r gitutil.Repo, msgFile string, stderr i
 		return err
 	}
 	candidate := content
-	if HasPromptreceiptsTrailer(content) {
-		candidate = StripPromptreceiptsTrailers(content)
+	if HasPromptPacketTrailer(content) {
+		candidate = StripPromptPacketTrailers(content)
 	}
 	args := []string{"interpret-trailers"}
 	for _, line := range trailerLines {
@@ -323,7 +323,7 @@ func hookCommitMsg(ctx context.Context, r gitutil.Repo, msgFile string, stderr i
 		}
 		// Let the commit proceed without a trailer; post-commit still attaches
 		// the note and warns about the missing trailer.
-		warn(stderr, "could not add promptreceipts trailer to the commit message; commit continues without a trailer")
+		warn(stderr, "could not add promptpacket trailer to the commit message; commit continues without a trailer")
 		return nil
 	}
 	if err := opts.step(ctx, "commit-msg:commit"); err != nil {
@@ -331,14 +331,14 @@ func hookCommitMsg(ctx context.Context, r gitutil.Repo, msgFile string, stderr i
 	}
 	if err := os.WriteFile(absMsg, out, info.Mode().Perm()); err != nil {
 		_ = os.WriteFile(absMsg, original, info.Mode().Perm())
-		warn(stderr, "could not write the promptreceipts trailer to the commit message; commit continues without a trailer")
+		warn(stderr, "could not write the promptpacket trailer to the commit message; commit continues without a trailer")
 		return nil
 	}
 	return nil
 }
 
 // HookPostCommit is the git post-commit hook: it attaches the pending redacted
-// entries as a git note on HEAD under refs/notes/promptreceipts, drains the
+// entries as a git note on HEAD under refs/notes/promptpacket, drains the
 // spool after success, and prints a terminal banner when capture/redaction is
 // missing, entries are rejected, or pollution filters skipped entries. It
 // never fails a commit.
@@ -403,7 +403,7 @@ func hookPostCommit(ctx context.Context, r gitutil.Repo, stderr io.Writer, opts 
 	if err := opts.step(ctx, "post-commit:spool-read"); err != nil {
 		return err
 	}
-	trailerPresent := HasPromptreceiptsTrailer(message)
+	trailerPresent := HasPromptPacketTrailer(message)
 	sequenceKind := automatedNoteCopyKind(r)
 	var commit string
 	var isMerge bool
@@ -426,7 +426,7 @@ func hookPostCommit(ctx context.Context, r gitutil.Repo, stderr io.Writer, opts 
 				return err
 			}
 			if !trailerPresent && !hasNote {
-				warn(stderr, "no prompt log attached to this commit: no pending entries were captured and no promptreceipts trailer is present (capture/redaction missing or not running; commit succeeded; PR will show no prompt log attached)")
+				warn(stderr, "no prompt log attached to this commit: no pending entries were captured and no promptpacket trailer is present (capture/redaction missing or not running; commit succeeded; PR will show no prompt log attached)")
 			} else if !trailerPresent && hasNote {
 				warn(stderr, "%s", sequenceCopiedStateWarning(sequenceKind, false, true))
 			}
@@ -441,10 +441,10 @@ func hookPostCommit(ctx context.Context, r gitutil.Repo, stderr io.Writer, opts 
 			case !trailerPresent && hasNote:
 				warn(stderr, "%s", sequenceCopiedStateWarning(sequenceKind, false, true))
 			case !trailerPresent && !hasNote:
-				warn(stderr, "no prompt log attached to this commit: no pending entries were captured and no promptreceipts trailer is present (capture/redaction missing or not running; commit succeeded; PR will show no prompt log attached)")
+				warn(stderr, "no prompt log attached to this commit: no pending entries were captured and no promptpacket trailer is present (capture/redaction missing or not running; commit succeeded; PR will show no prompt log attached)")
 			}
 		} else if !trailerPresent {
-			warn(stderr, "no prompt log attached to this commit: no pending entries were captured and no promptreceipts trailer is present (capture/redaction missing or not running; commit succeeded; PR will show no prompt log attached)")
+			warn(stderr, "no prompt log attached to this commit: no pending entries were captured and no promptpacket trailer is present (capture/redaction missing or not running; commit succeeded; PR will show no prompt log attached)")
 		}
 		// A valid zero-entry spool (`{"entries":[]}` or blank) is drained so a
 		// stale empty file does not persist and repeat warnings forever.
@@ -496,7 +496,7 @@ func hookPostCommit(ctx context.Context, r gitutil.Repo, stderr io.Writer, opts 
 		for _, w := range filterWarnings(report, filterCfg) {
 			warn(stderr, "%s", w)
 		}
-		if !HasPromptreceiptsTrailer(message) {
+		if !HasPromptPacketTrailer(message) {
 			warn(stderr, "no prompt log attached to this commit: all %d pending entries were skipped by transport filters (commit succeeded)", len(entries))
 		}
 		// Every entry was intentionally skipped (excluded/orchestrator/stale):
@@ -518,7 +518,7 @@ func hookPostCommit(ctx context.Context, r gitutil.Repo, stderr io.Writer, opts 
 		return nil
 	}
 	if len(normalized) == 0 {
-		if !HasPromptreceiptsTrailer(message) {
+		if !HasPromptPacketTrailer(message) {
 			warn(stderr, "no prompt log attached to this commit: no pending entries were captured (commit succeeded)")
 		}
 		return nil
@@ -604,7 +604,7 @@ func hookPostCommit(ctx context.Context, r gitutil.Repo, stderr io.Writer, opts 
 		}
 	}
 	if !matched {
-		warn(stderr, "prompt log note attached to commit %s but the commit message trailer is missing or does not match; the commit-msg hook may not be installed (run promptreceipts init)", shortSHA(commit))
+		warn(stderr, "prompt log note attached to commit %s but the commit message trailer is missing or does not match; the commit-msg hook may not be installed (run promptpacket init)", shortSHA(commit))
 	}
 	return nil
 }
@@ -722,11 +722,11 @@ func sequencePendingWarning(kind string, count int) string {
 func sequenceCopiedStateWarning(kind string, hasTrailer, hasNote bool) string {
 	switch {
 	case hasTrailer && hasNote:
-		return fmt.Sprintf("this %s commit carries a promptreceipts trailer and note copied from its source commit by Git's rewrite (version-dependent); the hook attached no new note or pending entries (commit succeeded)", kind)
+		return fmt.Sprintf("this %s commit carries a promptpacket trailer and note copied from its source commit by Git's rewrite (version-dependent); the hook attached no new note or pending entries (commit succeeded)", kind)
 	case hasTrailer && !hasNote:
-		return fmt.Sprintf("this %s commit carries a promptreceipts trailer copied from its source commit message; any matching note comes from Git's rewrite (version/notes.rewriteRef dependent) and may appear after this hook, and the hook attached no new note or pending entries (commit succeeded)", kind)
+		return fmt.Sprintf("this %s commit carries a promptpacket trailer copied from its source commit message; any matching note comes from Git's rewrite (version/notes.rewriteRef dependent) and may appear after this hook, and the hook attached no new note or pending entries (commit succeeded)", kind)
 	case !hasTrailer && hasNote:
-		return fmt.Sprintf("this %s commit carries a promptreceipts note copied from its source commit by Git's rewrite (version-dependent) without a matching promptreceipts trailer in the commit message; the hook attached no new note or pending entries (commit succeeded)", kind)
+		return fmt.Sprintf("this %s commit carries a promptpacket note copied from its source commit by Git's rewrite (version-dependent) without a matching promptpacket trailer in the commit message; the hook attached no new note or pending entries (commit succeeded)", kind)
 	default:
 		return ""
 	}
@@ -734,9 +734,9 @@ func sequenceCopiedStateWarning(kind string, hasTrailer, hasNote bool) string {
 
 // prePushActiveEnv guards the nested notes push inside pre-push so it cannot
 // recurse into the pre-push hook again.
-const prePushActiveEnv = "PROMPTRECEIPTS_PRE_PUSH_ACTIVE"
+const prePushActiveEnv = "PROMPTPACKET_PRE_PUSH_ACTIVE"
 
-// HookPrePush pushes refs/notes/promptreceipts to the remote the user is
+// HookPrePush pushes refs/notes/promptpacket to the remote the user is
 // pushing to. Warn-only: any failure prints a banner and exits 0 so the branch
 // push proceeds. The recursion guard makes the nested push a no-op for this
 // hook.
@@ -744,7 +744,7 @@ const prePushActiveEnv = "PROMPTRECEIPTS_PRE_PUSH_ACTIVE"
 // Known limitations (documented in docs/transport.md): Git invokes pre-push for
 // `git push --dry-run` with identical arguments/environment/stdin, so the
 // nested notes push is a real remote update even on a dry-run; set
-// PROMPTRECEIPTS_PRE_PUSH_ACTIVE=1 to skip this helper for one push. The hook
+// PROMPTPACKET_PRE_PUSH_ACTIVE=1 to skip this helper for one push. The hook
 // also runs before the branch is accepted, so a later-rejected branch push may
 // still leave the notes ref pushed.
 func HookPrePush(r gitutil.Repo, remote string, stderr io.Writer) error {
@@ -753,7 +753,7 @@ func HookPrePush(r gitutil.Repo, remote string, stderr io.Writer) error {
 	}
 	remote = strings.TrimSpace(remote)
 	if remote == "" {
-		warn(stderr, "pre-push hook received no remote name; refs/notes/promptreceipts was not pushed (branch push continues)")
+		warn(stderr, "pre-push hook received no remote name; refs/notes/promptpacket was not pushed (branch push continues)")
 		return nil
 	}
 	exists, err := r.NotesRefExists(logschema.NoteRef)

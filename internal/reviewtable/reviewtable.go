@@ -9,8 +9,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/Spoonsk/promptreceipts/internal/extract"
-	"github.com/Spoonsk/promptreceipts/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/extract"
+	"github.com/Spoonsk/promptpacket/internal/logschema"
 )
 
 // Criteria states.
@@ -191,12 +191,12 @@ func Render(in Input) (Result, error) {
 	case extract.StateMissing:
 		report.Findings = append(report.Findings, Finding{
 			Kind:    "missing-log",
-			Message: fmt.Sprintf("Missing prompt log: no refs/notes/promptreceipts note exists for any commit in range %q. This is an advisory finding, not a merge blocker.", rangeSpec),
+			Message: fmt.Sprintf("Missing prompt log: no refs/notes/promptpacket note exists for any commit in range %q. This is an advisory finding, not a merge blocker.", rangeSpec),
 		})
 	case extract.StateEmpty:
 		report.Findings = append(report.Findings, Finding{
 			Kind:    "empty-log",
-			Message: fmt.Sprintf("Empty prompt log: a refs/notes/promptreceipts note exists in range %q but contains zero entries. This is an advisory finding, not a merge blocker.", rangeSpec),
+			Message: fmt.Sprintf("Empty prompt log: a refs/notes/promptpacket note exists in range %q but contains zero entries. This is an advisory finding, not a merge blocker.", rangeSpec),
 		})
 	}
 
@@ -399,7 +399,7 @@ func shortSHAs(shas []string) string {
 
 func renderMarkdown(report Report, criteria string, hasCriteria bool) string {
 	var b strings.Builder
-	b.WriteString("# promptreceipts review table\n\n")
+	b.WriteString("# promptpacket review table\n\n")
 	fmt.Fprintf(&b, "Range: %s\n", quoteData(report.Range))
 	switch report.LogState {
 	case extract.StatePresent:
@@ -449,13 +449,13 @@ func renderMarkdown(report Report, criteria string, hasCriteria bool) string {
 			b.WriteString("| " + strings.Join(cells, " | ") + " |\n")
 		}
 	case extract.StateEmpty:
-		b.WriteString("Log state: **empty** — a refs/notes/promptreceipts note exists in the range but contains zero entries.\n")
+		b.WriteString("Log state: **empty** — a refs/notes/promptpacket note exists in the range but contains zero entries.\n")
 		b.WriteString("No prompt/model table: the prompt log is empty.\n")
 		if len(report.CommitsWithoutNotes) > 0 {
 			fmt.Fprintf(&b, "Commits without notes: %s\n", escapeCell(shortSHAs(report.CommitsWithoutNotes)))
 		}
 	default:
-		b.WriteString("Log state: **missing** — no refs/notes/promptreceipts note exists for any commit in the range.\n")
+		b.WriteString("Log state: **missing** — no refs/notes/promptpacket note exists for any commit in the range.\n")
 		b.WriteString("No prompt/model table: missing prompt log (advisory finding, not a merge blocker).\n")
 		if len(report.CommitsWithoutNotes) > 0 {
 			fmt.Fprintf(&b, "Commits without notes: %s\n", escapeCell(shortSHAs(report.CommitsWithoutNotes)))

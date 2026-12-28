@@ -10,14 +10,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Spoonsk/promptreceipts/internal/gitutil"
-	"github.com/Spoonsk/promptreceipts/internal/redaction"
-	"github.com/Spoonsk/promptreceipts/internal/rulelayers"
+	"github.com/Spoonsk/promptpacket/internal/gitutil"
+	"github.com/Spoonsk/promptpacket/internal/redaction"
+	"github.com/Spoonsk/promptpacket/internal/rulelayers"
 )
 
 func setupTestExe(t *testing.T) string {
 	t.Helper()
-	exe := filepath.Join(t.TempDir(), "promptreceipts")
+	exe := filepath.Join(t.TempDir(), "promptpacket")
 	if err := os.WriteFile(exe, []byte("placeholder"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -243,8 +243,8 @@ func TestInitFetchesAndPinsOrgRulesIntoCache(t *testing.T) {
 	}
 	common := repo.CommonGitDir()
 	rulesPath, metaPath := rulelayers.CachePaths(common)
-	if !strings.Contains(filepath.ToSlash(rulesPath), "/promptreceipts/"+rulelayers.OrgRulesCacheRulesName) {
-		t.Errorf("cache rules path = %s, want under git-common-dir promptreceipts/", rulesPath)
+	if !strings.Contains(filepath.ToSlash(rulesPath), "/promptpacket/"+rulelayers.OrgRulesCacheRulesName) {
+		t.Errorf("cache rules path = %s, want under git-common-dir promptpacket/", rulesPath)
 	}
 	gotBytes, err := os.ReadFile(rulesPath)
 	if err != nil {

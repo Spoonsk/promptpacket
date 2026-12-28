@@ -8,11 +8,11 @@ document and the code defaults identical. Related: [architecture.md](architectur
 [init-design.md](init-design.md). Recorded in
 [ADR 0007](adr/0007-layered-configuration-and-org-policy.md).*
 
-Behavior settings control how promptreceipts behaves under some conditions —
+Behavior settings control how PromptPacket behaves under some conditions —
 time windows, hard timeouts, truncation length, retention and similar policy
 choices. Every one has a documented default, is overridable by the individual
 on their machine and by an organization through policy, and is inspectable with
-`promptreceipts config` (value + source layer). Nothing is changed by an
+`promptpacket config` (value + source layer). Nothing is changed by an
 undocumented constant, and **no configuration layer can disable or weaken
 built-in redaction**.
 
@@ -23,9 +23,9 @@ Settings resolve in this order:
 | Order | Layer | Where | Source label | Notes |
 | --- | --- | --- | --- | --- |
 | 0 | Built-in default | compiled into the binary (`internal/config`) | `default` | Single source of defaults; immutable redaction floor sits below every layer. |
-| 1 | Committed repo config | `.promptreceipts.json` `settings` object at repository root (`reviewSkill` remains the existing top-level field) | `repo` | Committed and visible in pull-request review; identical for everyone using the repo. |
-| 2 | Per-machine user config | `<UserConfigDir>/promptreceipts/config.json` (`%AppData%\promptreceipts\config.json` on Windows; `$XDG_CONFIG_HOME/promptreceipts/config.json` or `~/.config/promptreceipts/config.json` on Linux; `~/Library/Application Support/promptreceipts/config.json` on macOS) | `machine` | Local, inspectable flat JSON file; not committed. |
-| 3 | Org policy (applied last) | pinned `orgPolicy` pointer in `.promptreceipts.json`, fetched/verified by `init` into a per-clone cache | `org-policy` (for policy-enforced default clamps/locks); explicit values keep their layer label plus a policy constraint | Sets bounds/locks (`min`/`max`, `allowed`/`forced`) and is applied last. |
+| 1 | Committed repo config | `.promptpacket.json` `settings` object at repository root (`reviewSkill` remains the existing top-level field) | `repo` | Committed and visible in pull-request review; identical for everyone using the repo. |
+| 2 | Per-machine user config | `<UserConfigDir>/promptpacket/config.json` (`%AppData%\promptpacket\config.json` on Windows; `$XDG_CONFIG_HOME/promptpacket/config.json` or `~/.config/promptpacket/config.json` on Linux; `~/Library/Application Support/promptpacket/config.json` on macOS) | `machine` | Local, inspectable flat JSON file; not committed. |
+| 3 | Org policy (applied last) | pinned `orgPolicy` pointer in `.promptpacket.json`, fetched/verified by `init` into a per-clone cache | `org-policy` (for policy-enforced default clamps/locks); explicit values keep their layer label plus a policy constraint | Sets bounds/locks (`min`/`max`, `allowed`/`forced`) and is applied last. |
 
 Rules:
 
@@ -64,14 +64,14 @@ Rules:
   committed `orgPolicy` pointer fails `init` loudly; at hook/config runtime it
   warns loudly and is not in force.
 
-Source labels shown by `promptreceipts config`: `default`, `repo`, `machine`,
+Source labels shown by `promptpacket config`: `default`, `repo`, `machine`,
 `org-policy`, plus policy constraint text (`within org policy bounds (min X,
 max Y)`, `clamped to org policy minimum/maximum X`, `locked to X by org
 policy`, `locked/forced to true|false by org policy`).
 
 ## Canonical settings table
 
-<!-- promptreceipts-settings-table:start -->
+<!-- promptpacket-settings-table:start -->
 | Setting | Type | Default | Built-in range | Layer(s) | Effect | Tradeoff |
 | --- | --- | --- | --- | --- | --- | --- |
 | `attachStaleWindowDays` | integer (days) | 30 | 1..3650 | default, repo, machine, org-policy | Pending entries older than N days are skipped and dropped from attach in both commit hooks (count-only warning). | Smaller values drop older prompts and spool rows sooner; larger values keep delayed or suspended work eligible but retain older pending prompts longer. |
@@ -82,7 +82,7 @@ policy`, `locked/forced to true|false by org policy`).
 | `localLogRetentionDays` | integer (days) | 30 | 1..3650 | default, repo, machine, org-policy | Local log retention target (~30-day architecture retention decision). No local log store exists yet; capture writes only the redacted per-worktree pending spool and the per-clone uncommitted watermark, so this setting stays reserved, validated and inspectable until a local log store lands. | Shorter local retention limits local exposure; longer keeps local debugging data. |
 | `notesRetentionDays` | integer (days) | 0 | 0..36500 (0 = keep forever) | default, repo, machine, org-policy | Reserved retention cut-off for prompt notes; no pruning is implemented in v1; 0 keeps notes forever; positive values are validated/inspectable only until an opt-in prune/archive feature ships. | Keeping notes forever preserves long-tail coaching/audit history; a positive cut-off would bound notes growth and support privacy-driven retention once an opt-in feature ships, but cleanup carries history-rewrite and stale-clone resurrection risk when it is ever run. |
 | `reviewSkill` | boolean | true | true or false | default, repo (top-level reviewSkill), machine (settings), org-policy | Whether init installs or updates the embedded version-stamped review skill; init --review-skill and --no-review-skill update the committed repo layer. | Disabling keeps skill files out of the repository; enabling keeps reviewers on the skill matched to the pinned binary version. |
-<!-- promptreceipts-settings-table:end -->
+<!-- promptpacket-settings-table:end -->
 
 Notes on settings with deferred or partial wiring:
 
@@ -100,7 +100,7 @@ Notes on settings with deferred or partial wiring:
   known (to locate the per-clone org policy cache); it is bounded by the
   built-in default/test seam timeout, after which the wrapper deducts elapsed
   time and enforces the configured timeout on the remaining hook budget and
-  phases. `promptreceipts doctor` also bounds its hook-binary version probe
+  phases. `promptpacket doctor` also bounds its hook-binary version probe
   with the effective value ([doctor.md](doctor.md)). See the hook-timeout
   detail in [transport.md](transport.md#hard-internal-commit-path-timeout).
 - **`reasoningTailLength`** semantics: positive truncates the reasoning tail to
@@ -130,7 +130,7 @@ Notes on settings with deferred or partial wiring:
   not apply to hooks: hooks never fetch.
 - **`visibilityCheckTimeoutSeconds`** is wired into `init`'s visibility HTTP
   query and context deadline (cached org-policy bounds included when a valid
-  cache is present) and into `promptreceipts doctor`'s read-only visibility
+  cache is present) and into `promptpacket doctor`'s read-only visibility
   check ([doctor.md](doctor.md)).
 - **`localLogRetentionDays`** reflects the architecture decision (~30 days
   local logs need not live longer). No local log store exists yet; the setting
@@ -183,12 +183,12 @@ canonical settings table and do not use environment overrides):
   config key (multivalue, never committed):
 
   ```bash
-  git config --local --add promptreceipts.copilotideUserDataDir copilotide:/mnt/host/Code
+  git config --local --add promptpacket.copilotideUserDataDir copilotide:/mnt/host/Code
   ```
 
   The `copilotide:` prefix matching SpecStory's `--user-data-dir` convention is
   optional; a value ending in `workspaceStorage` is also accepted. The hook and
-  `promptreceipts doctor` resolve `<override>/User/workspaceStorage` and match
+  `promptpacket doctor` resolve `<override>/User/workspaceStorage` and match
   workspace entries by direct path or remote-URI folder basename. A configured
   override that is missing/unreadable, or a remote/container environment where
   no storage is visible and no override is configured, produces a loud
@@ -196,13 +196,13 @@ canonical settings table and do not use environment overrides):
   paths (leading `\\`/`//`, including `\\?\`) are rejected for session,
   workspace and evidence paths before any filesystem access; only local paths
   are accepted. Copilot session-file reads are size-bounded (see fixed constants below)
-  so a malformed/oversized file cannot unbounded the commit path. `promptreceipts init`
+  so a malformed/oversized file cannot unbounded the commit path. `promptpacket init`
   itself does not write this key; set it per clone inside the container/remote
   checkout.
 
 ## Repo and machine config examples
 
-Committed repository config (`.promptreceipts.json`; unrelated fields such as
+Committed repository config (`.promptpacket.json`; unrelated fields such as
 `version`, `ecosystem`, `harnesses`, `publicRepoAcknowledgment`, `orgRules` and
 custom forward-compatible fields are preserved):
 
@@ -214,7 +214,7 @@ custom forward-compatible fields are preserved):
     "hookTimeoutSeconds": 8
   },
   "orgPolicy": {
-    "source": "https://github.com/acme/promptreceipts-policy.git",
+    "source": "https://github.com/acme/promptpacket-policy.git",
     "path": "policy.json",
     "commit": "0123456789abcdef0123456789abcdef01234567",
     "sha256": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -222,7 +222,7 @@ custom forward-compatible fields are preserved):
 }
 ```
 
-Per-machine user config (`<UserConfigDir>/promptreceipts/config.json`; root
+Per-machine user config (`<UserConfigDir>/promptpacket/config.json`; root
 allows only `settings`):
 
 ```json
@@ -242,13 +242,13 @@ setting/key.
 
 ## Org policy (`orgPolicy` pointer and policy file)
 
-The committed `.promptreceipts.json` may carry a top-level optional pointer
+The committed `.promptpacket.json` may carry a top-level optional pointer
 modeled on `orgRules`:
 
 ```json
 {
   "orgPolicy": {
-    "source": "https://github.com/acme/promptreceipts-policy.git",
+    "source": "https://github.com/acme/promptpacket-policy.git",
     "path": "policy.json",
     "commit": "0123456789abcdef0123456789abcdef01234567",
     "sha256": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -270,7 +270,7 @@ at any level, no unknown keys/settings):
 
 ```json
 {
-  "schemaVersion": "promptreceipts-policy/0.1",
+  "schemaVersion": "promptpacket-policy/0.1",
   "settings": {
     "attachStaleWindowDays": { "min": 7, "max": 30 },
     "hookTimeoutSeconds": { "min": 1, "max": 10 },
@@ -280,7 +280,7 @@ at any level, no unknown keys/settings):
 ```
 
 - `schemaVersion` is optional; when present it must be
-  `promptreceipts-policy/0.1`. `settings` is required and must be an object (an
+  `promptpacket-policy/0.1`. `settings` is required and must be an object (an
   empty object is a valid no-op policy).
 - **Integer settings** use an object with allowed keys `min` and/or `max`
   (integers within the setting's built-in range, `min` must not exceed `max`).
@@ -300,7 +300,7 @@ at any level, no unknown keys/settings):
   not valid`). Errors never echo credential values or policy content.
 - Out-of-policy explicit repo/machine values fail loud naming the setting and
   the policy constraint (for example
-  `.promptreceipts.json: setting "attachStaleWindowDays": value 3 is below the
+  `.promptpacket.json: setting "attachStaleWindowDays": value 3 is below the
   org policy minimum 7 (explicit out-of-policy overrides are refused, never
   clamped)`): `init` and `config` fail (exit 1/error); hooks warn loudly naming
   the setting and use the built-in default (bounded by an in-force policy)
@@ -317,8 +317,8 @@ parsed/validated before caching). Only on success does it write atomically
 (mode `0o600`, not committed/tracked) under the repository's **common git dir**
 so linked worktrees share the cache:
 
-- `<git-common-dir>/promptreceipts/org-policy.json`
-- `<git-common-dir>/promptreceipts/org-policy.meta.json` (meta storing
+- `<git-common-dir>/promptpacket/org-policy.json`
+- `<git-common-dir>/promptpacket/org-policy.meta.json` (meta storing
   `source`, `path`, `commit`, `sha256`)
 
 If an already-valid cache matches the committed pointer, `init` needs no
@@ -336,20 +336,20 @@ Hooks and the `config` command never fetch: they read the per-clone cache
 only, verify meta matches the committed pointer and the sha256 digest, parse
 the policy, and warn loudly `ORG POLICY IS NOT IN FORCE` every invocation when
 the cache is missing, stale, digest-mismatched or invalid. If the committed
-`.promptreceipts.json` itself cannot be read or parsed as JSON, that config
+`.promptpacket.json` itself cannot be read or parsed as JSON, that config
 problem is reported loudly and value-free instead (`config`/`init` fail naming
-`.promptreceipts.json`; hooks warn and use the safe defaults); policy is not
+`.promptpacket.json`; hooks warn and use the safe defaults); policy is not
 applied in that case. A malformed committed `orgPolicy` pointer emits the
 `ORG POLICY IS NOT IN FORCE` pointer banner above (init fails loud; hooks warn
 value-free). No network call happens on the commit path (the source-level AST
 audit and GIT_TRACE runtime proof cover the closure, including the new policy
 cache reader).
 
-## `promptreceipts config` — effective-config inspection
+## `promptpacket config` — effective-config inspection
 
 ```bash
-promptreceipts config          # plain-language value + source + policy constraint
-promptreceipts config --json   # machine-readable report
+promptpacket config          # plain-language value + source + policy constraint
+promptpacket config --json   # machine-readable report
 ```
 
 Shows every documented setting's effective value and source layer (`default`,
@@ -365,10 +365,10 @@ setting/key (exit 1); an unavailable/stale/invalid org policy warns loudly
 `ORG POLICY IS NOT IN FORCE` on stderr and still prints the effective config
 with policy not in force (exit 0). Unknown flags/arguments exit 2; outside a
 git work tree exits 1. `init` and hooks use the same effective-config loader
-(shared with diagnostics such as `promptreceipts doctor`; see
+(shared with diagnostics such as `promptpacket doctor`; see
 [doctor.md](doctor.md)).
 
-JSON shape (`promptreceipts-config/0.1`): `schemaVersion`,
+JSON shape (`promptpacket-config/0.1`): `schemaVersion`,
 `repoConfigPath`, `repoConfigPresent`, `machineConfigPath`,
 `machineConfigPresent`, `settings` (array of `{key, type, value, source,
 policyConstraint?, policyLocked?, policyBounds?}`), `orgPolicy`
@@ -379,14 +379,14 @@ policyConstraint?, policyLocked?, policyBounds?}`), `orgPolicy`
 
 | Surface | Value | Effect |
 | --- | --- | --- |
-| `.promptreceipts-rules.json` | committed declarative redaction rules file | Additive repo redaction rules; built-ins still run and win overlaps. Validated strictly by `init`; invalid warns loudly in hooks. See [redaction-rules.md](redaction-rules.md). |
-| `orgRules` pointer | `{source,path,commit,sha256}` in `.promptreceipts.json` | Additive org redaction rules fetched/verified by `init` into the common git dir cache; not a behavior setting, can only add rules. See [redaction-rules.md](redaction-rules.md). |
-| `orgPolicy` pointer | `{source,path,commit,sha256}` in `.promptreceipts.json` | Behavior setting bounds/locks fetched/verified by `init` into the common git dir cache (above). |
-| `publicRepoAcknowledgment` | committed object in `.promptreceipts.json` | Typed acknowledgment for public/unknown-visibility repos; required by `init`'s public-repository lock; not a behavior setting. See [init-design.md](init-design.md). |
-| `reviewSkill` | committed top-level boolean in `.promptreceipts.json` | The repo-layer value of the `reviewSkill` behavior setting (above). |
-| `git config --local promptreceipts.excludeConversation <source>/<id>` | local per-clone multivalue git config | Transport privacy exclusion: skips/drops matching pending conversations; local only, not committable, every clone must set it. Malformed values warn naming the key and are ignored. See [transport.md](transport.md#local-per-clone-conversation-exclusion-vector-2). |
-| `PROMPTRECEIPTS_RULES_FILE` env | local file path | Local debugging-only additive redaction rules layer; per-machine/invisible, never load-bearing, cannot disable built-ins/repo/org rules; invalid path warns loudly. Not a behavior setting and not an override layer for settings. |
-| `PROMPTRECEIPTS_PRE_PUSH_ACTIVE` env | any non-empty value | Recursion guard to skip the installed pre-push notes push helper for one push (for example `git push --dry-run`); not a behavior setting. |
+| `.promptpacket-rules.json` | committed declarative redaction rules file | Additive repo redaction rules; built-ins still run and win overlaps. Validated strictly by `init`; invalid warns loudly in hooks. See [redaction-rules.md](redaction-rules.md). |
+| `orgRules` pointer | `{source,path,commit,sha256}` in `.promptpacket.json` | Additive org redaction rules fetched/verified by `init` into the common git dir cache; not a behavior setting, can only add rules. See [redaction-rules.md](redaction-rules.md). |
+| `orgPolicy` pointer | `{source,path,commit,sha256}` in `.promptpacket.json` | Behavior setting bounds/locks fetched/verified by `init` into the common git dir cache (above). |
+| `publicRepoAcknowledgment` | committed object in `.promptpacket.json` | Typed acknowledgment for public/unknown-visibility repos; required by `init`'s public-repository lock; not a behavior setting. See [init-design.md](init-design.md). |
+| `reviewSkill` | committed top-level boolean in `.promptpacket.json` | The repo-layer value of the `reviewSkill` behavior setting (above). |
+| `git config --local promptpacket.excludeConversation <source>/<id>` | local per-clone multivalue git config | Transport privacy exclusion: skips/drops matching pending conversations; local only, not committable, every clone must set it. Malformed values warn naming the key and are ignored. See [transport.md](transport.md#local-per-clone-conversation-exclusion-vector-2). |
+| `PROMPTPACKET_RULES_FILE` env | local file path | Local debugging-only additive redaction rules layer; per-machine/invisible, never load-bearing, cannot disable built-ins/repo/org rules; invalid path warns loudly. Not a behavior setting and not an override layer for settings. |
+| `PROMPTPACKET_PRE_PUSH_ACTIVE` env | any non-empty value | Recursion guard to skip the installed pre-push notes push helper for one push (for example `git push --dry-run`); not a behavior setting. |
 | `GITHUB_TOKEN` / `GH_TOKEN`, `AZURE_DEVOPS_EXT_PAT` / `AZURE_DEVOPS_PAT` | optional env tokens | Optional read tokens for `init`'s visibility check only; never sent prompt data and never embedded in config. |
 
 ## Validation and error behavior
@@ -401,7 +401,7 @@ policyConstraint?, policyLocked?, policyBounds?}`), `orgPolicy`
 | Redaction-floor setting attempt (any layer) | Fail loud: built-in redaction is immutable; exit 1 | Warn loudly: built-in redaction is immutable; built-in redaction still runs; commit succeeds |
 | Malformed committed `orgPolicy` pointer | `init` fails loud; `config` error naming `orgPolicy`; exit 1 | Warn loudly `ORG POLICY IS NOT IN FORCE` (malformed pointer); policy not in force; commit succeeds |
 | Org policy cache missing / stale / digest mismatch / invalid policy | Warn loudly `ORG POLICY IS NOT IN FORCE` (value-free reason category); config output shows not in force; `init` fetches/verifies (warn-only on failure) | Warn loudly `ORG POLICY IS NOT IN FORCE` every hook run; policy not in force; defaults/repo/machine still apply; no fetch; commit succeeds |
-| Unknown top-level `.promptreceipts.json` field | Preserved for forward compatibility (documented pin fields/custom fields); a documented setting misplaced at top level fails loud naming the setting | Preserved; misplaced setting warns loudly naming it; commit succeeds |
+| Unknown top-level `.promptpacket.json` field | Preserved for forward compatibility (documented pin fields/custom fields); a documented setting misplaced at top level fails loud naming the setting | Preserved; misplaced setting warns loudly naming it; commit succeeds |
 | Duplicate JSON object keys / malformed JSON | Fail loud (value-free decoder error); exit 1 | Warn loudly; config unusable → defaults safe fallback; commit succeeds |
 | Org policy file > 1 MiB, bounds outside built-in range, `min > max`, both `allowed` and `forced`, empty `allowed` | Policy rejected (`ORG POLICY IS NOT IN FORCE` with reason); init warn-only on fetch; `config`/hooks show not in force | Warn loudly `ORG POLICY IS NOT IN FORCE`; commit succeeds |
 
@@ -417,8 +417,8 @@ identically).
 ## Security floor and fixed constants
 
 **Built-in redaction is an immutable floor.** No configuration layer — built-in
-default, repo `.promptreceipts.json` settings, machine config, org policy, or
-the local `PROMPTRECEIPTS_RULES_FILE` debug override — can disable, bypass,
+default, repo `.promptpacket.json` settings, machine config, org policy, or
+the local `PROMPTPACKET_RULES_FILE` debug override — can disable, bypass,
 reorder, lower or weaken built-in redaction. Custom rules (repo/org/local) are
 additive only; built-in matches always run and win overlaps; entropy/context/
 known-format rules have no configuration switches. Attempts to configure

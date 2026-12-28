@@ -6,7 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/Spoonsk/promptreceipts/internal/skill"
+	"github.com/Spoonsk/promptpacket/internal/skill"
 )
 
 // planReviewSkill plans install/update actions for the embedded review skill
@@ -40,7 +40,7 @@ func planReviewSkill(root, version string) ([]plannedAction, []string, error) {
 		inst := skill.Inspect(content)
 		switch {
 		case !inst.Managed:
-			warnings = append(warnings, fmt.Sprintf("existing file %s is not a promptreceipts-managed review skill; leaving it untouched (remove it to let init install the skill)", rel))
+			warnings = append(warnings, fmt.Sprintf("existing file %s is not a promptpacket-managed review skill; leaving it untouched (remove it to let init install the skill)", rel))
 		case !inst.ValidHeader || !inst.BodyMatches:
 			warnings = append(warnings, fmt.Sprintf("review skill %s has local modifications or an invalid managed header; leaving it untouched (remove or revert it to let init update it)", rel))
 		case skill.ContentMatches(content, version):

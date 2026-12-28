@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Spoonsk/promptreceipts/internal/gitutil"
-	"github.com/Spoonsk/promptreceipts/internal/skill"
+	"github.com/Spoonsk/promptpacket/internal/gitutil"
+	"github.com/Spoonsk/promptpacket/internal/skill"
 )
 
 func acceptFor(repo gitutil.Repo) string {
@@ -64,7 +64,7 @@ func readSkill(t *testing.T, root, rel string) ([]byte, bool) {
 
 func TestInitInstallsReviewSkillAndUpdatesVersion(t *testing.T) {
 	repo := newTempRepo(t)
-	exe := filepath.Join(t.TempDir(), "promptreceipts")
+	exe := filepath.Join(t.TempDir(), "promptpacket")
 	if err := os.WriteFile(exe, []byte("placeholder"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func TestInitInstallsReviewSkillAndUpdatesVersion(t *testing.T) {
 
 func TestInitReviewSkillOptOutAndReenable(t *testing.T) {
 	repo := newTempRepo(t)
-	exe := filepath.Join(t.TempDir(), "promptreceipts")
+	exe := filepath.Join(t.TempDir(), "promptpacket")
 	if err := os.WriteFile(exe, []byte("placeholder"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +236,7 @@ func TestInitReviewSkillOptOutAndReenable(t *testing.T) {
 
 func TestInitPreservesModifiedAndUnmanagedSkills(t *testing.T) {
 	repo := newTempRepo(t)
-	exe := filepath.Join(t.TempDir(), "promptreceipts")
+	exe := filepath.Join(t.TempDir(), "promptpacket")
 	if err := os.WriteFile(exe, []byte("placeholder"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -282,7 +282,7 @@ func TestInitPreservesModifiedAndUnmanagedSkills(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Init with unmanaged file: %v", err)
 	}
-	if !strings.Contains(strings.Join(res2.Warnings, "\n"), "not a promptreceipts-managed review skill") {
+	if !strings.Contains(strings.Join(res2.Warnings, "\n"), "not a promptpacket-managed review skill") {
 		t.Errorf("unmanaged-file warning missing: %v", res2.Warnings)
 	}
 	kept, _ := os.ReadFile(target)
@@ -293,7 +293,7 @@ func TestInitPreservesModifiedAndUnmanagedSkills(t *testing.T) {
 
 func TestInitConfigPreservesOtherFieldsAndRequiresValidJSON(t *testing.T) {
 	repo := newTempRepo(t)
-	exe := filepath.Join(t.TempDir(), "promptreceipts")
+	exe := filepath.Join(t.TempDir(), "promptpacket")
 	if err := os.WriteFile(exe, []byte("placeholder"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -344,7 +344,7 @@ func TestInitConfigPreservesOtherFieldsAndRequiresValidJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := Init(badRepo, Options{Executable: exe, Version: "v0.1.0"}); err == nil {
-		t.Errorf("invalid .promptreceipts.json did not fail init")
+		t.Errorf("invalid .promptpacket.json did not fail init")
 	}
 	if err := os.WriteFile(filepath.Join(badRepo.Root, repoConfigFile), []byte(`{"reviewSkill":"yes"}`), 0o644); err != nil {
 		t.Fatal(err)
@@ -356,7 +356,7 @@ func TestInitConfigPreservesOtherFieldsAndRequiresValidJSON(t *testing.T) {
 
 func TestInitValidatesInjectedVersionBeforeWiring(t *testing.T) {
 	repo := newTempRepo(t)
-	exe := filepath.Join(t.TempDir(), "promptreceipts")
+	exe := filepath.Join(t.TempDir(), "promptpacket")
 	if err := os.WriteFile(exe, []byte("placeholder"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -377,7 +377,7 @@ func TestInitValidatesInjectedVersionBeforeWiring(t *testing.T) {
 		t.Error("invalid version still installed a review skill")
 	}
 	if _, err := os.Stat(filepath.Join(repo.Root, repoConfigFile)); !os.IsNotExist(err) {
-		t.Errorf("invalid version still wrote .promptreceipts.json (err=%v)", err)
+		t.Errorf("invalid version still wrote .promptpacket.json (err=%v)", err)
 	}
 
 	res, err := Init(repo, Options{Executable: exe, Version: "dev", AcceptPublicRepo: acceptFor(repo)})
@@ -394,7 +394,7 @@ func TestInitValidatesInjectedVersionBeforeWiring(t *testing.T) {
 
 func TestInitDryRunPlansConfigAndSkillWithoutWriting(t *testing.T) {
 	repo := newTempRepo(t)
-	exe := filepath.Join(t.TempDir(), "promptreceipts")
+	exe := filepath.Join(t.TempDir(), "promptpacket")
 	if err := os.WriteFile(exe, []byte("placeholder"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -403,7 +403,7 @@ func TestInitDryRunPlansConfigAndSkillWithoutWriting(t *testing.T) {
 		t.Fatalf("dry-run Init: %v", err)
 	}
 	joined := strings.Join(res.Actions, "\n")
-	if !strings.Contains(joined, "write .promptreceipts.json (reviewSkill: true)") {
+	if !strings.Contains(joined, "write .promptpacket.json (reviewSkill: true)") {
 		t.Errorf("dry-run missing config action: %v", res.Actions)
 	}
 	if !strings.Contains(joined, "install review skill (version v0.1.0)") {
@@ -413,6 +413,6 @@ func TestInitDryRunPlansConfigAndSkillWithoutWriting(t *testing.T) {
 		t.Errorf("dry-run wrote a skill file")
 	}
 	if _, err := os.Stat(filepath.Join(repo.Root, repoConfigFile)); !os.IsNotExist(err) {
-		t.Errorf("dry-run wrote .promptreceipts.json (err=%v)", err)
+		t.Errorf("dry-run wrote .promptpacket.json (err=%v)", err)
 	}
 }

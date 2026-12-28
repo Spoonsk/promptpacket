@@ -1,6 +1,6 @@
 # Security policy
 
-promptreceipts stores redacted AI prompts in your repository. Redaction is
+PromptPacket stores redacted AI prompts in your repository. Redaction is
 load-bearing: a secret format it misses could end up committed. This project
 must never become a new source of credential leakage, so misses are treated
 as security reports, not ordinary bugs.
@@ -34,10 +34,10 @@ reporting rather than a public issue.
 
 ## Scope note
 
-promptreceipts is pre-1.0. Anyone who can read a repository using it can read
+PromptPacket is pre-1.0. Anyone who can read a repository using it can read
 the redacted prompts stored there. Treat public-repository use as a
 deliberate, informed decision: redaction reduces risk, it does not eliminate
-it. Custom redaction rules files (`.promptreceipts-rules.json`, org rules,
+it. Custom redaction rules files (`.promptpacket-rules.json`, org rules,
 local overrides) can themselves be sensitive because a pattern reveals the
 internal format it matches: keep org rules in a private repository and treat
 committed repo rules as sensitive review artifacts. See
@@ -60,11 +60,11 @@ Treat built-in redaction as weaker for prompts written in other languages.
 Other languages rely primarily on the known-format and entropy tiers; a
 low-entropy secret in non-English prose with no recognized format and no
 English-style key/value context may not be redacted. Custom rules
-(`.promptreceipts-rules.json`, org rules, or the local
-`PROMPTRECEIPTS_RULES_FILE` debug override; see
+(`.promptpacket-rules.json`, org rules, or the local
+`PROMPTPACKET_RULES_FILE` debug override; see
 [redaction-rules.md](docs/redaction-rules.md)) are the mitigation for
 language-specific secret phrasing — add regex rules for those patterns and
-verify them with `promptreceipts rules test` against synthetic samples before
+verify them with `promptpacket rules test` against synthetic samples before
 relying on the tool for those prompts.
 
 ## Public-repository lock
@@ -75,10 +75,10 @@ change and treats unknown visibility the same as public:
 
 - On a public or unknown-visibility repository, `init` refuses to proceed
   until an explicit typed acknowledgment matching the displayed repository name
-  is supplied (`promptreceipts init --accept-public-repo <name>`). A missing,
+  is supplied (`promptpacket init --accept-public-repo <name>`). A missing,
   empty or mismatching value fails loudly before any file or git-config change.
 - Accepting records `publicRepoAcknowledgment` (including the plain-language
-  risk statement) in committed `.promptreceipts.json`. A detectable private
+  risk statement) in committed `.promptpacket.json`. A detectable private
   repository proceeds without the acknowledgment and does not record it.
 - Detection supports GitHub and Azure DevOps remotes with a short-timeout API
   query and optional standard tokens; offline, timeout, missing-token,

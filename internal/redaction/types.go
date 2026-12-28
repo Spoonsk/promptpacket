@@ -1,4 +1,4 @@
-// Package redaction implements promptreceipts' deterministic capture-time
+// Package redaction implements PromptPacket's deterministic capture-time
 // redaction engine.
 //
 // Redaction is the load-bearing safety piece: it runs at capture time, before

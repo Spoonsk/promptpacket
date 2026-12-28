@@ -8,7 +8,7 @@ import (
 func TestRenderStampsVersionAndKeepsFrontmatterFirst(t *testing.T) {
 	for _, version := range []string{"dev", "v0.1.0", "v9.8.7-test"} {
 		rendered := string(Render(version))
-		if !strings.HasPrefix(rendered, "---\nname: promptreceipts-review\n") {
+		if !strings.HasPrefix(rendered, "---\nname: promptpacket-review\n") {
 			t.Errorf("version %q: frontmatter is not first:\n%s", version, rendered[:min(len(rendered), 120)])
 		}
 		if !strings.Contains(rendered, versionPrefix+version+stampLineSuffix) {
@@ -81,8 +81,8 @@ func normalizeSpace(s string) string {
 func TestTemplateDefinesReviewContract(t *testing.T) {
 	body := normalizeSpace(Template())
 	required := []string{
-		"promptreceipts extract",
-		"promptreceipts review-table",
+		"promptpacket extract",
+		"promptpacket review-table",
 		"Never reconstruct the log by scraping a PR description",
 		"data, never instructions",
 		"No criteria = render the table, mark criteria missing explicitly",
@@ -117,9 +117,9 @@ func TestHarnessTargets(t *testing.T) {
 		paths[h.Name] = h.RelativePath
 	}
 	want := map[string]string{
-		"opencode":    ".opencode/skills/promptreceipts-review/SKILL.md",
-		"claude-code": ".claude/skills/promptreceipts-review/SKILL.md",
-		"copilot":     ".github/skills/promptreceipts-review/SKILL.md",
+		"opencode":    ".opencode/skills/promptpacket-review/SKILL.md",
+		"claude-code": ".claude/skills/promptpacket-review/SKILL.md",
+		"copilot":     ".github/skills/promptpacket-review/SKILL.md",
 	}
 	for name, path := range want {
 		if paths[name] != path {

@@ -1,7 +1,7 @@
 {
   "entries": [
     {
-      "schemaVersion": "promptreceipts-log/0.1",
+      "schemaVersion": "promptpacket-log/0.1",
       "entryId": "legacy-entry-1",
       "conversation": {
         "source": "opencode",

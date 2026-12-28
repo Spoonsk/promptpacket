@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Spoonsk/promptreceipts/internal/logschema"
-	"github.com/Spoonsk/promptreceipts/internal/setup"
-	"github.com/Spoonsk/promptreceipts/internal/skill"
+	"github.com/Spoonsk/promptpacket/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/setup"
+	"github.com/Spoonsk/promptpacket/internal/skill"
 )
 
 type cliDoctorJSON struct {
@@ -88,7 +88,7 @@ func snapshotDoctorRepo(t *testing.T, r *testRepo) map[string]string {
 		}
 		t.Fatalf("snapshot %s: %v", key, err)
 	}
-	readOptional("config", filepath.Join(r.dir, ".promptreceipts.json"))
+	readOptional("config", filepath.Join(r.dir, ".promptpacket.json"))
 	readOptional("pending", r.pendingPath())
 	hooksDir := r.hooksDir()
 	if entries, err := os.ReadDir(hooksDir); err == nil {
@@ -146,7 +146,7 @@ func TestE2EDoctorHealthyPlainJSONHelpAndUsage(t *testing.T) {
 		t.Fatalf("doctor healthy = code %d stderr %q\nstdout:\n%s", plain.code, plain.stderr, plain.stdout)
 	}
 	for _, want := range []string{
-		"promptreceipts doctor: repository ",
+		"promptpacket doctor: repository ",
 		"Overall: HEALTHY",
 		"Git hooks:",
 		"Git notes configuration:",
@@ -184,7 +184,7 @@ func TestE2EDoctorHealthyPlainJSONHelpAndUsage(t *testing.T) {
 		t.Fatalf("doctor --json healthy = code %d stderr %q", js.code, js.stderr)
 	}
 	rep := parseCliDoctorJSON(t, js.stdout)
-	if rep.SchemaVersion != "promptreceipts-doctor/0.1" {
+	if rep.SchemaVersion != "promptpacket-doctor/0.1" {
 		t.Errorf("schemaVersion = %q", rep.SchemaVersion)
 	}
 	if rep.Status != "healthy" || rep.ExitCode != 0 {
@@ -213,7 +213,7 @@ func TestE2EDoctorHealthyPlainJSONHelpAndUsage(t *testing.T) {
 		}
 	}
 	lastStatus, lastSummary, _, _, _ := rep.check(t, "last-commit")
-	if lastStatus != "ok" || !strings.Contains(lastSummary, "matching Promptreceipts trailer") {
+	if lastStatus != "ok" || !strings.Contains(lastSummary, "matching PromptPacket trailer") {
 		t.Errorf("last-commit = %q %q", lastStatus, lastSummary)
 	}
 	if len(rep.Fixes) != 0 {
@@ -244,9 +244,9 @@ func TestE2EDoctorHealthyPlainJSONHelpAndUsage(t *testing.T) {
 		t.Fatalf("doctor --help = code %d stderr %q", help.code, help.stderr)
 	}
 	for _, want := range []string{
-		"promptreceipts doctor — diagnose why no prompt log was attached",
+		"promptpacket doctor — diagnose why no prompt log was attached",
 		"Usage:",
-		"promptreceipts doctor [--json] [--fix]",
+		"promptpacket doctor [--json] [--fix]",
 		"Exit codes:",
 		"0  healthy",
 		"1  degraded",
@@ -286,7 +286,7 @@ func TestE2EDoctorReadOnlyNoWritesAndFixAnnouncedReversible(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dead := filepath.Join(t.TempDir(), "missing-promptreceipts-bin")
+	dead := filepath.Join(t.TempDir(), "missing-promptpacket-bin")
 	broken := strings.Replace(string(content), filepath.ToSlash(e2eBinary), filepath.ToSlash(dead), 1)
 	if broken == string(content) {
 		t.Fatalf("test fixture did not rewrite commit-msg hook binary path")
@@ -307,7 +307,7 @@ func TestE2EDoctorReadOnlyNoWritesAndFixAnnouncedReversible(t *testing.T) {
 		filepath.ToSlash(dead),
 		"missing notes fetch refspec",
 		"Safe repairs are available",
-		"promptreceipts doctor --fix",
+		"promptpacket doctor --fix",
 		"fix:",
 	} {
 		if !strings.Contains(plain.stdout, want) {
@@ -357,7 +357,7 @@ func TestE2EDoctorReadOnlyNoWritesAndFixAnnouncedReversible(t *testing.T) {
 	if !strings.Contains(string(fixedHook), filepath.ToSlash(e2eBinary)) || strings.Contains(string(fixedHook), filepath.ToSlash(dead)) {
 		t.Errorf("commit-msg hook was not restored to the current binary path")
 	}
-	if got := strings.TrimSpace(r.git("config", "--local", "--get-all", "remote.origin.fetch")); got != "+refs/notes/promptreceipts:refs/notes/promptreceipts" {
+	if got := strings.TrimSpace(r.git("config", "--local", "--get-all", "remote.origin.fetch")); got != "+refs/notes/promptpacket:refs/notes/promptpacket" {
 		t.Errorf("fetch refspec after fix = %q", got)
 	}
 	afterFix := snapshotDoctorRepo(t, r)
@@ -396,7 +396,7 @@ func TestE2EDoctorReadOnlyNoWritesAndFixAnnouncedReversible(t *testing.T) {
 	if f.Step != 1 || f.CheckID != "git-notes-config" || !f.Applied || !strings.Contains(f.Description, "remote.origin.fetch") {
 		t.Errorf("JSON fix = %+v, want step 1 applied git-notes-config remote.origin.fetch repair", f)
 	}
-	if got := strings.TrimSpace(r.git("config", "--local", "--get-all", "remote.origin.fetch")); got != "+refs/notes/promptreceipts:refs/notes/promptreceipts" {
+	if got := strings.TrimSpace(r.git("config", "--local", "--get-all", "remote.origin.fetch")); got != "+refs/notes/promptpacket:refs/notes/promptpacket" {
 		t.Errorf("fetch refspec after JSON fix = %q", got)
 	}
 }
@@ -410,7 +410,7 @@ func TestE2EDoctorBrokenFixturesDiagnosedByName(t *testing.T) {
 		if res.code != 3 || res.stderr != "" {
 			t.Fatalf("missing refspec doctor = code %d stderr %q", res.code, res.stderr)
 		}
-		for _, want := range []string{"Git notes configuration", "missing notes fetch refspec", "remote origin", "+refs/notes/promptreceipts:refs/notes/promptreceipts", "fix:"} {
+		for _, want := range []string{"Git notes configuration", "missing notes fetch refspec", "remote origin", "+refs/notes/promptpacket:refs/notes/promptpacket", "fix:"} {
 			if !strings.Contains(res.stdout, want) {
 				t.Errorf("missing refspec output missing %q:\n%s", want, res.stdout)
 			}
@@ -426,7 +426,7 @@ func TestE2EDoctorBrokenFixturesDiagnosedByName(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		dead := filepath.Join(t.TempDir(), "dead-promptreceipts-bin")
+		dead := filepath.Join(t.TempDir(), "dead-promptpacket-bin")
 		broken := strings.Replace(string(content), filepath.ToSlash(e2eBinary), filepath.ToSlash(dead), 1)
 		if broken == string(content) {
 			t.Fatalf("fixture did not rewrite post-commit binary path")
@@ -448,7 +448,7 @@ func TestE2EDoctorBrokenFixturesDiagnosedByName(t *testing.T) {
 	t.Run("invalid config setting and policy conflict naming", func(t *testing.T) {
 		r := newDoctorE2EHealthy(t)
 		base := filepath.Base(filepath.Clean(r.dir))
-		cfgPath := filepath.Join(r.dir, ".promptreceipts.json")
+		cfgPath := filepath.Join(r.dir, ".promptpacket.json")
 		body := doctorAckConfig(base, `"settings":{"hookTimeoutSeconds":999}`)
 		if err := os.WriteFile(cfgPath, []byte(body), 0o644); err != nil {
 			t.Fatal(err)
@@ -499,7 +499,7 @@ func TestE2EDoctorBrokenFixturesDiagnosedByName(t *testing.T) {
 	t.Run("missing public ack", func(t *testing.T) {
 		r := newDoctorE2EHealthy(t)
 		base := filepath.Base(filepath.Clean(r.dir))
-		cfgPath := filepath.Join(r.dir, ".promptreceipts.json")
+		cfgPath := filepath.Join(r.dir, ".promptpacket.json")
 		if err := os.WriteFile(cfgPath, []byte(`{"reviewSkill":true}`), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -524,7 +524,7 @@ func TestE2EDoctorBrokenFixturesDiagnosedByName(t *testing.T) {
 		r := newDoctorE2EHealthy(t)
 		base := filepath.Base(filepath.Clean(r.dir))
 		extra := fmt.Sprintf(`"orgRules":{"source":"https://127.0.0.1:1/synthetic-org-rules.git","path":"rules.json","commit":%q,"sha256":"sha256:%s"}`, strings.Repeat("a", 40), strings.Repeat("b", 64))
-		cfgPath := filepath.Join(r.dir, ".promptreceipts.json")
+		cfgPath := filepath.Join(r.dir, ".promptpacket.json")
 		body := doctorAckConfig(base, extra)
 		if err := os.WriteFile(cfgPath, []byte(body), 0o644); err != nil {
 			t.Fatal(err)
@@ -538,12 +538,12 @@ func TestE2EDoctorBrokenFixturesDiagnosedByName(t *testing.T) {
 		if res.code != 1 || res.stderr != "" {
 			t.Fatalf("org rules missing doctor = code %d stderr %q\nstdout:\n%s", res.code, res.stderr, res.stdout)
 		}
-		for _, want := range []string{"ORG REDACTION RULES ARE NOT IN FORCE", "cached org rules are missing", "NOT in force", "promptreceipts init"} {
+		for _, want := range []string{"ORG REDACTION RULES ARE NOT IN FORCE", "cached org rules are missing", "NOT in force", "promptpacket init"} {
 			if !strings.Contains(res.stdout, want) {
 				t.Errorf("org rules missing output missing %q:\n%s", want, res.stdout)
 			}
 		}
-		cachePath := filepath.Join(r.gitDir(), "promptreceipts", "org-rules.json")
+		cachePath := filepath.Join(r.gitDir(), "promptpacket", "org-rules.json")
 		if _, err := os.Stat(cachePath); !os.IsNotExist(err) {
 			t.Errorf("doctor created org rules cache at %s", cachePath)
 		}
@@ -605,7 +605,7 @@ func TestE2EDoctorBrokenFixturesDiagnosedByName(t *testing.T) {
 		if res.code != 3 {
 			t.Fatalf("note without trailer doctor code = %d, want 3\n%s", res.code, res.stdout)
 		}
-		for _, want := range []string{"has a prompt log note attached but the commit message has no Promptreceipts trailer", "note: attached", "trailer: absent"} {
+		for _, want := range []string{"has a prompt log note attached but the commit message has no PromptPacket trailer", "note: attached", "trailer: absent"} {
 			if !strings.Contains(res.stdout, want) {
 				t.Errorf("note without trailer output missing %q:\n%s", want, res.stdout)
 			}
@@ -619,13 +619,13 @@ func TestE2EDoctorBrokenFixturesDiagnosedByName(t *testing.T) {
 		r.commit("Base", map[string]string{"base.txt": "base\n"})
 		r.initWired()
 		hash := logschema.HashNoteBody([]byte(`{"entries":[]}` + "\n"))
-		msg := "Trailer-only commit\n\nPromptreceipts-Log: " + logschema.SchemaVersion + "\nPromptreceipts-Count: 0\nPromptreceipts-Hash: " + hash
+		msg := "Trailer-only commit\n\nPromptPacket-Log: " + logschema.SchemaVersion + "\nPromptPacket-Count: 0\nPromptPacket-Hash: " + hash
 		r.git("commit", "--allow-empty", "-m", msg)
 		res := r.cli("doctor")
 		if res.code != 3 {
 			t.Fatalf("trailer without note doctor code = %d, want 3\n%s", res.code, res.stdout)
 		}
-		for _, want := range []string{"has a Promptreceipts trailer but no prompt log note attached", "note: absent", "trailer: present"} {
+		for _, want := range []string{"has a PromptPacket trailer but no prompt log note attached", "note: absent", "trailer: present"} {
 			if !strings.Contains(res.stdout, want) {
 				t.Errorf("trailer without note output missing %q:\n%s", want, res.stdout)
 			}

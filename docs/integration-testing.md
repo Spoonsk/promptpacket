@@ -35,13 +35,13 @@ no credentials, and layer 4 catches live forge API/auth/pipeline changes.
   - [`note-container.golden.json`](../internal/transport/testdata/golden/note-container.golden.json)
     — canonical `{"entries":[...]}` note container bytes;
   - [`trailers.golden.txt`](../internal/transport/testdata/golden/trailers.golden.txt)
-    — exact `Promptreceipts-*` trailer lines (including the note-body hash);
+    — exact `PromptPacket-*` trailer lines (including the note-body hash);
   - [`redaction-summary.golden.txt`](../internal/transport/testdata/golden/redaction-summary.golden.txt)
     — value-free placeholder type counts.
 
   A separate legacy fixture
   [`internal/transport/testdata/golden/legacy-0.1-log.json`](../internal/transport/testdata/golden/legacy-0.1-log.json)
-  pins old `promptreceipts-log/0.1` log compatibility: it parses/validates
+  pins old `promptpacket-log/0.1` log compatibility: it parses/validates
   unchanged with no branch fields and no warning (`legacy-0.1-compat` tests in
   transport and CLI e2e).
   The test also writes the container as a real git note and reads it back
@@ -55,7 +55,7 @@ no credentials, and layer 4 catches live forge API/auth/pipeline changes.
   fixture/golden test runs in PR CI today via `go test ./...`.
 - **Updating a golden intentionally.** After a reviewed redaction or encoding
   change, run
-  `PROMPTRECEIPTS_UPDATE_GOLDEN=1 go test ./internal/transport -run TestGoldenCaptureFixtureToNote`
+  `PROMPTPACKET_UPDATE_GOLDEN=1 go test ./internal/transport -run TestGoldenCaptureFixtureToNote`
   locally, inspect the diff for accidental secret retention and commit the
   updated golden files. Never update goldens automatically in CI.
 
@@ -78,7 +78,7 @@ Existing real-git transport tests run on every PR (temp repos, real `git`):
 | Commit-path budget fixture + latency report (small and large synthetic long-lived workspace/history with #25/#26 guards and rule layers active) | `TestCommitPathLatencyReport`, `BenchmarkCommitPath` in `internal/cli/commitpath_fixture_test.go`, `commitpath_bench_test.go`; CI reporting step `go test ./internal/cli -run '^$' -bench '^BenchmarkCommitPath$' -benchtime=3x -v` (no tight wall-clock failure) |
 | Commit-path timeout (5s default; warning/exit 0, message/spool/note safety with injectable phase seam, non-git checkpoints, direct stuck fake-git child kill test) and no-network proof/AST audit | `internal/transport/timeout_test.go`, `internal/transport/commitpath_audit_test.go`, `internal/gitutil/git_test.go`, `TestE2ECommitPathMakesNoNetworkCalls` in `internal/cli/commitpath_e2e_test.go` |
 
-These tests build the real `promptreceipts` binary and use isolated git
+These tests build the real `promptpacket` binary and use isolated git
 configuration; no network or forge access is involved.
 
 ## Layer 3 — stubbed forge API
@@ -107,9 +107,9 @@ payloads change, layer 4 catches it and a stub update documents the new shape.
 The live canary is an env-driven Python 3 standard-library script
 ([`canary/canary.py`](../canary/canary.py)) run by
 [`.github/workflows/canary.yml`](../.github/workflows/canary.yml). It covers
-both forges (`PROMPTRECEIPTS_CANARY_FORGE=github|azuredevops`), opens a
+both forges (`PROMPTPACKET_CANARY_FORGE=github|azuredevops`), opens a
 throwaway PR on a dedicated canary target carrying a synthetic note fixture,
-asserts the example pipeline's single promptreceipts review-table comment, runs
+asserts the example pipeline's single PromptPacket review-table comment, runs
 the org-rules canary scenario, and always cleans up. It skips cleanly with
 `CANARY SKIPPED: ...` and exit 0 when required secrets/variables are absent.
 
@@ -142,7 +142,7 @@ gate.
 - An external service as a required check makes forge flakiness merge-blocking
   for unrelated changes.
 - The nightly/manual workflow uses `schedule` + `workflow_dispatch` only, a
-  same-repo guard (`github.repository == 'Spoonsk/promptreceipts'`), read-only
+  same-repo guard (`github.repository == 'Spoonsk/promptpacket'`), read-only
   main-repository permissions (`contents: read`), a single-run concurrency
   group and step timeouts. It reads maintainer secrets/variables via env only
   (never in `if:` expressions); without them the script skips cleanly with exit

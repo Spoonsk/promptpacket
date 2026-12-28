@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Spoonsk/promptreceipts/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/logschema"
 )
 
 func auditEntry(id, source, session, ts string) logschema.Entry {

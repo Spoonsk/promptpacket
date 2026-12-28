@@ -15,7 +15,7 @@ import (
 
 	_ "modernc.org/sqlite" // Pure-Go SQLite driver (same driver family as pinned upstream SpecStory provider)
 
-	"github.com/Spoonsk/promptreceipts/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/logschema"
 )
 
 // This file adapts the SpecStory OpenCode provider's SQLite reader and message
@@ -24,7 +24,7 @@ import (
 // the borrowed read-only SQLite schema checks, session/message record shapes,
 // record classification and assistant content-part decoding, while trimming
 // analytics/CLI/watch/debug/raw/markdown code and our mapping to the
-// promptreceipts-log/0.2 schema. Live OpenCode 2.4.3 stores assistant content
+// promptpacket-log/0.2 schema. Live OpenCode 2.4.3 stores assistant content
 // parts in the session_part table (not in session_message.data.content); this
 // adaptation reads both shapes so the live field check is covered.
 

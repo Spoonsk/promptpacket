@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Spoonsk/promptreceipts/internal/redaction"
+	"github.com/Spoonsk/promptpacket/internal/redaction"
 )
 
 func sha256Pin(data []byte) string {
@@ -28,7 +28,7 @@ func validRulesBytes(t *testing.T) []byte {
 func validPointer(t *testing.T, rulesBytes []byte) OrgRulesPointer {
 	t.Helper()
 	return OrgRulesPointer{
-		Source: "https://github.com/acme/promptreceipts-rules.git",
+		Source: "https://github.com/acme/promptpacket-rules.git",
 		Path:   "rules.json",
 		Commit: strings.Repeat("a", 40),
 		SHA256: sha256Pin(rulesBytes),
@@ -136,8 +136,8 @@ func TestOrgCacheWriteVerifyAndFailureReasons(t *testing.T) {
 			}
 		}
 	}
-	if !strings.HasPrefix(rulesPath, filepath.Join(common, "promptreceipts")) {
-		t.Errorf("cache path not under common git dir promptreceipts/: %s", rulesPath)
+	if !strings.HasPrefix(rulesPath, filepath.Join(common, "promptpacket")) {
+		t.Errorf("cache path not under common git dir promptpacket/: %s", rulesPath)
 	}
 	metaRaw, err := os.ReadFile(metaPath)
 	if err != nil {
@@ -315,7 +315,7 @@ func TestLoadLayersRepoEnvOrgWarningsAndAdditive(t *testing.T) {
 	t.Setenv(EnvRulesFile, filepath.Join(t.TempDir(), envPathMarker+".json"))
 	loadedMissingEnv := Load(envRoot, envCommon)
 	joined := strings.Join(loadedMissingEnv.Warnings, "\n")
-	if !strings.Contains(joined, "LOCAL REDACTION RULES ARE NOT IN FORCE") || !strings.Contains(joined, "PROMPTRECEIPTS_RULES_FILE") {
+	if !strings.Contains(joined, "LOCAL REDACTION RULES ARE NOT IN FORCE") || !strings.Contains(joined, "PROMPTPACKET_RULES_FILE") {
 		t.Errorf("missing env override warning missing: %v", loadedMissingEnv.Warnings)
 	}
 	if strings.Contains(joined, envPathMarker) {
@@ -336,7 +336,7 @@ func TestLoadLayersRepoEnvOrgWarningsAndAdditive(t *testing.T) {
 		t.Errorf("invalid env override was applied: sets=%d", len(loadedBadEnv.RuleSets))
 	}
 
-	// Org cache layer from committed .promptreceipts.json pointer.
+	// Org cache layer from committed .promptpacket.json pointer.
 	orgRoot := t.TempDir()
 	orgCommon := t.TempDir()
 	orgBytes := []byte(orgRule)
@@ -486,8 +486,8 @@ func TestWriteOrgCacheFilesystemFailureIsValueFree(t *testing.T) {
 	if err := os.MkdirAll(common, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// Force MkdirAll(<common>/promptreceipts) to fail with a regular file there.
-	if err := os.WriteFile(filepath.Join(common, "promptreceipts"), []byte("blocker"), 0o644); err != nil {
+	// Force MkdirAll(<common>/promptpacket) to fail with a regular file there.
+	if err := os.WriteFile(filepath.Join(common, "promptpacket"), []byte("blocker"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	err := WriteOrgCache(common, pointer, rulesBytes)
@@ -585,10 +585,10 @@ func TestLoadRuntimeWarningsNeverEchoUntrustedMarkers(t *testing.T) {
 }
 
 func TestStubGitHelperForFetchTimeout(t *testing.T) {
-	if os.Getenv("PROMPTRECEIPTS_STUB_GIT") == "" {
+	if os.Getenv("PROMPTPACKET_STUB_GIT") == "" {
 		return
 	}
-	if os.Getenv("PROMPTRECEIPTS_STUB_GIT_CHILD") != "" {
+	if os.Getenv("PROMPTPACKET_STUB_GIT_CHILD") != "" {
 		time.Sleep(1800 * time.Millisecond)
 		os.Exit(0)
 	}
@@ -607,7 +607,7 @@ func TestStubGitHelperForFetchTimeout(t *testing.T) {
 		os.Exit(0)
 	case "fetch":
 		child := exec.Command(os.Args[0], "-test.run=TestStubGitHelperForFetchTimeout", "child-sleep")
-		child.Env = append(os.Environ(), "PROMPTRECEIPTS_STUB_GIT_CHILD=1")
+		child.Env = append(os.Environ(), "PROMPTPACKET_STUB_GIT_CHILD=1")
 		child.Stdout = os.Stdout
 		child.Stderr = os.Stderr
 		_ = child.Start()
@@ -633,7 +633,7 @@ func TestFetchOrgRulesTimeoutIsBoundedWithPipeHoldingChild(t *testing.T) {
 	orgFetchWaitDelay = 100 * time.Millisecond
 	orgGitExecutable = os.Args[0]
 	orgGitPrefixArgs = []string{"-test.run=TestStubGitHelperForFetchTimeout"}
-	t.Setenv("PROMPTRECEIPTS_STUB_GIT", "1")
+	t.Setenv("PROMPTPACKET_STUB_GIT", "1")
 
 	pointer := validPointer(t, validRulesBytes(t))
 	start := time.Now()
@@ -705,7 +705,7 @@ func TestParseOrgPolicyPointerValidation(t *testing.T) {
 func TestOrgPolicyCacheWriteVerifyAndFailureReasons(t *testing.T) {
 	policyBytes := []byte(`{"settings":{"attachStaleWindowDays":{"min":7,"max":30}}}`)
 	pointer := OrgPolicyPointer{
-		Source: "https://github.com/acme/promptreceipts-policy.git",
+		Source: "https://github.com/acme/promptpacket-policy.git",
 		Path:   "policy.json",
 		Commit: strings.Repeat("a", 40),
 		SHA256: sha256Pin(policyBytes),
@@ -718,8 +718,8 @@ func TestOrgPolicyCacheWriteVerifyAndFailureReasons(t *testing.T) {
 		t.Fatalf("WriteOrgPolicyCache: %v", err)
 	}
 	policyPath, metaPath := PolicyCachePaths(common)
-	if !strings.HasPrefix(policyPath, filepath.Join(common, "promptreceipts")) {
-		t.Errorf("policy cache path = %s, want under common git dir promptreceipts/", policyPath)
+	if !strings.HasPrefix(policyPath, filepath.Join(common, "promptpacket")) {
+		t.Errorf("policy cache path = %s, want under common git dir promptpacket/", policyPath)
 	}
 	if runtime.GOOS != "windows" {
 		for _, p := range []string{policyPath, metaPath} {
@@ -779,7 +779,7 @@ func TestOrgPolicyCacheWriteVerifyAndFailureReasons(t *testing.T) {
 	}
 	// Cache-write failure due to file blocking parent directory is a fixed reason.
 	blocked := t.TempDir()
-	if err := os.WriteFile(filepath.Join(blocked, "promptreceipts"), []byte("blocker"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(blocked, "promptpacket"), []byte("blocker"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := WriteOrgPolicyCache(blocked, pointer, policyBytes); err != ErrOrgPolicyWrite {
@@ -863,7 +863,7 @@ func TestFetchOrgRulesWithTimeoutUsesExplicitTimeout(t *testing.T) {
 	orgFetchWaitDelay = 100 * time.Millisecond
 	orgGitExecutable = os.Args[0]
 	orgGitPrefixArgs = []string{"-test.run=TestStubGitHelperForFetchTimeout"}
-	t.Setenv("PROMPTRECEIPTS_STUB_GIT", "1")
+	t.Setenv("PROMPTPACKET_STUB_GIT", "1")
 
 	pointer := validPointer(t, validRulesBytes(t))
 	start := time.Now()

@@ -32,12 +32,12 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "canary: locate repository root: %v\n", err)
 		os.Exit(1)
 	}
-	tmp, err := os.MkdirTemp("", "promptreceipts-canary-bin-*")
+	tmp, err := os.MkdirTemp("", "promptpacket-canary-bin-*")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "canary: temp dir: %v\n", err)
 		os.Exit(1)
 	}
-	binName := "promptreceipts"
+	binName := "promptpacket"
 	if runtime.GOOS == "windows" {
 		binName += ".exe"
 	}
@@ -52,7 +52,7 @@ func TestMain(m *testing.M) {
 		}
 		goBin = candidate
 	}
-	build := exec.Command(goBin, "build", "-o", canaryBinary, "./cmd/promptreceipts")
+	build := exec.Command(goBin, "build", "-o", canaryBinary, "./cmd/promptpacket")
 	build.Dir = root
 	if out, berr := build.CombinedOutput(); berr != nil {
 		fmt.Fprintf(os.Stderr, "canary: go build failed: %v\n%s\n", berr, out)
@@ -210,7 +210,7 @@ func isolatedEnv(t *testing.T) []string {
 			strings.HasPrefix(upper, "SYSTEM_") ||
 			strings.HasPrefix(upper, "BUILD_") ||
 			strings.HasPrefix(upper, "PR_") ||
-			strings.HasPrefix(upper, "PROMPTRECEIPTS_") {
+			strings.HasPrefix(upper, "PROMPTPACKET_") {
 			continue
 		}
 		env = append(env, kv)
@@ -311,13 +311,13 @@ func createTargetBare(t *testing.T, env []string) (string, string) {
 	seed := newSeedRepo(t, env)
 	baseSHA := commitFile(t, seed, env, "Base commit", "base.txt", "base synthetic fixture\n")
 	notePath := writeFile(t, seed, "base-note.json", `{"entries":[]}`+"\n")
-	gitOK(t, seed, env, "notes", "--ref", "refs/notes/promptreceipts", "add", "-F", notePath, baseSHA)
+	gitOK(t, seed, env, "notes", "--ref", "refs/notes/promptpacket", "add", "-F", notePath, baseSHA)
 
 	bareParent := t.TempDir()
 	bare := filepath.Join(bareParent, "target.git")
 	gitOK(t, bareParent, env, "init", "-q", "--bare", "--initial-branch=main", bare)
 	gitOK(t, seed, env, "push", "-q", bare, "main")
-	gitOK(t, seed, env, "push", "-q", bare, "refs/notes/promptreceipts:refs/notes/promptreceipts")
+	gitOK(t, seed, env, "push", "-q", bare, "refs/notes/promptpacket:refs/notes/promptpacket")
 	return bare, baseSHA
 }
 
@@ -350,7 +350,7 @@ func bareCanaryBranches(t *testing.T, bare string, env []string) []string {
 
 func bareNoteTargets(t *testing.T, bare string, env []string) []string {
 	t.Helper()
-	res := gitResult(t, "", env, "--git-dir", bare, "notes", "--ref=refs/notes/promptreceipts", "list")
+	res := gitResult(t, "", env, "--git-dir", bare, "notes", "--ref=refs/notes/promptpacket", "list")
 	if res.code != 0 {
 		return nil
 	}
@@ -398,7 +398,7 @@ func inspectBareTarget(env []string, bare string, wantConfig bool) prObservation
 			obs.branchSHA = fields[1]
 		}
 	}
-	notes := runProcess("git", "", env, "--git-dir", bare, "notes", "--ref=refs/notes/promptreceipts", "list")
+	notes := runProcess("git", "", env, "--git-dir", bare, "notes", "--ref=refs/notes/promptpacket", "list")
 	if notes.code == 0 {
 		for _, line := range strings.Split(strings.TrimSpace(notes.stdout), "\n") {
 			fields := strings.Fields(line)
@@ -410,14 +410,14 @@ func inspectBareTarget(env []string, bare string, wantConfig bool) prObservation
 		obs.errs = append(obs.errs, "notes list: "+notes.stderr)
 	}
 	if obs.branchSHA != "" {
-		note := runProcess("git", "", env, "--git-dir", bare, "notes", "--ref=refs/notes/promptreceipts", "show", obs.branchSHA)
+		note := runProcess("git", "", env, "--git-dir", bare, "notes", "--ref=refs/notes/promptpacket", "show", obs.branchSHA)
 		if note.code == 0 {
 			obs.branchNote = note.stdout
 		} else {
 			obs.errs = append(obs.errs, "notes show: "+note.stderr)
 		}
 		if wantConfig {
-			cfg := runProcess("git", "", env, "--git-dir", bare, "show", obs.branchSHA+":.promptreceipts.json")
+			cfg := runProcess("git", "", env, "--git-dir", bare, "show", obs.branchSHA+":.promptpacket.json")
 			if cfg.code == 0 {
 				obs.branchConfig = cfg.stdout
 			} else {
@@ -439,8 +439,8 @@ func commentBody(org bool) string {
 	if org {
 		prompt = "Synthetic fake canary prompt for org rules: use \\[REDACTED:secret\\] and \\[REDACTED:token\\] in the synthetic fixture."
 	}
-	return "<!-- promptreceipts-pr-comment -->\n\n" +
-		"# promptreceipts review table\n\n" +
+	return "<!-- promptpacket-pr-comment -->\n\n" +
+		"# promptpacket review table\n\n" +
 		"Range: \"base..head\"\n" +
 		"Log state: **present** — 1 entries across 1 conversation(s); notes found: 1.\n\n" +
 		"## Prompt/model table\n\n" +
@@ -698,29 +698,29 @@ func (m *adoMock) snapshot() (preflight, create, abandon, poll int, badAuth bool
 
 func githubEnv(env []string, apiURL, gitURL, token string) []string {
 	return withEnv(env, map[string]string{
-		"PROMPTRECEIPTS_CANARY_FORGE":              "github",
-		"PROMPTRECEIPTS_CANARY_GITHUB_REPOSITORY":  "canary/repo",
-		"PROMPTRECEIPTS_CANARY_GITHUB_TOKEN":       token,
-		"PROMPTRECEIPTS_CANARY_GITHUB_API_URL":     apiURL,
-		"PROMPTRECEIPTS_CANARY_GITHUB_GIT_URL":     gitURL,
-		"PROMPTRECEIPTS_CANARY_GITHUB_BASE_BRANCH": "main",
-		"PROMPTRECEIPTS_CANARY_POLL_TIMEOUT":       "5",
-		"PROMPTRECEIPTS_CANARY_POLL_INTERVAL":      "0.05",
+		"PROMPTPACKET_CANARY_FORGE":              "github",
+		"PROMPTPACKET_CANARY_GITHUB_REPOSITORY":  "canary/repo",
+		"PROMPTPACKET_CANARY_GITHUB_TOKEN":       token,
+		"PROMPTPACKET_CANARY_GITHUB_API_URL":     apiURL,
+		"PROMPTPACKET_CANARY_GITHUB_GIT_URL":     gitURL,
+		"PROMPTPACKET_CANARY_GITHUB_BASE_BRANCH": "main",
+		"PROMPTPACKET_CANARY_POLL_TIMEOUT":       "5",
+		"PROMPTPACKET_CANARY_POLL_INTERVAL":      "0.05",
 	})
 }
 
 func adoEnv(env []string, collectionURL, gitURL, pat string) []string {
 	return withEnv(env, map[string]string{
-		"PROMPTRECEIPTS_CANARY_FORGE":              "azuredevops",
-		"PROMPTRECEIPTS_CANARY_ADO_ORGANIZATION":   "org",
-		"PROMPTRECEIPTS_CANARY_ADO_PROJECT":        "proj",
-		"PROMPTRECEIPTS_CANARY_ADO_REPOSITORY":     "repo",
-		"PROMPTRECEIPTS_CANARY_ADO_PAT":            pat,
-		"PROMPTRECEIPTS_CANARY_ADO_COLLECTION_URI": collectionURL,
-		"PROMPTRECEIPTS_CANARY_ADO_GIT_URL":        gitURL,
-		"PROMPTRECEIPTS_CANARY_ADO_BASE_BRANCH":    "main",
-		"PROMPTRECEIPTS_CANARY_POLL_TIMEOUT":       "5",
-		"PROMPTRECEIPTS_CANARY_POLL_INTERVAL":      "0.05",
+		"PROMPTPACKET_CANARY_FORGE":              "azuredevops",
+		"PROMPTPACKET_CANARY_ADO_ORGANIZATION":   "org",
+		"PROMPTPACKET_CANARY_ADO_PROJECT":        "proj",
+		"PROMPTPACKET_CANARY_ADO_REPOSITORY":     "repo",
+		"PROMPTPACKET_CANARY_ADO_PAT":            pat,
+		"PROMPTPACKET_CANARY_ADO_COLLECTION_URI": collectionURL,
+		"PROMPTPACKET_CANARY_ADO_GIT_URL":        gitURL,
+		"PROMPTPACKET_CANARY_ADO_BASE_BRANCH":    "main",
+		"PROMPTPACKET_CANARY_POLL_TIMEOUT":       "5",
+		"PROMPTPACKET_CANARY_POLL_INTERVAL":      "0.05",
 	})
 }
 
@@ -732,19 +732,19 @@ func TestCanarySkipsCleanlyUnconfigured(t *testing.T) {
 		env  []string
 		want string
 	}{
-		{"forge absent", baseEnv, "PROMPTRECEIPTS_CANARY_FORGE is not set"},
-		{"github missing config", withEnv(baseEnv, map[string]string{"PROMPTRECEIPTS_CANARY_FORGE": "github"}), "PROMPTRECEIPTS_CANARY_GITHUB_REPOSITORY"},
+		{"forge absent", baseEnv, "PROMPTPACKET_CANARY_FORGE is not set"},
+		{"github missing config", withEnv(baseEnv, map[string]string{"PROMPTPACKET_CANARY_FORGE": "github"}), "PROMPTPACKET_CANARY_GITHUB_REPOSITORY"},
 		{"github missing token", withEnv(baseEnv, map[string]string{
-			"PROMPTRECEIPTS_CANARY_FORGE":             "github",
-			"PROMPTRECEIPTS_CANARY_GITHUB_REPOSITORY": "canary/repo",
-		}), "PROMPTRECEIPTS_CANARY_GITHUB_TOKEN"},
-		{"ado missing config", withEnv(baseEnv, map[string]string{"PROMPTRECEIPTS_CANARY_FORGE": "azuredevops"}), "PROMPTRECEIPTS_CANARY_ADO_ORGANIZATION"},
+			"PROMPTPACKET_CANARY_FORGE":             "github",
+			"PROMPTPACKET_CANARY_GITHUB_REPOSITORY": "canary/repo",
+		}), "PROMPTPACKET_CANARY_GITHUB_TOKEN"},
+		{"ado missing config", withEnv(baseEnv, map[string]string{"PROMPTPACKET_CANARY_FORGE": "azuredevops"}), "PROMPTPACKET_CANARY_ADO_ORGANIZATION"},
 		{"ado missing pat", withEnv(baseEnv, map[string]string{
-			"PROMPTRECEIPTS_CANARY_FORGE":            "azuredevops",
-			"PROMPTRECEIPTS_CANARY_ADO_ORGANIZATION": "org",
-			"PROMPTRECEIPTS_CANARY_ADO_PROJECT":      "proj",
-			"PROMPTRECEIPTS_CANARY_ADO_REPOSITORY":   "repo",
-		}), "PROMPTRECEIPTS_CANARY_ADO_PAT"},
+			"PROMPTPACKET_CANARY_FORGE":            "azuredevops",
+			"PROMPTPACKET_CANARY_ADO_ORGANIZATION": "org",
+			"PROMPTPACKET_CANARY_ADO_PROJECT":      "proj",
+			"PROMPTPACKET_CANARY_ADO_REPOSITORY":   "repo",
+		}), "PROMPTPACKET_CANARY_ADO_PAT"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -762,7 +762,7 @@ func TestCanaryInvalidForgeIsUsageError(t *testing.T) {
 	python := findPython(t)
 	_, baseEnv := newRunEnv(t)
 	t.Run("bad forge value", func(t *testing.T) {
-		env := withEnv(baseEnv, map[string]string{"PROMPTRECEIPTS_CANARY_FORGE": "bitbucket"})
+		env := withEnv(baseEnv, map[string]string{"PROMPTPACKET_CANARY_FORGE": "bitbucket"})
 		res := runCanary(t, python, env)
 		combined := res.stdout + res.stderr
 		if res.code != 2 {
@@ -773,9 +773,9 @@ func TestCanaryInvalidForgeIsUsageError(t *testing.T) {
 	})
 	t.Run("malformed github repository", func(t *testing.T) {
 		env := withEnv(baseEnv, map[string]string{
-			"PROMPTRECEIPTS_CANARY_FORGE":             "github",
-			"PROMPTRECEIPTS_CANARY_GITHUB_REPOSITORY": "not-a-slug",
-			"PROMPTRECEIPTS_CANARY_GITHUB_TOKEN":      "fake-token-not-a-secret",
+			"PROMPTPACKET_CANARY_FORGE":             "github",
+			"PROMPTPACKET_CANARY_GITHUB_REPOSITORY": "not-a-slug",
+			"PROMPTPACKET_CANARY_GITHUB_TOKEN":      "fake-token-not-a-secret",
 		})
 		res := runCanary(t, python, env)
 		combined := res.stdout + res.stderr
@@ -787,8 +787,8 @@ func TestCanaryInvalidForgeIsUsageError(t *testing.T) {
 	})
 	t.Run("invalid poll timeout", func(t *testing.T) {
 		env := withEnv(baseEnv, map[string]string{
-			"PROMPTRECEIPTS_CANARY_FORGE":        "github",
-			"PROMPTRECEIPTS_CANARY_POLL_TIMEOUT": "not-a-number",
+			"PROMPTPACKET_CANARY_FORGE":        "github",
+			"PROMPTPACKET_CANARY_POLL_TIMEOUT": "not-a-number",
 		})
 		res := runCanary(t, python, env)
 		if res.code != 2 {
@@ -879,15 +879,15 @@ func TestGitHubCanaryFailureStillCleansUp(t *testing.T) {
 
 		env := githubEnv(baseEnv, server.URL, bare, token)
 		env = withEnv(env, map[string]string{
-			"PROMPTRECEIPTS_CANARY_POLL_TIMEOUT":  "0.4",
-			"PROMPTRECEIPTS_CANARY_POLL_INTERVAL": "0.05",
+			"PROMPTPACKET_CANARY_POLL_TIMEOUT":  "0.4",
+			"PROMPTPACKET_CANARY_POLL_INTERVAL": "0.05",
 		})
 		res := runCanary(t, python, env)
 		combined := res.stdout + res.stderr
 		if res.code != 1 {
 			t.Fatalf("timeout canary exit = %d, want 1; output:\n%s", res.code, combined)
 		}
-		containsAll(t, "timeout output", combined, []string{"FAIL", "timed out waiting for the promptreceipts PR comment marker"})
+		containsAll(t, "timeout output", combined, []string{"FAIL", "timed out waiting for the promptpacket PR comment marker"})
 		containsNone(t, "timeout output", combined, []string{token, "CREDENTIAL ERROR"})
 
 		_, create, close, poll, badAuth, _, closePayload, obs := mock.snapshot()
@@ -943,7 +943,7 @@ func TestGitHubCanaryOrgRulesScenario(t *testing.T) {
 	python := findPython(t)
 	runTemp, baseEnv := newRunEnv(t)
 	bare, baseSHA := createTargetBare(t, baseEnv)
-	const rules = "{\n  \"schemaVersion\": \"promptreceipts-rules/0.1\",\n  \"rules\": [\n    {\n      \"id\": \"canary-org-only-token\",\n      \"pattern\": \"ORGONLY_[A-Za-z0-9]{12,}\",\n      \"type\": \"token\"\n    }\n  ]\n}\n"
+	const rules = "{\n  \"schemaVersion\": \"promptpacket-rules/0.1\",\n  \"rules\": [\n    {\n      \"id\": \"canary-org-only-token\",\n      \"pattern\": \"ORGONLY_[A-Za-z0-9]{12,}\",\n      \"type\": \"token\"\n    }\n  ]\n}\n"
 	orgBare, orgCommit, orgDigest := createOrgRulesBare(t, baseEnv, rules)
 	const token = "CANARY_FAKE_GITHUB_TOKEN_ORG_321"
 	const rawHigh = "ORGONLY_FAKE1234567890"
@@ -960,12 +960,12 @@ func TestGitHubCanaryOrgRulesScenario(t *testing.T) {
 
 	env := githubEnv(baseEnv, server.URL, bare, token)
 	env = withEnv(env, map[string]string{
-		"PROMPTRECEIPTS_BIN":                     canaryBinary,
-		"PROMPTRECEIPTS_CANARY_ORG_RULES_SOURCE": orgBare,
-		"PROMPTRECEIPTS_CANARY_ORG_RULES_COMMIT": orgCommit,
-		"PROMPTRECEIPTS_CANARY_ORG_RULES_SHA256": orgDigest,
-		"PROMPTRECEIPTS_CANARY_ORG_RULES_PATH":   "rules.json",
-		"PROMPTRECEIPTS_CANARY_ORG_RULES_TOKEN":  token,
+		"PROMPTPACKET_BIN":                     canaryBinary,
+		"PROMPTPACKET_CANARY_ORG_RULES_SOURCE": orgBare,
+		"PROMPTPACKET_CANARY_ORG_RULES_COMMIT": orgCommit,
+		"PROMPTPACKET_CANARY_ORG_RULES_SHA256": orgDigest,
+		"PROMPTPACKET_CANARY_ORG_RULES_PATH":   "rules.json",
+		"PROMPTPACKET_CANARY_ORG_RULES_TOKEN":  token,
 	})
 	res := runCanary(t, python, env)
 	combined := res.stdout + res.stderr
@@ -993,7 +993,7 @@ func TestGitHubCanaryOrgRulesScenario(t *testing.T) {
 		"[REDACTED:token]",
 	})
 	containsNone(t, "org-rules canary note", obs.branchNote, []string{rawHigh, rawLow})
-	containsAll(t, "org-rules branch .promptreceipts.json", obs.branchConfig, []string{
+	containsAll(t, "org-rules branch .promptpacket.json", obs.branchConfig, []string{
 		`"orgRules"`,
 		orgCommit,
 		orgDigest,
@@ -1080,15 +1080,15 @@ func TestAzureDevOpsCanaryFailureStillCleansUp(t *testing.T) {
 
 	env := adoEnv(baseEnv, server.URL, bare, pat)
 	env = withEnv(env, map[string]string{
-		"PROMPTRECEIPTS_CANARY_POLL_TIMEOUT":  "0.4",
-		"PROMPTRECEIPTS_CANARY_POLL_INTERVAL": "0.05",
+		"PROMPTPACKET_CANARY_POLL_TIMEOUT":  "0.4",
+		"PROMPTPACKET_CANARY_POLL_INTERVAL": "0.05",
 	})
 	res := runCanary(t, python, env)
 	combined := res.stdout + res.stderr
 	if res.code != 1 {
 		t.Fatalf("ADO timeout exit = %d, want 1; output:\n%s", res.code, combined)
 	}
-	containsAll(t, "ADO timeout output", combined, []string{"FAIL", "timed out waiting for the promptreceipts PR comment marker"})
+	containsAll(t, "ADO timeout output", combined, []string{"FAIL", "timed out waiting for the promptpacket PR comment marker"})
 	containsNone(t, "ADO timeout output", combined, []string{pat, "CREDENTIAL ERROR"})
 	_, create, abandon, poll, badAuth, _, abandonPayload, obs := mock.snapshot()
 	if badAuth || create != 1 || abandon != 1 || poll < 2 {
@@ -1188,7 +1188,7 @@ func TestCredentialHelperEnvAuth(t *testing.T) {
 	}
 	helper := "!" + quote(python) + " " + quote(script) + " git-credential"
 	env = withEnv(env, map[string]string{
-		"PROMPTRECEIPTS_CANARY_GIT_AUTH_JSON": fmt.Sprintf(`{"entries":[{"host":"github.com","username":"x-access-token","token":"%s"}]}`, token),
+		"PROMPTPACKET_CANARY_GIT_AUTH_JSON": fmt.Sprintf(`{"entries":[{"host":"github.com","username":"x-access-token","token":"%s"}]}`, token),
 	})
 	cmd := exec.Command("git", "-c", "credential.helper=", "-c", "credential.helper="+helper, "credential", "fill")
 	cmd.Dir = repoRoot(t)
@@ -1227,27 +1227,27 @@ func TestCanaryWorkflowStructure(t *testing.T) {
 		"contents: read",
 		"concurrency:",
 		"cancel-in-progress: false",
-		"if: github.repository == 'Spoonsk/promptreceipts'",
+		"if: github.repository == 'Spoonsk/promptpacket'",
 		"timeout-minutes:",
 		"actions/checkout@v7",
 		"actions/setup-go@v7",
 		"go build",
-		"dist/promptreceipts",
+		"dist/promptpacket",
 		"python3 canary/canary.py",
 		"github-canary:",
 		"azure-devops-canary:",
-		"PROMPTRECEIPTS_BIN: dist/promptreceipts",
-		"PROMPTRECEIPTS_CANARY_FORGE: github",
-		"PROMPTRECEIPTS_CANARY_FORGE: azuredevops",
-		"PROMPTRECEIPTS_CANARY_GITHUB_REPOSITORY: Spoonsk/promptreceipts-canary",
-		"PROMPTRECEIPTS_CANARY_GITHUB_TOKEN: ${{ secrets.PROMPTRECEIPTS_CANARY_GITHUB_TOKEN }}",
-		"PROMPTRECEIPTS_CANARY_ORG_RULES_REPOSITORY: Spoonsk/promptreceipts-canary-org-rules",
-		"PROMPTRECEIPTS_CANARY_ORG_RULES_TOKEN: ${{ secrets.PROMPTRECEIPTS_CANARY_GITHUB_TOKEN }}",
-		"PROMPTRECEIPTS_CANARY_ORG_RULES_PATH: rules.json",
-		"PROMPTRECEIPTS_CANARY_ADO_ORGANIZATION: ${{ vars.PROMPTRECEIPTS_CANARY_ADO_ORGANIZATION }}",
-		"PROMPTRECEIPTS_CANARY_ADO_PROJECT: ${{ vars.PROMPTRECEIPTS_CANARY_ADO_PROJECT }}",
-		"PROMPTRECEIPTS_CANARY_ADO_REPOSITORY: ${{ vars.PROMPTRECEIPTS_CANARY_ADO_REPOSITORY }}",
-		"PROMPTRECEIPTS_CANARY_ADO_PAT: ${{ secrets.PROMPTRECEIPTS_CANARY_ADO_PAT }}",
+		"PROMPTPACKET_BIN: dist/promptpacket",
+		"PROMPTPACKET_CANARY_FORGE: github",
+		"PROMPTPACKET_CANARY_FORGE: azuredevops",
+		"PROMPTPACKET_CANARY_GITHUB_REPOSITORY: Spoonsk/promptpacket-canary",
+		"PROMPTPACKET_CANARY_GITHUB_TOKEN: ${{ secrets.PROMPTPACKET_CANARY_GITHUB_TOKEN }}",
+		"PROMPTPACKET_CANARY_ORG_RULES_REPOSITORY: Spoonsk/promptpacket-canary-org-rules",
+		"PROMPTPACKET_CANARY_ORG_RULES_TOKEN: ${{ secrets.PROMPTPACKET_CANARY_GITHUB_TOKEN }}",
+		"PROMPTPACKET_CANARY_ORG_RULES_PATH: rules.json",
+		"PROMPTPACKET_CANARY_ADO_ORGANIZATION: ${{ vars.PROMPTPACKET_CANARY_ADO_ORGANIZATION }}",
+		"PROMPTPACKET_CANARY_ADO_PROJECT: ${{ vars.PROMPTPACKET_CANARY_ADO_PROJECT }}",
+		"PROMPTPACKET_CANARY_ADO_REPOSITORY: ${{ vars.PROMPTPACKET_CANARY_ADO_REPOSITORY }}",
+		"PROMPTPACKET_CANARY_ADO_PAT: ${{ secrets.PROMPTPACKET_CANARY_ADO_PAT }}",
 	})
 	containsNone(t, "canary workflow", yamlText, []string{
 		"pull_request_target",
@@ -1264,7 +1264,7 @@ func TestCanaryWorkflowStructure(t *testing.T) {
 		}
 	}
 	// Same-repo guard appears once per job.
-	if count := strings.Count(yamlText, "if: github.repository == 'Spoonsk/promptreceipts'"); count != 2 {
+	if count := strings.Count(yamlText, "if: github.repository == 'Spoonsk/promptpacket'"); count != 2 {
 		t.Errorf("same-repo guard count = %d, want 2", count)
 	}
 }
@@ -1294,7 +1294,7 @@ jobs = data.get("jobs")
 if set(jobs.keys()) != {"github-canary", "azure-devops-canary"}:
     raise SystemExit("unexpected jobs: %r" % (sorted(jobs.keys()),))
 for job in jobs.values():
-    if job.get("if") != "github.repository == 'Spoonsk/promptreceipts'":
+    if job.get("if") != "github.repository == 'Spoonsk/promptpacket'":
         raise SystemExit("job missing same-repo guard")
 print("parsed canary workflow")
 `
@@ -1359,41 +1359,41 @@ func TestCanaryDocsCoverContract(t *testing.T) {
 		"same-repo guard",
 		"not a required PR check",
 		"Capture mapping seam",
-		"PROMPTRECEIPTS_UPDATE_GOLDEN",
+		"PROMPTPACKET_UPDATE_GOLDEN",
 		"go test ./...",
 		"canary.md",
 	})
 	containsAll(t, "docs/canary.md", canaryDoc, []string{
-		"PROMPTRECEIPTS_BIN",
-		"PROMPTRECEIPTS_CANARY_FORGE",
-		"PROMPTRECEIPTS_CANARY_POLL_TIMEOUT",
-		"PROMPTRECEIPTS_CANARY_POLL_INTERVAL",
-		"PROMPTRECEIPTS_CANARY_GITHUB_REPOSITORY",
-		"PROMPTRECEIPTS_CANARY_GITHUB_TOKEN",
-		"PROMPTRECEIPTS_CANARY_GITHUB_API_URL",
-		"PROMPTRECEIPTS_CANARY_GITHUB_GIT_URL",
-		"PROMPTRECEIPTS_CANARY_GITHUB_BASE_BRANCH",
-		"PROMPTRECEIPTS_CANARY_ADO_ORGANIZATION",
-		"PROMPTRECEIPTS_CANARY_ADO_PROJECT",
-		"PROMPTRECEIPTS_CANARY_ADO_REPOSITORY",
-		"PROMPTRECEIPTS_CANARY_ADO_PAT",
-		"PROMPTRECEIPTS_CANARY_ADO_COLLECTION_URI",
-		"PROMPTRECEIPTS_CANARY_ADO_GIT_URL",
-		"PROMPTRECEIPTS_CANARY_ADO_BASE_BRANCH",
-		"PROMPTRECEIPTS_CANARY_ORG_RULES_REPOSITORY",
-		"PROMPTRECEIPTS_CANARY_ORG_RULES_TOKEN",
-		"PROMPTRECEIPTS_CANARY_ORG_RULES_PATH",
-		"PROMPTRECEIPTS_CANARY_ORG_RULES_SOURCE",
-		"PROMPTRECEIPTS_CANARY_ORG_RULES_COMMIT",
-		"PROMPTRECEIPTS_CANARY_ORG_RULES_SHA256",
+		"PROMPTPACKET_BIN",
+		"PROMPTPACKET_CANARY_FORGE",
+		"PROMPTPACKET_CANARY_POLL_TIMEOUT",
+		"PROMPTPACKET_CANARY_POLL_INTERVAL",
+		"PROMPTPACKET_CANARY_GITHUB_REPOSITORY",
+		"PROMPTPACKET_CANARY_GITHUB_TOKEN",
+		"PROMPTPACKET_CANARY_GITHUB_API_URL",
+		"PROMPTPACKET_CANARY_GITHUB_GIT_URL",
+		"PROMPTPACKET_CANARY_GITHUB_BASE_BRANCH",
+		"PROMPTPACKET_CANARY_ADO_ORGANIZATION",
+		"PROMPTPACKET_CANARY_ADO_PROJECT",
+		"PROMPTPACKET_CANARY_ADO_REPOSITORY",
+		"PROMPTPACKET_CANARY_ADO_PAT",
+		"PROMPTPACKET_CANARY_ADO_COLLECTION_URI",
+		"PROMPTPACKET_CANARY_ADO_GIT_URL",
+		"PROMPTPACKET_CANARY_ADO_BASE_BRANCH",
+		"PROMPTPACKET_CANARY_ORG_RULES_REPOSITORY",
+		"PROMPTPACKET_CANARY_ORG_RULES_TOKEN",
+		"PROMPTPACKET_CANARY_ORG_RULES_PATH",
+		"PROMPTPACKET_CANARY_ORG_RULES_SOURCE",
+		"PROMPTPACKET_CANARY_ORG_RULES_COMMIT",
+		"PROMPTPACKET_CANARY_ORG_RULES_SHA256",
 		"Code read/write",
 		"test project only",
 		"not a tool regression",
 		"python3 canary/canary.py",
 		"Cleanup (always attempted)",
-		"Spoonsk/promptreceipts-canary-org-rules",
-		"81d2311cf14a91633007a177d078d7c0e7437387",
-		"218ce39e3c51d52e9eaf46d946a9a4886cb306b35f4ac04fe95e6bdcf89eb351",
+		"Spoonsk/promptpacket-canary-org-rules",
+		"16c22e99063f7c95adfe3b08f84950c6a0c70f5f",
+		"e4f47aae914183a22cf8bd84dd82f4c8b7afef573c7f70d0069a588038697e28",
 		"ORGONLY_[A-Za-z0-9]{12,}",
 		"[REDACTED:token]",
 		"ORG REDACTION RULES ARE NOT IN FORCE",
@@ -1402,8 +1402,8 @@ func TestCanaryDocsCoverContract(t *testing.T) {
 		"main repository",
 		"GITHUB_TOKEN",
 		"Secret",
-		"PROMPTRECEIPTS_CANARY_GITHUB_TOKEN",
-		"PROMPTRECEIPTS_CANARY_ADO_PAT",
+		"PROMPTPACKET_CANARY_GITHUB_TOKEN",
+		"PROMPTPACKET_CANARY_ADO_PAT",
 		"Live status",
 		"skips cleanly",
 	})

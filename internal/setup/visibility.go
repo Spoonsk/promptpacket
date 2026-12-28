@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Spoonsk/promptreceipts/internal/config"
+	"github.com/Spoonsk/promptpacket/internal/config"
 )
 
 // Visibility is the best-effort result of checking whether the repository is
@@ -331,7 +331,7 @@ func (a visibilityAPI) resolveGitHub(ctx context.Context, identity RemoteIdentit
 		return VisibilityUnknown
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "promptreceipts")
+	req.Header.Set("User-Agent", "promptpacket")
 	if token := firstEnv(a.getenv, "GITHUB_TOKEN", "GH_TOKEN"); token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
@@ -395,7 +395,7 @@ func (a visibilityAPI) resolveAzureDevOps(ctx context.Context, identity RemoteId
 		return VisibilityUnknown
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "promptreceipts")
+	req.Header.Set("User-Agent", "promptpacket")
 	if token := firstEnv(a.getenv, "AZURE_DEVOPS_EXT_PAT", "AZURE_DEVOPS_PAT"); token != "" {
 		req.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(":"+token)))
 	}

@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Spoonsk/promptreceipts/internal/logschema"
-	"github.com/Spoonsk/promptreceipts/internal/transport"
+	"github.com/Spoonsk/promptpacket/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/transport"
 )
 
 // TestE2EUnicodeCRLFLongBranchLocalEdgeCases exercises local-only real-world

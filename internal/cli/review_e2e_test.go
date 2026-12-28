@@ -7,10 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Spoonsk/promptreceipts/internal/logschema"
-	"github.com/Spoonsk/promptreceipts/internal/reviewtable"
-	"github.com/Spoonsk/promptreceipts/internal/skill"
-	"github.com/Spoonsk/promptreceipts/internal/version"
+	"github.com/Spoonsk/promptpacket/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/reviewtable"
+	"github.com/Spoonsk/promptpacket/internal/skill"
+	"github.com/Spoonsk/promptpacket/internal/version"
 )
 
 func TestE2EReviewSkillInitFlagsAndPaths(t *testing.T) {
@@ -42,7 +42,7 @@ func TestE2EReviewSkillInitFlagsAndPaths(t *testing.T) {
 			t.Errorf("%s content differs from embedded render for version %q", h.RelativePath, version.Version)
 		}
 	}
-	cfgData, err := os.ReadFile(filepath.Join(r.dir, ".promptreceipts.json"))
+	cfgData, err := os.ReadFile(filepath.Join(r.dir, ".promptpacket.json"))
 	if err != nil {
 		t.Fatalf("config not written: %v", err)
 	}
@@ -91,7 +91,7 @@ func TestE2EReviewSkillOptOutAndReenableCLI(t *testing.T) {
 	if dry.code != 0 || !strings.Contains(dry.stdout, "[dry-run]") {
 		t.Fatalf("init --no-review-skill --dry-run = code %d stdout %q stderr %q", dry.code, dry.stdout, dry.stderr)
 	}
-	if _, err := os.Stat(filepath.Join(r.dir, ".promptreceipts.json")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(r.dir, ".promptpacket.json")); !os.IsNotExist(err) {
 		t.Errorf("dry-run created config (err=%v)", err)
 	}
 
@@ -102,7 +102,7 @@ func TestE2EReviewSkillOptOutAndReenableCLI(t *testing.T) {
 	if !strings.Contains(res.stdout, "opted out") {
 		t.Errorf("opt-out status missing:\n%s", res.stdout)
 	}
-	cfgData, err := os.ReadFile(filepath.Join(r.dir, ".promptreceipts.json"))
+	cfgData, err := os.ReadFile(filepath.Join(r.dir, ".promptpacket.json"))
 	if err != nil {
 		t.Fatalf("opt-out config missing: %v", err)
 	}
@@ -135,7 +135,7 @@ func TestE2EReviewSkillOptOutAndReenableCLI(t *testing.T) {
 	if reenabled.code != 0 {
 		t.Fatalf("init --review-skill failed: %d %s", reenabled.code, reenabled.stderr)
 	}
-	cfgData, _ = os.ReadFile(filepath.Join(r.dir, ".promptreceipts.json"))
+	cfgData, _ = os.ReadFile(filepath.Join(r.dir, ".promptpacket.json"))
 	cfg = nil
 	if err := json.Unmarshal(cfgData, &cfg); err != nil {
 		t.Fatal(err)

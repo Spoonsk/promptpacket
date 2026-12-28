@@ -4,7 +4,7 @@ Status: Accepted (2026-12-24); amended (2026-12-25)
 
 ## Context
 
-promptreceipts must work in repositories of any stack — the primary work
+PromptPacket must work in repositories of any stack — the primary work
 environment includes non-Node repos. Redaction rules are security-critical:
 every developer and every CI pipeline must run the exact same redaction
 version, upgraded through reviewed pull requests. That ruled out a global
@@ -24,7 +24,7 @@ repo, including Python, Go, and .NET repos. That defeats the purpose.
   - Python repos: pip package (lockfile/requirements-pinned).
   - Everything else: pinned version in repo config, fetched/verified by the
     hook installer.
-- `init` is a convenience entry point (`npx promptreceipts init` or the
+- `init` is a convenience entry point (`npx promptpacket init` or the
   binary itself): it installs the appropriate wrapper/pin, wires git hooks,
   and writes repo config.
 - Capture ships inside the binary behind subcommands/flags, so a repo only

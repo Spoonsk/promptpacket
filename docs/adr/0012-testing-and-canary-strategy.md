@@ -1,10 +1,10 @@
 # ADR 0012: Testing and live canary strategy
 
-Status: Accepted (2026-12-28)
+Status: Accepted (2026-12-28); amended (2026-12-28)
 
 ## Context
 
-promptreceipts depends on real git behavior across versions and platforms, real
+PromptPacket depends on real git behavior across versions and platforms, real
 forge APIs (GitHub Actions/Azure DevOps) for PR-comment pipelines, redaction
 behavior that must not regress, and external credentials for a live canary. CI
 must be fast, deterministic and safe for fork PRs without secrets, while still
@@ -26,8 +26,8 @@ credential scopes, cleanup and current live status live in
    through schema validation, redaction, canonical note-container encoding and
    git-notes attachment, compared byte-for-byte with checked-in goldens for the
    note container, trailers and value-free redaction summary; a legacy
-   `promptreceipts-log/0.1` fixture pins old-log compatibility. Golden updates
-   are manual and reviewed (`PROMPTRECEIPTS_UPDATE_GOLDEN=1`), never automatic in
+   `promptpacket-log/0.1` fixture pins old-log compatibility. Golden updates
+   are manual and reviewed (`PROMPTPACKET_UPDATE_GOLDEN=1`), never automatic in
    CI. The synthetic redaction corpus (secret-bearing prompts plus near-misses)
    runs on every PR and the catch-rate report runs in CI; the trusted threshold
    is the maintainer's call, not auto-enforced; every wild miss becomes a
@@ -63,7 +63,7 @@ documented in [integration-testing.md](../integration-testing.md).
 - The workflow uses a same-repo guard, read-only main-repository permissions
   (`contents: read`), a single-run concurrency group and step timeouts.
   `pull_request_target` with secrets against untrusted fork code is never used.
-- Targets: dedicated public GitHub canary repo (`Spoonsk/promptreceipts-canary`,
+- Targets: dedicated public GitHub canary repo (`Spoonsk/promptpacket-canary`,
   synthetic fixtures only; its copy of the #7 GitHub example pipeline and pinned
   binary live there), an Azure DevOps test project with the #7 ADO example
   pipeline, and a private synthetic org-rules canary repo exercising the
@@ -87,12 +87,17 @@ documented in [integration-testing.md](../integration-testing.md).
 
 ### Current verification scope
 
-The live canary workflow is implemented and secret-gated; a manual
-`workflow_dispatch` run passed both GitHub and Azure DevOps legs including the
-private org-rules fetch/redaction scenario, and the first scheduled nightly
-firing remains to be observed. Layers 1–3 are green in PR CI. Known deferred
-items (capture watermark fixture/stale-watermark fixture) remain tracked on
-#27/#29.
+The live canary workflow is implemented and secret-gated. The pre-rename manual
+`workflow_dispatch` run (`52188878370`) passed both legs under the retired
+identifiers and is historical evidence only. After the PromptPacket
+identity/rename, the canary target repos, provisioned binaries, repository
+secrets/variables (`PROMPTPACKET_CANARY_*`) and Azure DevOps testbed
+pipeline/agent were re-provisioned; post-rename manual `workflow_dispatch` run
+`52352874120` (PR #60 head `bfe06ea`) passed both the GitHub and Azure DevOps legs
+including the private org-rules fetch/redaction scenario. The first scheduled
+nightly firing on the renamed repo remains to be observed. Layers 1–3 are green
+in PR CI. Known deferred items (capture watermark fixture/stale-watermark
+fixture) remain tracked on #27/#29.
 
 ## Consequences
 
@@ -117,6 +122,13 @@ items (capture watermark fixture/stale-watermark fixture) remain tracked on
   golden fixture suite in PR #24; legacy-0.1 golden compat fixture in issue #25 /
   PR #33; ephemeral-git/commit-path/no-network tests in issues #26/#27 / PRs
   #34/#35.
+- Amendment (2026-12-28): PromptPacket identity/rename (ADR 0014, issue #59,
+  PR #60). The pre-rename manual run `52188878370` is historical; post-rename
+  manual `workflow_dispatch` run `52352874120` passed both forge legs after
+  target repos, provisioned binaries, `PROMPTPACKET_CANARY_*` secrets/variables
+  and the Azure DevOps testbed pipeline/agent were re-provisioned; the first
+  scheduled nightly firing on the renamed repo remains to be observed. See
+  [canary.md](../canary.md).
 - Evidence: issues #1, #11, #25, #26, #27; PRs #16, #24, #33, #34, #35, #36;
   [integration-testing.md](../integration-testing.md),
   [canary.md](../canary.md), `.github/workflows/ci.yml`,
@@ -124,4 +136,5 @@ items (capture watermark fixture/stale-watermark fixture) remain tracked on
 - Related: [ADR 0003](0003-redaction-security-model-and-immutable-floor.md),
   [ADR 0005](0005-git-notes-transport-and-commit-path-contract.md),
   [ADR 0011](0011-strict-parsing-and-value-free-diagnostics.md),
-  [ADR 0013](0013-init-and-doctor-trust-boundaries.md).
+  [ADR 0013](0013-init-and-doctor-trust-boundaries.md),
+  [ADR 0014](0014-promptpacket-product-identity-and-rename.md).

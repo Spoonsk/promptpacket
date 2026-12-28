@@ -12,11 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Spoonsk/promptreceipts/internal/capture"
-	"github.com/Spoonsk/promptreceipts/internal/gitutil"
-	"github.com/Spoonsk/promptreceipts/internal/logschema"
-	"github.com/Spoonsk/promptreceipts/internal/rulelayers"
-	"github.com/Spoonsk/promptreceipts/internal/transport"
+	"github.com/Spoonsk/promptpacket/internal/capture"
+	"github.com/Spoonsk/promptpacket/internal/gitutil"
+	"github.com/Spoonsk/promptpacket/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/rulelayers"
+	"github.com/Spoonsk/promptpacket/internal/transport"
 )
 
 func doctorTestProbe(path string) (string, error) { return "test-version", nil }
@@ -79,9 +79,9 @@ func doctorCommitWithNote(t *testing.T, repo gitutil.Repo, body []byte, trailer 
 		if hashOverride != "" {
 			hash = hashOverride
 		}
-		msg += "\n\nPromptreceipts-Log: " + logschema.SchemaVersion +
-			"\nPromptreceipts-Count: 1" +
-			"\nPromptreceipts-Hash: " + hash
+		msg += "\n\nPromptPacket-Log: " + logschema.SchemaVersion +
+			"\nPromptPacket-Count: 1" +
+			"\nPromptPacket-Hash: " + hash
 	}
 	setupGitRun(t, repo.Root, "commit", "--allow-empty", "-m", msg)
 	sha := setupGitRun(t, repo.Root, "rev-parse", "HEAD")
@@ -176,7 +176,7 @@ func TestDoctorHealthyRepoDiagnosesAllLinks(t *testing.T) {
 		}
 	}
 	hooks := findDoctorCheck(t, report, DoctorCheckHooks)
-	if !strings.Contains(strings.Join(hooks.Details, "\n"), "promptreceipts test-version") {
+	if !strings.Contains(strings.Join(hooks.Details, "\n"), "promptpacket test-version") {
 		t.Errorf("hooks details missing binary version: %v", hooks.Details)
 	}
 }
@@ -231,7 +231,7 @@ func TestDoctorReadOnlyMakesNoWrites(t *testing.T) {
 		t.Errorf("read-only doctor modified git config:\nbefore:\n%s\nafter:\n%s", gitConfigBefore, got)
 	}
 	if got, err := os.ReadFile(cfgPath); err != nil || string(got) != string(cfgBefore) {
-		t.Errorf("read-only doctor modified .promptreceipts.json (err=%v)", err)
+		t.Errorf("read-only doctor modified .promptpacket.json (err=%v)", err)
 	}
 	if got, err := os.ReadFile(pending); err != nil || string(got) != rawSpool {
 		t.Errorf("read-only doctor modified pending spool (err=%v)", err)
@@ -252,7 +252,7 @@ func TestDoctorMissingRefspecDiagnosedAndFixedIdempotently(t *testing.T) {
 	if notes.Status != DoctorStatusBroken {
 		t.Fatalf("notes status = %q, want broken (summary %q)", notes.Status, notes.Summary)
 	}
-	for _, want := range []string{"missing notes fetch refspec", "remote origin", "+refs/notes/promptreceipts:refs/notes/promptreceipts"} {
+	for _, want := range []string{"missing notes fetch refspec", "remote origin", "+refs/notes/promptpacket:refs/notes/promptpacket"} {
 		if !strings.Contains(notes.Summary+strings.Join(notes.Details, "\n"), want) {
 			t.Errorf("notes check missing %q: summary %q details %v", want, notes.Summary, notes.Details)
 		}
@@ -296,7 +296,7 @@ func TestDoctorMissingRefspecDiagnosedAndFixedIdempotently(t *testing.T) {
 func TestDoctorConflictingRefspecReplacedPreservingOtherRefspecs(t *testing.T) {
 	repo, exe := newDoctorFixture(t)
 	setupGitRun(t, repo.Root, "config", "--local", "--unset-all", "remote.origin.fetch")
-	setupGitRun(t, repo.Root, "config", "--local", "--add", "remote.origin.fetch", "refs/notes/promptreceipts:refs/notes/promptreceipts")
+	setupGitRun(t, repo.Root, "config", "--local", "--add", "remote.origin.fetch", "refs/notes/promptpacket:refs/notes/promptpacket")
 	setupGitRun(t, repo.Root, "config", "--local", "--add", "remote.origin.fetch", "+refs/notes/*:refs/notes/*")
 	opts := doctorPrivateOptions()
 	opts.Executable = exe
@@ -415,7 +415,7 @@ func TestDoctorHookChainAndForeignHook(t *testing.T) {
 		if _, err := Init(repo, Options{Executable: exe, Version: "v0.1.0", VisibilityDetector: staticVisibility(VisibilityPrivate)}); err != nil {
 			t.Fatalf("Init with user hook: %v", err)
 		}
-		if _, err := os.Stat(userHook + ".pre-promptreceipts"); err != nil {
+		if _, err := os.Stat(userHook + ".pre-promptpacket"); err != nil {
 			t.Fatalf("pre-existing hook was not preserved: %v", err)
 		}
 		opts := doctorPrivateOptions()
@@ -425,7 +425,7 @@ func TestDoctorHookChainAndForeignHook(t *testing.T) {
 		if hooksCheck.Status != DoctorStatusOK {
 			t.Fatalf("hooks with chained user hook = %q (%q)", hooksCheck.Status, hooksCheck.Summary)
 		}
-		if !strings.Contains(strings.Join(hooksCheck.Details, "\n"), "chains preserved hook(s): post-commit.pre-promptreceipts") {
+		if !strings.Contains(strings.Join(hooksCheck.Details, "\n"), "chains preserved hook(s): post-commit.pre-promptpacket") {
 			t.Errorf("hooks details do not note chained hook: %v", hooksCheck.Details)
 		}
 
@@ -436,7 +436,7 @@ func TestDoctorHookChainAndForeignHook(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		damaged := strings.ReplaceAll(string(content), `for prev in "$hook_path.pre-promptreceipts" "$hook_path".pre-promptreceipts.*; do`, "# chain removed")
+		damaged := strings.ReplaceAll(string(content), `for prev in "$hook_path.pre-promptpacket" "$hook_path".pre-promptpacket.*; do`, "# chain removed")
 		if err := os.WriteFile(shimPath, []byte(damaged), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -470,7 +470,7 @@ func TestDoctorHookChainAndForeignHook(t *testing.T) {
 		opts.Executable = exe
 		report := Doctor(repo, opts)
 		hooksCheck := findDoctorCheck(t, report, DoctorCheckHooks)
-		if hooksCheck.Status != DoctorStatusBroken || !strings.Contains(hooksCheck.Summary, "not the promptreceipts managed hook") {
+		if hooksCheck.Status != DoctorStatusBroken || !strings.Contains(hooksCheck.Summary, "not the promptpacket managed hook") {
 			t.Fatalf("foreign hook = %q (%q)", hooksCheck.Status, hooksCheck.Summary)
 		}
 		opts.Fix = true
@@ -479,7 +479,7 @@ func TestDoctorHookChainAndForeignHook(t *testing.T) {
 		if hooksAfter.Status != DoctorStatusOK {
 			t.Errorf("foreign hook after fix = %q (%q)", hooksAfter.Status, hooksAfter.Summary)
 		}
-		backup := filepath.Join(hooksDir, "commit-msg.pre-promptreceipts")
+		backup := filepath.Join(hooksDir, "commit-msg.pre-promptpacket")
 		if data, err := os.ReadFile(backup); err != nil || string(data) != foreign {
 			t.Errorf("foreign hook backup = %q (err=%v), want preserved user hook", string(data), err)
 		}
@@ -498,7 +498,7 @@ func TestDoctorNotesConfigVariants(t *testing.T) {
 		if notes.Status != DoctorStatusBroken {
 			t.Fatalf("notes status = %q, want broken (%q)", notes.Status, notes.Summary)
 		}
-		for _, want := range []string{"notes.rewriteRef does not include refs/notes/promptreceipts", "notes.rewriteMode is not concatenate"} {
+		for _, want := range []string{"notes.rewriteRef does not include refs/notes/promptpacket", "notes.rewriteMode is not concatenate"} {
 			if !strings.Contains(notes.Summary, want) {
 				t.Errorf("notes summary missing %q: %q", want, notes.Summary)
 			}
@@ -670,7 +670,7 @@ func TestDoctorOrgRulesCacheStates(t *testing.T) {
 		if redaction.AutoFixable {
 			t.Errorf("org rules not in force marked auto-fixable (doctor --fix must not fetch)")
 		}
-		if _, err := os.Stat(filepath.Join(repo.CommonGitDir(), "promptreceipts", rulelayers.OrgRulesCacheRulesName)); !os.IsNotExist(err) {
+		if _, err := os.Stat(filepath.Join(repo.CommonGitDir(), "promptpacket", rulelayers.OrgRulesCacheRulesName)); !os.IsNotExist(err) {
 			t.Errorf("doctor wrote an org rules cache")
 		}
 	})
@@ -797,7 +797,7 @@ func TestDoctorRedactionRepoAndLocalLayers(t *testing.T) {
 		if redaction.Status != DoctorStatusOK {
 			t.Fatalf("valid local override status = %q (%q)", redaction.Status, redaction.Summary)
 		}
-		if !strings.Contains(strings.Join(redaction.Details, "\n"), "PROMPTRECEIPTS_RULES_FILE is set (1 rule(s)") {
+		if !strings.Contains(strings.Join(redaction.Details, "\n"), "PROMPTPACKET_RULES_FILE is set (1 rule(s)") {
 			t.Errorf("valid local override not noted: %v", redaction.Details)
 		}
 		t.Setenv(rulelayers.EnvRulesFile, filepath.Join(t.TempDir(), "missing-rules.json"))
@@ -815,7 +815,7 @@ func TestDoctorRedactionRepoAndLocalLayers(t *testing.T) {
 func TestDoctorCaptureSpoolStates(t *testing.T) {
 	t.Run("invalid spool broken and never rewritten or echoed", func(t *testing.T) {
 		repo, exe := newDoctorFixture(t)
-		raw := `{"entries":[{"schemaVersion":"promptreceipts-log/0.2","entryId":"SENTINEL-DOCTOR-SPOOL","prompt":"SENTINEL-DOCTOR-PROMPT-SECRET","conversation":{"source":"opencode","id":"ses_x"},"sequence":1,"timestamp":"2026-01-01T00:00:00Z","model":{"name":"m","version":"1","rawId":"m"}}`
+		raw := `{"entries":[{"schemaVersion":"promptpacket-log/0.2","entryId":"SENTINEL-DOCTOR-SPOOL","prompt":"SENTINEL-DOCTOR-PROMPT-SECRET","conversation":{"source":"opencode","id":"ses_x"},"sequence":1,"timestamp":"2026-01-01T00:00:00Z","model":{"name":"m","version":"1","rawId":"m"}}`
 		path := transport.PendingPath(repo)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
@@ -847,7 +847,7 @@ func TestDoctorCaptureSpoolStates(t *testing.T) {
 	t.Run("invalid entry diagnosed field-only", func(t *testing.T) {
 		repo, exe := newDoctorFixture(t)
 		entry := doctorEntry("e1", "SENTINEL-DOCTOR-PROMPT-SECRET", -time.Hour)
-		entry.SchemaVersion = "promptreceipts-log/9.9"
+		entry.SchemaVersion = "promptpacket-log/9.9"
 		writeDoctorPending(t, repo, entry)
 		opts := doctorPrivateOptions()
 		opts.Executable = exe
@@ -930,7 +930,7 @@ func TestDoctorLastCommitStates(t *testing.T) {
 		doctorCommitWithNote(t, repo, body, false, "")
 		report := Doctor(repo, doctorPrivateOptions())
 		last := findDoctorCheck(t, report, DoctorCheckLastCommit)
-		if last.Status != DoctorStatusBroken || !strings.Contains(last.Summary, "has no Promptreceipts trailer") {
+		if last.Status != DoctorStatusBroken || !strings.Contains(last.Summary, "has no PromptPacket trailer") {
 			t.Fatalf("note only = %q (%q)", last.Status, last.Summary)
 		}
 	})
@@ -949,7 +949,7 @@ func TestDoctorLastCommitStates(t *testing.T) {
 		doctorCommitWithNote(t, repo, body, true, "")
 		report := Doctor(repo, doctorPrivateOptions())
 		last := findDoctorCheck(t, report, DoctorCheckLastCommit)
-		if last.Status != DoctorStatusBroken || !strings.Contains(last.Summary, "not a valid promptreceipts container") {
+		if last.Status != DoctorStatusBroken || !strings.Contains(last.Summary, "not a valid promptpacket container") {
 			t.Fatalf("malformed note = %q (%q)", last.Status, last.Summary)
 		}
 	})

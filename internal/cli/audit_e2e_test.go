@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Spoonsk/promptreceipts/internal/logschema"
-	"github.com/Spoonsk/promptreceipts/internal/transport"
+	"github.com/Spoonsk/promptpacket/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/transport"
 )
 
 func auditTimestamp(offset time.Duration) string {
@@ -227,7 +227,7 @@ func TestE2EAllExcludedEntriesWarnAndDrain(t *testing.T) {
 	if _, ok := r.note(sha); ok {
 		t.Errorf("note attached even though all pending entries were excluded")
 	}
-	if strings.Contains(r.commitMessage(sha), "Promptreceipts-") {
+	if strings.Contains(r.commitMessage(sha), "PromptPacket-") {
 		t.Errorf("trailer added even though all pending entries were excluded")
 	}
 	if r.pendingExists() {
@@ -289,7 +289,7 @@ func TestE2EStaleEntriesSkippedWithCountOnlyWarning(t *testing.T) {
 	if _, ok := r.note(sha2); ok {
 		t.Errorf("note attached even though all pending entries were stale")
 	}
-	if strings.Contains(r.commitMessage(sha2), "Promptreceipts-") {
+	if strings.Contains(r.commitMessage(sha2), "PromptPacket-") {
 		t.Errorf("trailer added for all-stale spool")
 	}
 	if r.pendingExists() {
@@ -491,8 +491,8 @@ func TestE2EMergeCommitSkipsPendingEntriesAndKeepsSpool(t *testing.T) {
 		t.Fatalf("git merge failed (code %d): %s", merge.code, merge.stderr)
 	}
 	mergeSHA := strings.TrimSpace(r.git("rev-parse", "HEAD"))
-	if strings.Contains(r.commitMessage(mergeSHA), "Promptreceipts-") {
-		t.Errorf("merge commit message got a Promptreceipts trailer: %q", r.commitMessage(mergeSHA))
+	if strings.Contains(r.commitMessage(mergeSHA), "PromptPacket-") {
+		t.Errorf("merge commit message got a PromptPacket trailer: %q", r.commitMessage(mergeSHA))
 	}
 	if _, ok := r.note(mergeSHA); ok {
 		t.Errorf("merge commit unexpectedly got a note (side note copied or pending attached)")
@@ -559,7 +559,7 @@ func TestE2EMergeConflictCommitSkipsPendingAndKeepsSpool(t *testing.T) {
 		t.Fatalf("conflict resolution commit failed: %s", commitRes.stderr)
 	}
 	mergeSHA := strings.TrimSpace(r.git("rev-parse", "HEAD"))
-	if strings.Contains(r.commitMessage(mergeSHA), "Promptreceipts-") {
+	if strings.Contains(r.commitMessage(mergeSHA), "PromptPacket-") {
 		t.Errorf("conflict merge commit got a trailer: %q", r.commitMessage(mergeSHA))
 	}
 	if _, ok := r.note(mergeSHA); ok {
@@ -722,7 +722,7 @@ func TestE2ERevertSkipsAttachAndKeepsSpool(t *testing.T) {
 
 // Vector 10 (cherry-pick): Git runs post-commit but not commit-msg for an
 // automatic cherry-pick and copies the source commit message (including any
-// promptreceipts trailer). Git version/config dependent note copying: newer
+// promptpacket trailer). Git version/config dependent note copying: newer
 // Git copies the source note with notes.rewriteRef; older Git does not. The
 // guard skips pending-entry attach either way, warns accurately about
 // copied/maybe-copied note/trailer state, keeps the pending spool, and does not
@@ -752,7 +752,7 @@ func TestE2ECherryPickSkipsAttachAndHandlesCopiedNoteVersionDependently(t *testi
 	}
 	pickedSHA := strings.TrimSpace(r.git("rev-parse", "HEAD"))
 	pickedNote, pickedHasNote := r.note(pickedSHA)
-	if !strings.Contains(r.commitMessage(pickedSHA), "Promptreceipts-") {
+	if !strings.Contains(r.commitMessage(pickedSHA), "PromptPacket-") {
 		t.Errorf("expected copied source trailer in cherry-pick commit message, got %q", r.commitMessage(pickedSHA))
 	}
 	if sideNote == "" {
@@ -778,7 +778,7 @@ func TestE2ECherryPickSkipsAttachAndHandlesCopiedNoteVersionDependently(t *testi
 	}
 	for _, want := range []string{
 		"pending prompt entries were not attached to this automatic cherry-pick commit",
-		"this cherry-pick commit carries a promptreceipts trailer",
+		"this cherry-pick commit carries a promptpacket trailer",
 		"no new note or pending entries",
 	} {
 		if !strings.Contains(cherry.stderr, want) {
@@ -898,7 +898,7 @@ func TestE2ERebasePickWithPendingKeepsSpoolAndRewritesNotes(t *testing.T) {
 	if strings.Contains(reb.stderr, "cherry-pick") {
 		t.Errorf("rebase warning mislabeled as cherry-pick:\n%s", reb.stderr)
 	}
-	if !strings.Contains(reb.stderr, "this rebase commit carries a promptreceipts trailer") {
+	if !strings.Contains(reb.stderr, "this rebase commit carries a promptpacket trailer") {
 		t.Errorf("rebase warning missing accurate copied trailer/note wording:\n%s", reb.stderr)
 	}
 	if strings.Contains(reb.stderr, sentinel) || strings.Contains(reb.stderr, "rebase-pending") {

@@ -41,8 +41,8 @@ states, exit codes, skill behavior and example helper behavior live in
 ### Deterministic inputs, external criteria and explicit states
 
 - Review reads the log via the deterministic extractor and review-table renderer
-  (`promptreceipts extract` / `promptreceipts review-table`), never by scraping
-  a PR description. Pipelines fetch `refs/notes/promptreceipts` explicitly first.
+  (`promptpacket extract` / `promptpacket review-table`), never by scraping
+  a PR description. Pipelines fetch `refs/notes/promptpacket` explicitly first.
 - Acceptance criteria come only from outside the log (`--criteria` /
   `--criteria-file`; interactively from a linked story/work item or by asking
   the human). Pipelines never invent criteria; criteria are never taken from log
@@ -87,7 +87,7 @@ states, exit codes, skill behavior and example helper behavior live in
 - Rule for placement: **things that must match the binary version get
   installed; things that must match the team's environment are examples.**
 - The review skill lives in this repository embedded in the binary
-  (`go:embed`, `internal/skill/promptreceipts-review/SKILL.md`). `init` installs
+  (`go:embed`, `internal/skill/promptpacket-review/SKILL.md`). `init` installs
   or updates it at supported harness paths (OpenCode, Claude Code, VS
   Code/Copilot) with managed stamp lines (marker, product version, body sha256),
   pinned to the binary version so skill and schema never drift. `--no-review-skill`

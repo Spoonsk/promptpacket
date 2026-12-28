@@ -8,7 +8,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/Spoonsk/promptreceipts/internal/strictjson"
+	"github.com/Spoonsk/promptpacket/internal/strictjson"
 )
 
 // Custom redaction rules (issue #14) are a declarative, additive layer on top
@@ -19,7 +19,7 @@ import (
 // A rules file is strict JSON with the shape:
 //
 //	{
-//	  "schemaVersion": "promptreceipts-rules/0.1",
+//	  "schemaVersion": "promptpacket-rules/0.1",
 //	  "rules": [
 //	    { "id": "acme-internal-token", "pattern": "ACME_[A-Za-z0-9]{16,}", "type": "token" }
 //	  ]
@@ -29,7 +29,7 @@ import (
 // rules cache and the local debugging override.
 
 // RulesSchemaVersion is the rules-file schema identifier.
-const RulesSchemaVersion = "promptreceipts-rules/0.1"
+const RulesSchemaVersion = "promptpacket-rules/0.1"
 
 const (
 	// MaxRulesFileBytes bounds a rules file at 1 MiB.
@@ -209,7 +209,7 @@ func ParseRulesBytes(data []byte) (*RuleSet, error) {
 		}
 		set.rules = append(set.rules, cr)
 		if matchNothing {
-			set.Warnings = append(set.Warnings, fmt.Sprintf("rule %q matches no validation probe (match-nothing advisory; verify it with promptreceipts rules test against sample prompts)", r.ID))
+			set.Warnings = append(set.Warnings, fmt.Sprintf("rule %q matches no validation probe (match-nothing advisory; verify it with promptpacket rules test against sample prompts)", r.ID))
 		}
 	}
 	return set, nil

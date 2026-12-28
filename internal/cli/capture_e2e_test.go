@@ -232,14 +232,14 @@ func TestE2ECaptureOpenCodeHookAttachesRedactedNoteExtractReviewDoctor(t *testin
 	if err := json.Unmarshal([]byte(capDry.stdout), &capRep); err != nil {
 		t.Fatalf("capture --json not JSON: %v\n%s", err, capDry.stdout)
 	}
-	if capRep.SchemaVersion != "promptreceipts-capture/0.1" || !capRep.DryRun {
+	if capRep.SchemaVersion != "promptpacket-capture/0.1" || !capRep.DryRun {
 		t.Errorf("capture JSON report = %+v", capRep)
 	}
 
 	// A no-new-prompts commit leaves the pending spool untouched and does not
 	// re-emit the previously attached prompt; it still succeeds with a missing-log
 	// warning whose stderr carries no prompt/secret values.
-	wmPath := filepath.Join(r.gitDir(), "promptreceipts", "capture-watermark.json")
+	wmPath := filepath.Join(r.gitDir(), "promptpacket", "capture-watermark.json")
 	wmBefore, err := os.ReadFile(wmPath)
 	if err != nil {
 		t.Fatalf("watermark missing: %v", err)
@@ -367,7 +367,7 @@ func TestE2EMultiRepoWorkspaceTargetingTwoSiblingRepos(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, r := range []*testRepo{repoA, repoB} {
-		r.git("config", "--local", "--add", "promptreceipts.copilotideUserDataDir", userDataDir)
+		r.git("config", "--local", "--add", "promptpacket.copilotideUserDataDir", userDataDir)
 	}
 	missingOpenCode := "OPENCODE_DB=" + filepath.Join(t.TempDir(), "absent-opencode.db")
 

@@ -1,7 +1,7 @@
 {
   "entries": [
     {
-      "schemaVersion": "promptreceipts-log/0.2",
+      "schemaVersion": "promptpacket-log/0.2",
       "entryId": "golden-entry-1",
       "conversation": {
         "source": "opencode",
@@ -25,7 +25,7 @@
       "branchBasis": "reflog"
     },
     {
-      "schemaVersion": "promptreceipts-log/0.2",
+      "schemaVersion": "promptpacket-log/0.2",
       "entryId": "golden-entry-2",
       "conversation": {
         "source": "copilot",

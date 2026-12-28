@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Spoonsk/promptreceipts/internal/config"
-	"github.com/Spoonsk/promptreceipts/internal/gitutil"
-	"github.com/Spoonsk/promptreceipts/internal/logschema"
-	"github.com/Spoonsk/promptreceipts/internal/rulelayers"
+	"github.com/Spoonsk/promptpacket/internal/config"
+	"github.com/Spoonsk/promptpacket/internal/gitutil"
+	"github.com/Spoonsk/promptpacket/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/rulelayers"
 )
 
 func isolateHookUserConfig(t *testing.T) string {
@@ -27,7 +27,7 @@ func isolateHookUserConfig(t *testing.T) string {
 
 func hookMachineConfigPath(t *testing.T, dir string) string {
 	t.Helper()
-	return filepath.Join(dir, "promptreceipts", "config.json")
+	return filepath.Join(dir, "promptpacket", "config.json")
 }
 
 func writeHookRepoConfig(t *testing.T, r gitutil.Repo, body string) {
@@ -39,7 +39,7 @@ func writeHookRepoConfig(t *testing.T, r gitutil.Repo, body string) {
 
 func testPolicyPointer(policyBytes []byte) rulelayers.OrgPolicyPointer {
 	return rulelayers.OrgPolicyPointer{
-		Source: "https://github.com/acme/promptreceipts-policy.git",
+		Source: "https://github.com/acme/promptpacket-policy.git",
 		Path:   "policy.json",
 		Commit: strings.Repeat("a", 40),
 		SHA256: sha256PinForTransport(policyBytes),

@@ -6,9 +6,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/Spoonsk/promptreceipts/internal/config"
-	"github.com/Spoonsk/promptreceipts/internal/logschema"
-	"github.com/Spoonsk/promptreceipts/internal/redaction"
+	"github.com/Spoonsk/promptpacket/internal/config"
+	"github.com/Spoonsk/promptpacket/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/redaction"
 )
 
 // formatTimestampUTC renders a UTC RFC 3339 timestamp, keeping millisecond
@@ -125,7 +125,7 @@ func repoRelativePaths(repoRoot string, paths []string) []string {
 }
 
 // mapPromptEntry redacts a normalized prompt record and maps it to the
-// promptreceipts-log/0.2 schema. Redaction runs on the raw prompt and the raw
+// promptpacket-log/0.2 schema. Redaction runs on the raw prompt and the raw
 // reasoning text before truncation (a bounded raw suffix for positive
 // reasoningTailLength; full text for 0/-1); the raw values are never returned in
 // an entry or in an error message. ok=false means the record was intentionally

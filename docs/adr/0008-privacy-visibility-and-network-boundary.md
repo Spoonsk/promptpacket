@@ -4,7 +4,7 @@ Status: Accepted (2026-12-28); amended (2026-12-28)
 
 ## Context
 
-promptreceipts stores redacted prompt logs inside the repository (git notes),
+PromptPacket stores redacted prompt logs inside the repository (git notes),
 so anyone who can read the repository can read its prompts. Redaction reduces
 credential leakage but cannot eliminate it, and prompts are employee data as
 well as review evidence. Some sessions also contain unrelated conversation,
@@ -34,9 +34,9 @@ consideration, ADR 0010).
   `public`/`unknown` and **unknown is treated exactly like public**.
 - A public or unknown-visibility repository requires an explicit typed
   acknowledgment matching the displayed repository name:
-  `promptreceipts init --accept-public-repo owner/repo` (no environment or
+  `promptpacket init --accept-public-repo owner/repo` (no environment or
   alternate-flag bypass). The acknowledgment is committed in
-  `.promptreceipts.json` as `publicRepoAcknowledgment` (`acknowledged: true`,
+  `.promptpacket.json` as `publicRepoAcknowledgment` (`acknowledged: true`,
   matched repository, fixed risk text) so clones and reviewers see it. Private
   repositories proceed without it. A malformed or mismatched acknowledgment
   fails `init`; a valid matching acknowledgment lets later `init` runs proceed.
@@ -54,7 +54,7 @@ consideration, ADR 0010).
   The maintainer decisions for the two policy-sensitive vectors:
   - **Vector 2 — unrelated chat in the same workspace:** local per-clone
     exclusion via multivalue
-    `git config --local --add promptreceipts.excludeConversation <source>/<id>`.
+    `git config --local --add promptpacket.excludeConversation <source>/<id>`.
     Matching pending entries are skipped and intentionally dropped, warned with
     count and source/id only (never prompt text), and the spool is consumed/
     drained. The setting is local and cannot be committed, so every clone must

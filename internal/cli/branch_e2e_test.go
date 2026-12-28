@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Spoonsk/promptreceipts/internal/logschema"
-	"github.com/Spoonsk/promptreceipts/internal/reviewtable"
-	"github.com/Spoonsk/promptreceipts/internal/transport"
+	"github.com/Spoonsk/promptpacket/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/reviewtable"
+	"github.com/Spoonsk/promptpacket/internal/transport"
 )
 
 // rewriteReflog rewrites the timestamp (second) field of every line in a
@@ -112,7 +112,7 @@ func entriesByID(t *testing.T, entries []logschema.Entry) map[string]logschema.E
 func warningLines(stderr string) []string {
 	lines := make([]string, 0)
 	for _, line := range strings.Split(stderr, "\n") {
-		if strings.Contains(line, "promptreceipts: warning:") {
+		if strings.Contains(line, "promptpacket: warning:") {
 			lines = append(lines, line)
 		}
 	}

@@ -12,8 +12,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Spoonsk/promptreceipts/internal/rulelayers"
-	"github.com/Spoonsk/promptreceipts/internal/strictjson"
+	"github.com/Spoonsk/promptpacket/internal/rulelayers"
+	"github.com/Spoonsk/promptpacket/internal/strictjson"
 )
 
 // layerValue is one parsed setting value from a single configuration layer.
@@ -152,7 +152,7 @@ func parseSettingsLayer(raw json.RawMessage, scope string, repoLayer bool) (map[
 	return values, invalid, problems
 }
 
-// RepoLayer is the committed .promptreceipts.json layer for behavior settings,
+// RepoLayer is the committed .promptpacket.json layer for behavior settings,
 // reviewSkill and the pinned orgPolicy pointer. Unrelated top-level fields are
 // preserved for forward compatibility (version, ecosystem, harnesses,
 // publicRepoAcknowledgment, orgRules, custom fields).
@@ -247,7 +247,7 @@ func loadRepoLayer(root string) RepoLayer {
 }
 
 // MachineLayer is the per-machine user config layer at
-// <UserConfigDir>/promptreceipts/config.json. The root allows only `settings`.
+// <UserConfigDir>/promptpacket/config.json. The root allows only `settings`.
 type MachineLayer struct {
 	Path     string
 	Exists   bool
@@ -277,22 +277,22 @@ func loadMachineLayer(pathOverride string) MachineLayer {
 		if errors.Is(err, os.ErrNotExist) {
 			return layer
 		}
-		layer.Problems = append(layer.Problems, "reading machine config promptreceipts/config.json: file could not be read (inaccessible)")
+		layer.Problems = append(layer.Problems, "reading machine config promptpacket/config.json: file could not be read (inaccessible)")
 		return layer
 	}
 	layer.Exists = true
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
-		layer.Problems = append(layer.Problems, "machine config promptreceipts/config.json must be a JSON object")
+		layer.Problems = append(layer.Problems, "machine config promptpacket/config.json must be a JSON object")
 		return layer
 	}
 	if err := strictjson.ValidateObject(trimmed); err != nil {
-		layer.Problems = append(layer.Problems, fmt.Sprintf("machine config promptreceipts/config.json is not valid JSON: %v", err))
+		layer.Problems = append(layer.Problems, fmt.Sprintf("machine config promptpacket/config.json is not valid JSON: %v", err))
 		return layer
 	}
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(trimmed, &raw); err != nil || raw == nil {
-		layer.Problems = append(layer.Problems, "machine config promptreceipts/config.json is not valid JSON")
+		layer.Problems = append(layer.Problems, "machine config promptpacket/config.json is not valid JSON")
 		return layer
 	}
 	keys := make([]string, 0, len(raw))
@@ -318,7 +318,7 @@ func loadMachineLayer(pathOverride string) MachineLayer {
 		layer.Invalid[key] = true
 	}
 	if rawSettings, ok := raw["settings"]; ok {
-		vals, inv, problems := parseSettingsLayer(rawSettings, "machine config promptreceipts/config.json settings", false)
+		vals, inv, problems := parseSettingsLayer(rawSettings, "machine config promptpacket/config.json settings", false)
 		for k, v := range vals {
 			layer.Values[k] = v
 		}
@@ -383,7 +383,7 @@ func parsePolicyObject(raw json.RawMessage, what string) (map[string]json.RawMes
 
 // ParsePolicyBytes strictly parses and validates an org policy document:
 //
-//	{"schemaVersion":"promptreceipts-policy/0.1","settings":{
+//	{"schemaVersion":"promptpacket-policy/0.1","settings":{
 //	   "attachStaleWindowDays":{"min":7,"max":30},
 //	   "hookTimeoutSeconds":{"min":1,"max":10},
 //	   "reviewSkill":{"forced":false}}}
