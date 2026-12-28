@@ -66,13 +66,6 @@ func (o HookOptions) currentTime() time.Time {
 	return time.Now()
 }
 
-func (o HookOptions) hookTimeout() time.Duration {
-	if o.Timeout <= 0 {
-		return DefaultHookTimeout
-	}
-	return o.Timeout
-}
-
 // hookTimeoutFor resolves the hook timeout: an explicit test-seam Timeout
 // wins; otherwise the effective configured hookTimeoutSeconds (built-in
 // default 5s).

@@ -432,13 +432,6 @@ func OrgPolicyPointerNotInForce(err error) string {
 	return fmt.Sprintf("ORG POLICY IS NOT IN FORCE: .promptreceipts.json orgPolicy pointer is malformed (%v); fix the committed config and re-run promptreceipts init", err)
 }
 
-// OrgPolicyConfigUnreadableNotInForce renders the banner when
-// .promptreceipts.json exists but cannot be read or parsed, so the org policy
-// configuration is unknown.
-func OrgPolicyConfigUnreadableNotInForce() string {
-	return "ORG POLICY IS NOT IN FORCE: .promptreceipts.json could not be read or parsed as JSON, so the org policy configuration is unknown"
-}
-
 // CheckOrgPolicyCache reads and verifies the cached org policy bytes against
 // the pinned committed pointer. It returns the cached bytes and an empty
 // reason on success; otherwise reason is a value-free failure category and the

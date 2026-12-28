@@ -61,6 +61,44 @@ func findProblemContaining(problems []string, want ...string) string {
 	return ""
 }
 
+// normalizeConfigDoc makes the canonical doc comparison independent of
+// checkout line endings (Windows autocrlf may turn LF into CRLF) and strips a
+// possible UTF-8 BOM.
+func normalizeConfigDoc(doc string) string {
+	doc = strings.TrimPrefix(doc, "\uFEFF")
+	doc = strings.ReplaceAll(doc, "\r\n", "\n")
+	return strings.ReplaceAll(doc, "\r", "\n")
+}
+
+func settingsTableFromConfigDoc(doc string) (string, bool) {
+	text := normalizeConfigDoc(doc)
+	const start = "<!-- promptreceipts-settings-table:start -->\n"
+	const end = "<!-- promptreceipts-settings-table:end -->"
+	si := strings.Index(text, start)
+	ei := strings.Index(text, end)
+	if si < 0 || ei < 0 || ei <= si {
+		return "", false
+	}
+	return strings.TrimSpace(text[si+len(start) : ei]), true
+}
+
+func assertSettingsTableMatches(t *testing.T, label, doc string) {
+	t.Helper()
+	gotTable, ok := settingsTableFromConfigDoc(doc)
+	if !ok {
+		t.Fatalf("%s missing settings-table markers", label)
+	}
+	wantTable := strings.TrimSpace(SettingsMarkdownTable())
+	if gotTable != wantTable {
+		t.Errorf("%s settings table drifted from internal/config definitions\n--- doc ---\n%s\n--- code ---\n%s", label, gotTable, wantTable)
+	}
+	for _, d := range Definitions() {
+		if !strings.Contains(gotTable, "`"+d.Key+"`") {
+			t.Errorf("%s settings table missing setting %s", label, d.Key)
+		}
+	}
+}
+
 func TestDefinitionsDefaultsAndDocDrift(t *testing.T) {
 	defs := Definitions()
 	if len(defs) != 7 {
@@ -87,19 +125,12 @@ func TestDefinitionsDefaultsAndDocDrift(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read docs/configuration.md: %v", err)
 	}
-	const start = "<!-- promptreceipts-settings-table:start -->\n"
-	const end = "<!-- promptreceipts-settings-table:end -->"
-	text := string(doc)
-	si := strings.Index(text, start)
-	ei := strings.Index(text, end)
-	if si < 0 || ei < 0 || ei <= si {
-		t.Fatal("docs/configuration.md missing settings-table markers")
-	}
-	gotTable := strings.TrimSpace(text[si+len(start) : ei])
-	wantTable := strings.TrimSpace(SettingsMarkdownTable())
-	if gotTable != wantTable {
-		t.Errorf("docs/configuration.md settings table drifted from internal/config definitions\n--- doc ---\n%s\n--- code ---\n%s", gotTable, wantTable)
-	}
+	assertSettingsTableMatches(t, "docs/configuration.md", string(doc))
+
+	// Simulated Windows checkout: CRLF line endings and a UTF-8 BOM must not
+	// break marker lookup or the table comparison.
+	crlf := "\uFEFF" + strings.ReplaceAll(normalizeConfigDoc(string(doc)), "\n", "\r\n")
+	assertSettingsTableMatches(t, "docs/configuration.md (simulated CRLF checkout)", crlf)
 
 	readme, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
 	if err != nil {
@@ -107,11 +138,6 @@ func TestDefinitionsDefaultsAndDocDrift(t *testing.T) {
 	}
 	if !strings.Contains(string(readme), "docs/configuration.md") {
 		t.Errorf("README.md does not link docs/configuration.md")
-	}
-	for _, d := range defs {
-		if !strings.Contains(gotTable, "`"+d.Key+"`") {
-			t.Errorf("settings table missing setting %s", d.Key)
-		}
 	}
 }
 

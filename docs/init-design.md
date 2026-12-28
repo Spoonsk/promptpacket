@@ -142,17 +142,21 @@ updated through reviewed pull requests like the wrapper pin.
   (`promptreceipts/org-rules.json` + `org-rules.meta.json`, 0o600, not committed
   or tracked, shared by worktrees). Fetch/verify/validation failures print a
   loud `ORG REDACTION RULES ARE NOT IN FORCE` warning and stay warn-only;
-  `[configuration.md](configuration.md)` for layering, settings, validation, the
-  org policy JSON format and the immutable redaction floor.
+  `--dry-run` plans the fetch/cache action without fetching or writing. See
+  [redaction-rules.md](redaction-rules.md) for layering, format, credentials,
+  fail-loud behavior and rules-file sensitivity cautions.
 - `settings` — committed behavior settings object (visible in review; strict
-  unknown-key/type/range validation). `orgPolicy` — optional pinned org policy
-  pointer (`source`, repo-relative `path`, pinned full 40-char lowercase hex
-  `commit`, `sha256:<64 hex>` digest), fetched/verified by `init` into the
-  per-clone common git dir cache (`promptreceipts/org-policy.json` +
-  `org-policy.meta.json`, 0o600, not committed); malformed pointer fails `init`
-  loudly, unavailable/stale/invalid cache warns loudly `ORG POLICY IS NOT IN
-  FORCE`, `--dry-run` plans without fetching. See
-  [configuration.md](configuration.md).
+  unknown-key/type/range validation). See
+  [configuration.md](configuration.md) for every setting, default, layer and
+  tradeoff.
+- `orgPolicy` — optional pinned org policy pointer (`source`, repo-relative
+  `path`, pinned full 40-char lowercase hex `commit`, `sha256:<64 hex>`
+  digest), fetched/verified by `init` into the per-clone common git dir cache
+  (`promptreceipts/org-policy.json` + `org-policy.meta.json`, 0o600, not
+  committed); malformed pointer fails `init` loudly, unavailable/stale/invalid
+  cache warns loudly `ORG POLICY IS NOT IN FORCE`, `--dry-run` plans the fetch
+  without fetching or writing. See [configuration.md](configuration.md) for
+  layering, policy JSON format, validation and the immutable redaction floor.
 
 Current implementation: `init` creates/updates `.promptreceipts.json` to
 manage `reviewSkill` (default `true`; flags override; committed `false` is

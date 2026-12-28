@@ -93,7 +93,12 @@ Notes on settings with deferred or partial wiring:
 - **`hookTimeoutSeconds`** is wired end to end: the hard internal timeout for
   `commit-msg` and `post-commit` comes from the effective setting (built-in
   default 5s); the timeout warning prints the configured value. A timeout
-  still warns once, stops promptly and exits 0.
+  still warns once, stops promptly and exits 0. One bootstrap
+  `git rev-parse --git-common-dir` lookup runs before the effective config is
+  known (to locate the per-clone org policy cache); it is bounded by the
+  built-in default/test seam timeout, after which the wrapper deducts elapsed
+  time and enforces the configured timeout on the remaining hook budget and
+  phases. See the hook-timeout detail in [transport.md](transport.md#hard-internal-commit-path-timeout).
 - **`reasoningTailLength`** semantics: positive truncates the reasoning tail to
   the last N characters after redaction (`redact-then-truncate`, D4); `0` or
   `-1` keeps the whole reasoning text untruncated; values below `-1` or above
@@ -260,9 +265,15 @@ source may be the same private org repository as `orgRules` at a different
 Hooks and the `config` command never fetch: they read the per-clone cache
 only, verify meta matches the committed pointer and the sha256 digest, parse
 the policy, and warn loudly `ORG POLICY IS NOT IN FORCE` every invocation when
-the cache is missing, stale, digest-mismatched or invalid. No network call
-happens on the commit path (the source-level AST audit and GIT_TRACE runtime
-proof cover the closure, including the new policy cache reader).
+the cache is missing, stale, digest-mismatched or invalid. If the committed
+`.promptreceipts.json` itself cannot be read or parsed as JSON, that config
+problem is reported loudly and value-free instead (`config`/`init` fail naming
+`.promptreceipts.json`; hooks warn and use the safe defaults); policy is not
+applied in that case. A malformed committed `orgPolicy` pointer emits the
+`ORG POLICY IS NOT IN FORCE` pointer banner above (init fails loud; hooks warn
+value-free). No network call happens on the commit path (the source-level AST
+audit and GIT_TRACE runtime proof cover the closure, including the new policy
+cache reader).
 
 ## `promptreceipts config` — effective-config inspection
 
@@ -274,8 +285,11 @@ promptreceipts config --json   # machine-readable report
 Shows every documented setting's effective value and source layer (`default`,
 `repo`, `machine`, `org-policy`) plus policy constraint/lock status, org policy
 configured/in-force state and reason when not in force, the repo and machine
-config paths (present/not present), the org policy cache paths, and the
-immutable built-in redaction floor note. It never prints prompt text, secrets
+config paths (present/not present), the org policy cache and metadata paths
+whenever an `orgPolicy` pointer is configured (plain output lists both paths in
+the in-force and not-in-force states; JSON always includes `cachePath` and
+`metaPath` when configured), and the immutable built-in redaction floor note.
+It never prints prompt text, secrets
 or org credentials. Invalid settings/keys/policy conflicts fail loud naming the
 setting/key (exit 1); an unavailable/stale/invalid org policy warns loudly
 `ORG POLICY IS NOT IN FORCE` on stderr and still prints the effective config

@@ -656,17 +656,28 @@ func runConfig(args []string, stdout, stderr io.Writer) int {
 	case !eff.Policy.Configured:
 		fmt.Fprintf(stdout, "Org policy: not configured (.promptreceipts.json has no orgPolicy pointer)\n")
 	case eff.Policy.InForce:
+		paths := policyCachePathsText(eff.Policy)
 		p := eff.Policy.Pointer
 		if p != nil {
-			fmt.Fprintf(stdout, "Org policy: in force (source %s path %s commit %s; cache %s)\n", p.Source, p.Path, p.Commit, eff.Policy.CachePath)
+			fmt.Fprintf(stdout, "Org policy: in force (source %s path %s commit %s%s)\n", p.Source, p.Path, p.Commit, paths)
 		} else {
-			fmt.Fprintf(stdout, "Org policy: in force\n")
+			fmt.Fprintf(stdout, "Org policy: in force%s\n", paths)
 		}
 	default:
-		fmt.Fprintf(stdout, "Org policy: configured but NOT IN FORCE (%s)\n", eff.Policy.Reason)
+		fmt.Fprintf(stdout, "Org policy: configured but NOT IN FORCE (%s%s)\n", eff.Policy.Reason, policyCachePathsText(eff.Policy))
 	}
 	fmt.Fprintf(stdout, "Redaction floor: %s\n", redactionFloorNote)
 	return 0
+}
+
+func policyCachePathsText(status config.PolicyStatus) string {
+	orUnavailable := func(path string) string {
+		if strings.TrimSpace(path) == "" {
+			return "(unavailable)"
+		}
+		return path
+	}
+	return fmt.Sprintf("; cache %s; meta %s", orUnavailable(status.CachePath), orUnavailable(status.MetaPath))
 }
 
 func presenceLabel(present bool) string {

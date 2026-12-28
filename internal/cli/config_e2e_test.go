@@ -425,6 +425,15 @@ func TestE2EOrgPolicyFetchCacheStaleWindowOverrideAndStalePin(t *testing.T) {
 	if _, err := os.Stat(metaPath); err != nil {
 		t.Fatalf("policy meta missing: %v", err)
 	}
+	cfgPlain := r.cli("config")
+	if cfgPlain.code != 0 || cfgPlain.stderr != "" {
+		t.Fatalf("config plain = (%d, %q, %q)", cfgPlain.code, cfgPlain.stdout, cfgPlain.stderr)
+	}
+	for _, want := range []string{"Org policy: in force", policyPath, metaPath} {
+		if !strings.Contains(cfgPlain.stdout, want) {
+			t.Errorf("config plain output missing %q:\n%s", want, cfgPlain.stdout)
+		}
+	}
 
 	cfgRes := r.cli("config", "--json")
 	if cfgRes.code != 0 || cfgRes.stderr != "" {
@@ -556,6 +565,18 @@ func TestE2EMachineConfigStaleWindowOverrideAndMissingPolicyCacheWarnings(t *tes
 	repMissing := parseCliConfigJSON(t, cfgMissing.stdout)
 	if !repMissing.OrgPolicy.Configured || repMissing.OrgPolicy.InForce || !strings.Contains(repMissing.OrgPolicy.Reason, "cached org policy is missing") {
 		t.Errorf("missing cache policy status = %+v", repMissing.OrgPolicy)
+	}
+	// Plain output shows the configured policy's cache/meta paths in the
+	// not-in-force state too (aligned with JSON and docs).
+	missingPolicyPath, missingMetaPath := rulelayers.PolicyCachePaths(r.gitDir())
+	cfgMissingPlain := r.cli("config")
+	if cfgMissingPlain.code != 0 || !strings.Contains(cfgMissingPlain.stderr, "ORG POLICY IS NOT IN FORCE") {
+		t.Errorf("config plain missing cache = (%d, %q, %q)", cfgMissingPlain.code, cfgMissingPlain.stdout, cfgMissingPlain.stderr)
+	}
+	for _, want := range []string{"Org policy: configured but NOT IN FORCE", missingPolicyPath, missingMetaPath} {
+		if !strings.Contains(cfgMissingPlain.stdout, want) {
+			t.Errorf("config plain not-in-force output missing %q:\n%s", want, cfgMissingPlain.stdout)
+		}
 	}
 }
 

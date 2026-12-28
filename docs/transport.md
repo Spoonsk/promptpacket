@@ -280,9 +280,16 @@ here.
   (local branches only), and one read + linear parse of this worktree's
   `logs/HEAD` reflog; no fallback to another worktree/main reflog and no commit
   history walk.
-- **Behavior config (both hooks):** local file reads of `.promptreceipts.json`
-  settings, the per-machine user config and the per-clone org policy cache
-  (meta + policy) under the shared common git dir; no network fetch. Problems
+- **Behavior config (both hooks):** one bootstrap
+  `git rev-parse --path-format=absolute --git-common-dir` lookup (local git
+  child, no network) to locate the shared per-clone caches, followed by local
+  file reads of `.promptreceipts.json` settings, the per-machine user config
+  and the per-clone org policy cache (meta + policy). The effective
+  `hookTimeoutSeconds` value is not known until this config is loaded, so the
+  bootstrap lookup is bounded by the test-seam `HookOptions.Timeout` or the
+  built-in default 5s; the wrapper then deducts elapsed time and enforces the
+  configured timeout on the remaining hook budget (if elapsed already exceeds
+  the configured value it warns and returns 0 before any hook phase). Problems
   warn loudly naming the setting/key and fall back safely per setting; bounded
   by small files.
 - **Bounds:** work is bounded by the pending entry count (tens), local branch
@@ -301,8 +308,19 @@ here.
   the effective configuration locally (default -> repo -> machine -> org policy
   cache; no network); the timeout warning names the configured value and an
   invalid/out-of-policy setting warns loudly with a safe default fallback.
-  `pre-push` is not on the commit path (its notes push is network by design)
-  and has no commit-path timeout.
+  **Bootstrap limitation (documented accurately):** locating the shared common
+  git dir for the org policy cache requires one local `git rev-parse` child
+  before the effective configuration is loaded, so that single bootstrap lookup
+  is bounded by the test-seam `HookOptions.Timeout` or built-in default 5s —
+  not yet by the effective configured value. The wrapper records the start
+  time before bootstrap, deducts elapsed time from the configured timeout after
+  config resolution, and stops with the timeout warning before any hook phase if
+  the budget is already exhausted; consequently a configured value below the
+  bootstrap bound can be overshot wall-clock by a stuck bootstrap git lookup by
+  at most the difference between that bootstrap bound and the configured value,
+  while all hook work and the remaining budget still honour the configured
+  timeout. `pre-push` is not on the commit path (its notes push is network by
+  design) and has no commit-path timeout.
 - **Behaviour:** when the deadline fires, the hook prints one value-free
   warning naming only the hook and timeout (for example
   `commit-msg hook exceeded the 5s internal commit-path timeout; ... the

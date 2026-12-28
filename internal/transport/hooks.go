@@ -76,9 +76,16 @@ func loadRuleLayersContext(ctx context.Context, r gitutil.Repo, stderr io.Writer
 // Config problems and org-policy-not-in-force warnings are returned to be
 // printed loudly; the Effective already carries a safe per-setting fallback
 // (built-in default, policy-bounded where a valid policy is in force) so the
-// commit never blocks. The common-git-dir lookup is bounded by the test seam
-// timeout or the default hook timeout; the hook run itself uses the configured
-// timeout with any bootstrap elapsed time deducted.
+// commit never blocks.
+//
+// Bootstrap limitation: the effective hookTimeoutSeconds is not known until
+// config.Load finishes, while locating the shared common git dir for the org
+// policy cache needs one local `git rev-parse` child. That single bootstrap
+// lookup is bounded by the test-seam HookOptions.Timeout or built-in
+// DefaultHookTimeout (5s), whichever is set below; wrappers record their start
+// time before calling this, then deduct elapsed time from the configured
+// timeout and stop before any hook phase when the remaining budget is already
+// exhausted. No network call is made here.
 func loadHookConfig(r gitutil.Repo, opts HookOptions) (config.Effective, []string) {
 	if r.Root == "" && r.GitDir == "" {
 		return config.DefaultEffective(), nil
