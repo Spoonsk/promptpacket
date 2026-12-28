@@ -68,9 +68,12 @@ settings. Issue #31 decided retention (ADR 0010).
   landing on one commit; readers dedupe entries.
 - Merge commits and automatic cherry-pick/revert/rebase-pick commits skip
   pending attach, warn count-only/value-free, and keep the spool for the next
-  ordinary commit. Manual conflict-resolution `git commit`s attach normally.
-  (`git merge --squash` is an ordinary commit; server-side squash merge leaves
-  no note on the merge commit — accepted v1; prompts remain in the PR.)
+  ordinary commit. This includes a `git commit` that resolves a merge conflict:
+  it is still a multi-parent merge commit and is skipped. Manual
+  conflict-resolution `git commit`s during cherry-pick/revert/rebase instead
+  attach normally. (`git merge --squash` is an ordinary commit; amending a merge
+  commit with new pending entries attaches normally; server-side squash merge
+  leaves no note on the merge commit — accepted v1, prompts remain in the PR.)
 - Cherry-pick/revert note copying is Git-version/config dependent; no custom
   wiring is added in v1 and this is an accepted open limitation. `pre-push` can
   push notes before the branch is accepted and `git push --dry-run` can still
@@ -164,8 +167,8 @@ settings. Issue #31 decided retention (ADR 0010).
   maintainer decisions 2026-12-27 (issue #26, PR #34); commit-path budget/timeout/
   no-network 2026-12-27 (issue #27, PR #35); layered settings 2026-12-28
   (issue #28, PR #37); retention 2026-12-28 (issue #31, PR #42).
-- Evidence: issues #4, #5, #25, #26, #27, #28, #31; PRs #19, #29, #33, #34,
-  #35, #37, #42; [transport.md](../transport.md),
+- Evidence: issues #4, #5, #25, #26, #27, #28, #31; PRs #19, #33, #34, #35,
+  #37, #42; [transport.md](../transport.md),
   [architecture.md](../architecture.md) §3 and pollution table.
 - Related: [ADR 0004](0004-prompt-log-schema-and-versioning.md),
   [ADR 0007](0007-layered-configuration-and-org-policy.md),

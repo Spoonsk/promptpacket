@@ -40,8 +40,10 @@ consideration, ADR 0010).
   matched repository, fixed risk text) so clones and reviewers see it. Private
   repositories proceed without it. A malformed or mismatched acknowledgment
   fails `init`; a valid matching acknowledgment lets later `init` runs proceed.
-- Visibility is checked only by `init`/`doctor`; hooks never call the network and
-  remain warn-only. A private→public visibility flip without re-running `init`
+- Visibility is checked only by `init`/`doctor`; `commit-msg`/`post-commit`
+  hooks never call the network and remain warn-only (the `pre-push` helper only
+  pushes the notes ref; see ADR 0005). A private→public visibility flip
+  without re-running `init`
   is a known documented gap; doctor reports it read-only and never writes an
   acknowledgment.
 

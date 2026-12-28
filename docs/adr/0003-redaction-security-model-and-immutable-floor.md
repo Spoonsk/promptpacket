@@ -24,10 +24,10 @@ mechanics live in [redaction-rules.md](../redaction-rules.md),
 - **Skip or defer redaction, or store raw prompts behind a quarantine** —
   rejected. A held/raw prompt is still a stored secret; over-redaction costs
   review detail, while under-redaction leaks a credential.
-- **Rely on a third-party redaction library alone** — rejected. `betterleaks`
-  v2 and `goredact` v0.5.0 did not pass the corpus (63/242 and 35/242 caught);
-  typing requirements were dropped for library consideration, and the
-  hand-rolled deterministic engine was retained.
+- **Rely on a third-party redaction library alone** — rejected. Redaction
+  libraries evaluated against the corpus did not meet the bar, so the
+  hand-rolled deterministic engine was retained (maintainer decision
+  2026-12-26).
 - **Per-machine environment-pointer custom rules** — rejected as the
   load-bearing mechanism. A machine without the variable has weaker redaction
   and reviewers cannot see which rules were in force (see
@@ -65,11 +65,13 @@ mechanics live in [redaction-rules.md](../redaction-rules.md),
 - Every redaction miss found in the wild becomes a permanent corpus case. The
   corpus catch-rate report runs in CI; the trusted threshold is the
   maintainer's decision and is not auto-invented.
-- Defense in depth: capture-time redaction, a second independent scan at push
-  time, a review-time sensitive-information check, and server-side secret
-  scanning as a backstop. Audit output records that something was redacted and
-  its type — never the value. Findings and reviews never quote a secret: type
-  and location only, with private reporting via `SECURITY.md` and
+- Defense in depth: capture-time redaction and the transport defensive pass at
+  attach time are implemented; an always-on sensitive-information check in
+  review is implemented (ADR 0006). Push-time scanning and server-side secret
+  scanning remain future/backstop design intent, not implemented in v1 (the
+  `pre-push` helper only pushes notes). Audit output records that something was
+  redacted and its type — never the value. Findings and reviews never quote a
+  secret: type and location only, with private reporting via `SECURITY.md` and
   rotate-and-scrub.
 - Non-English redaction is an accepted limitation documented for users; custom
   layers are the supported mitigation.
@@ -121,11 +123,11 @@ mechanics live in [redaction-rules.md](../redaction-rules.md),
 
 - Status: **Accepted** (2026-12-28), consolidating decisions dated 2026-12-24
   (redaction categories, typed placeholders, test bar), 2026-12-25 (aggressive
-  all-tier redaction, no quarantine, recall over precision), 2026-12-26
-  (capture-time review expectations, issue #1 / PR #16, V1 placeholder
-  approval), 2026-12-27 (issue #14 custom additive layers / PR #23; D9 typed
-  placeholders only where cheap; issue #28 immutable security floor; #30
-  trust-signal docs), and issue #30 non-English limit.
+  all-tier redaction, no quarantine, recall over precision), 2026-12-26 (V1
+  placeholder approval; redaction library evaluation), 2026-12-27 (issue #1 /
+  PR #16 redaction engine and corpus; issue #14 custom additive layers / PR #23;
+  D9 typed placeholders only where cheap; issue #28 immutable security floor;
+  #30 trust-signal docs), and issue #30 non-English limit.
 - Evidence: issues #1, #14, #28, #30; PRs #16, #23, #32, #37; detailed docs
   linked above.
 - Related: [ADR 0002](0002-capture-integration.md) (redaction runs on captured

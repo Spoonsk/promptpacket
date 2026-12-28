@@ -40,12 +40,16 @@ throughout [configuration.md](../configuration.md),
   no query/fragment, no remote-helper specs, no leading dash), repo-relative
   forward-slash path rules; invalid committed config fails `init` loudly.
 - Invalid/malformed/unreadable security inputs never silently fall back to an
-  unsafe value: at init they fail loudly (exit 1 for committed repo config/rules
-  /pointer issues); at runtime hooks/config warn loudly naming the setting/key
-  and use safe built-in defaults (bounded by org policy), while commits stay
-  warn-only; missing/stale/invalid org caches warn
-  (`ORG REDACTION RULES ARE NOT IN FORCE` / `ORG POLICY IS NOT IN FORCE`) and
-  are not applied.
+  unsafe value: `init` and `config` fail loudly (exit 1) naming the setting/key
+  or value-free reason category for committed repo config/rules/pointer issues,
+  invalid settings/keys/policy conflicts and malformed org-policy pointers.
+  Commit hooks (`commit-msg`/`post-commit`) instead warn loudly naming the
+  setting/key and use safe built-in defaults (bounded by in-force org policy),
+  while commits stay warn-only. A missing/stale/invalid org-rules or org-policy
+  cache warns with `ORG REDACTION RULES ARE NOT IN FORCE` / `ORG POLICY IS NOT IN
+  FORCE`; policy is not applied and `config` still prints the effective config
+  with policy not in force (exit 0), while `init` stays warn-only on fetch
+  failure and fetches/verifies on a normal run.
 - Unrelated unknown top-level fields in committed `.promptreceipts.json` are
   preserved for additive forward compatibility; known-section unknown keys are
   validation errors. Schema validation (ADR 0004) validates core entry fields,
@@ -77,8 +81,9 @@ throughout [configuration.md](../configuration.md),
 ## Consequences
 
 - Typos/malformed security inputs are caught rather than silently ignored;
-  configuration failures degrade to documented safe defaults in hooks with
-  loud warnings and never block a commit.
+  `init`/`config` fail loud, while configuration failures in commit hooks
+  degrade to documented safe defaults with loud warnings and never block a
+  commit.
 - Diagnostics remain safe to paste into issues/PRs/logs; consumers and scripts
   rely on stable reason categories, setting keys, check ids and exit/status
   codes rather than raw message strings.

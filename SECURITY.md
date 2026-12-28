@@ -41,7 +41,9 @@ it. Custom redaction rules files (`.promptreceipts-rules.json`, org rules,
 local overrides) can themselves be sensitive because a pattern reveals the
 internal format it matches: keep org rules in a private repository and treat
 committed repo rules as sensitive review artifacts. See
-[redaction-rules.md](docs/redaction-rules.md).
+[redaction-rules.md](docs/redaction-rules.md),
+[ADR 0003](docs/adr/0003-redaction-security-model-and-immutable-floor.md) and
+[ADR 0008](docs/adr/0008-privacy-visibility-and-network-boundary.md).
 
 ## Non-English prompts (known limitation)
 
