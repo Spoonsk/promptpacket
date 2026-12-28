@@ -44,7 +44,11 @@ per-clone notes wiring; it reports capture honestly as not implemented yet);
 range, `review-table` renders the prompt/model table and explicit review states,
 `rules` validates and tests custom redaction rules files, and `hook` is the
 internal hook entry point the installed shims call. `capture` and `redact` are still stubs that report their planned purpose
-and exit without doing work; there is no installable package or release yet. See
+and exit without doing work. Tagged releases publish the static CLI binaries
+on GitHub Releases with `SHA256SUMS` (see [Installing a release
+binary](#installing-a-release-binary) and [Try it in a workspace
+repository](#try-it-in-a-workspace-repository)); the thin npm and pip wrapper
+packages are follow-up issues #44 and #45. See
 [docs/architecture.md](docs/architecture.md) for the full design: capture, the
 redaction policy and its test corpus, git-notes transport, PR presentation, and
 the review step. Transport mechanics are documented in
@@ -139,8 +143,309 @@ safe reversible `--fix` repairs), `rules` (rules-file validation/test),
 `extract`, `review-table` and `hook` are implemented; `capture` and `redact` are
 still stubs that print their planned purpose and exit without doing work. CI
 builds, vets and tests on Linux and Windows and cross-compiles static
-`CGO_ENABLED=0` binaries for linux/darwin/windows on amd64/arm64; see
-[docs/release-process.md](docs/release-process.md).
+`CGO_ENABLED=0` binaries for linux/darwin/windows on amd64/arm64. Pushing a
+`v*` release tag runs
+[`.github/workflows/release.yml`](.github/workflows/release.yml), which builds
+all six binaries with the tag injected, writes `SHA256SUMS`, and creates the
+GitHub Release; see [docs/release-process.md](docs/release-process.md) and
+[Installing a release binary](#installing-a-release-binary).
+
+## Installing a release binary
+
+Each tagged release is published on the
+[GitHub Releases page](https://github.com/Spoonsk/promptreceipts/releases) as
+six static (`CGO_ENABLED=0`) binaries — linux, darwin (macOS) and windows on
+amd64 and arm64 — plus `SHA256SUMS`. Assets are named
+`promptreceipts_<tag>_<goos>_<goarch>[.exe]`, so for tag `v0.1.0` the release
+page is `https://github.com/Spoonsk/promptreceipts/releases/tag/v0.1.0` and
+asset download URLs are
+`https://github.com/Spoonsk/promptreceipts/releases/download/v0.1.0/<asset>`
+(for example
+`https://github.com/Spoonsk/promptreceipts/releases/download/v0.1.0/promptreceipts_v0.1.0_linux_amd64`).
+
+Pin an exact tag — replace `v0.1.0` in the examples below with the release tag
+you chose — and never rely on a moving `latest` link; upgrade by changing the
+tag through a reviewed pull request. `SHA256SUMS` has one `<sha256>  <asset>`
+line per binary for that release (download it from the same release as the
+binary). After installing, `promptreceipts --version` prints
+`promptreceipts v0.1.0` for the example tag: confirm it matches the tag you
+downloaded.
+
+The thin npm and pip wrapper packages that fetch and verify the matching
+binary are follow-up issues #44 and #45; these instructions use the raw
+release binaries.
+
+### Linux
+
+```bash
+TAG=v0.1.0
+OS=linux
+ARCH=amd64   # or arm64
+
+ASSET="promptreceipts_${TAG}_${OS}_${ARCH}"
+BASE="https://github.com/Spoonsk/promptreceipts/releases/download/${TAG}"
+mkdir -p "$HOME/.local/bin"
+curl -fsSL -o "$HOME/.local/bin/${ASSET}" "${BASE}/${ASSET}"
+curl -fsSL -o "$HOME/.local/bin/SHA256SUMS" "${BASE}/SHA256SUMS"
+(
+  set -euo pipefail
+  cd "$HOME/.local/bin"
+  grep "  ${ASSET}$" SHA256SUMS | sha256sum -c -
+  chmod +x "$ASSET"
+  mv "$ASSET" promptreceipts
+  ./promptreceipts --help >/dev/null
+  version_output="$(./promptreceipts --version)"
+  if [ "$version_output" != "promptreceipts ${TAG}" ]; then
+    echo "unexpected version: ${version_output}" >&2
+    exit 1
+  fi
+  echo "installed ${version_output}"
+)
+export PATH="$HOME/.local/bin:$PATH"   # add to your shell profile to persist
+```
+
+### macOS
+
+Same as Linux, with `OS=darwin` and `shasum -a 256 -c -` for checksum
+verification:
+
+```bash
+TAG=v0.1.0
+OS=darwin
+ARCH=arm64   # or amd64
+
+ASSET="promptreceipts_${TAG}_${OS}_${ARCH}"
+BASE="https://github.com/Spoonsk/promptreceipts/releases/download/${TAG}"
+mkdir -p "$HOME/.local/bin"
+curl -fsSL -o "$HOME/.local/bin/${ASSET}" "${BASE}/${ASSET}"
+curl -fsSL -o "$HOME/.local/bin/SHA256SUMS" "${BASE}/SHA256SUMS"
+(
+  set -euo pipefail
+  cd "$HOME/.local/bin"
+  grep "  ${ASSET}$" SHA256SUMS | shasum -a 256 -c -
+  chmod +x "$ASSET"
+  mv "$ASSET" promptreceipts
+  ./promptreceipts --help >/dev/null
+  version_output="$(./promptreceipts --version)"
+  if [ "$version_output" != "promptreceipts ${TAG}" ]; then
+    echo "unexpected version: ${version_output}" >&2
+    exit 1
+  fi
+  echo "installed ${version_output}"
+)
+export PATH="$HOME/.local/bin:$PATH"   # add to your shell profile to persist
+```
+
+### Windows (PowerShell)
+
+```powershell
+$TAG = "v0.1.0"
+$ARCH = "amd64"   # or arm64
+$Asset = "promptreceipts_${TAG}_windows_${ARCH}.exe"
+$Base = "https://github.com/Spoonsk/promptreceipts/releases/download/$TAG"
+$Dest = "$env:USERPROFILE\.local\bin"
+New-Item -ItemType Directory -Force -Path $Dest | Out-Null
+
+Invoke-WebRequest -UseBasicParsing -Uri "$Base/$Asset" -OutFile "$Dest\$Asset"
+Invoke-WebRequest -UseBasicParsing -Uri "$Base/SHA256SUMS" -OutFile "$Dest\SHA256SUMS"
+
+$pattern = '  ' + [regex]::Escape($Asset) + '$'
+$line = Select-String -Path "$Dest\SHA256SUMS" -Pattern $pattern | Select-Object -First 1
+if (-not $line) { throw "No SHA256SUMS entry for $Asset" }
+$expected = ($line.Line -split '\s+')[0].ToLowerInvariant()
+$actual = (Get-FileHash -Algorithm SHA256 -Path "$Dest\$Asset").Hash.ToLowerInvariant()
+if ($actual -ne $expected) { throw "SHA256 mismatch for $Asset" }
+
+Rename-Item -Path "$Dest\$Asset" -NewName "promptreceipts.exe" -Force
+$env:Path = "$Dest;$env:Path"
+promptreceipts --help | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "promptreceipts --help failed" }
+$version = promptreceipts --version
+if ($version -ne "promptreceipts $TAG") { throw "unexpected version: $version" }
+$version
+```
+
+To keep `$Dest` on `PATH` across sessions, add it to your user `Path`
+environment variable (System Properties -> Environment Variables). Replace
+`v0.1.0` with the exact release tag you are pinning; to upgrade, download the
+new tag's asset and checksum line and repeat the verification before replacing
+the installed executable.
+
+For a step-by-step local trial (`init`, a pending-spool commit, `extract` and
+`review-table`) see [Try it in a workspace
+repository](#try-it-in-a-workspace-repository). Maintainers cutting a release
+should follow the checklist in
+[docs/release-process.md](docs/release-process.md#cutting-and-verifying-a-release-checklist).
+
+## Try it in a workspace repository
+
+Use the installed release binary on `PATH` (or a source build; a source build
+reports `promptreceipts dev` for `--version`). Run the commands from the root
+of an existing workspace repository; use a scratch clone or throwaway branch
+for the first trial, and delete the scratch clone when finished.
+
+### Step 1: check the binary and preview the setup
+
+`--dry-run` prints the planned changes and makes no file or git-config
+changes (the same commands work in bash and PowerShell):
+
+```bash
+promptreceipts --version
+git remote -v
+promptreceipts init --dry-run
+```
+
+### Step 2: run `init` and handle the public-repository gate
+
+On a detectable private repository, `promptreceipts init` applies the per-clone
+git-notes wiring and warn-only hooks and writes committed
+`.promptreceipts.json` plus review-skill files (pass `--no-review-skill` to
+skip the skill files). On a public repository — or when visibility cannot be
+determined (offline, missing token, no remote, unrecognized host) — `init`
+stops before changing anything and prints the exact expected displayed
+repository name and a command like
+`promptreceipts init --accept-public-repo "name"`. Re-run with that exact
+name: on GitHub it is `owner/repo`, on Azure DevOps `project/repo`, and with
+no/unknown remote it is the repository directory basename (omit the flag on a
+detectable private repo). `--dry-run` respects the same gate but never applies
+changes.
+
+```bash
+# Use the exact name init printed (or omit the flag on a detectable private repo)
+promptreceipts init --accept-public-repo "owner/repo"
+promptreceipts config
+promptreceipts doctor
+```
+
+`config` shows effective settings with their source layers. `doctor` is
+read-only and names why a prompt log is not attached (exit `0` healthy, `1`
+degraded warnings, `3` broken; `promptreceipts doctor --fix` applies safe,
+reversible hook/notes repairs). Capture is still a stub, so the deferred
+capture checks in `doctor` are expected. Re-run `init` in every fresh clone:
+the notes wiring and hooks are per-clone and not committed.
+
+### Step 3: write a synthetic pending entry
+
+Capture is still a stub, so write one already-redacted entry to the
+per-worktree pending spool (`git rev-parse --git-path
+promptreceipts/pending.json`; in a normal clone this is
+`.git/promptreceipts/pending.json`). The entry is a v0.2 `{"entries":[...]}`
+container with `schemaVersion` `promptreceipts-log/0.2`, `entryId`,
+`conversation.source`, `conversation.id`, `sequence` (>= 1), an RFC 3339
+**UTC** `timestamp`, `prompt`, `model.name` and `model.rawId` (the example
+also includes `version` and `promptOrigin: "human"`). `timestamp` must be the
+current UTC time: entries older than the stale window
+(`attachStaleWindowDays`, default 30 days) are dropped and never attached, so
+do not paste an old fixed timestamp. The prompt below is synthetic and
+already redacted (the typed placeholder `[REDACTED:api-key]` survives the
+defensive redaction pass). The commands fill in the current UTC time; on
+Windows PowerShell the JSON is written as UTF-8 **without BOM**.
+
+**Linux/macOS (bash):**
+
+```bash
+PENDING="$(git rev-parse --git-path promptreceipts/pending.json)"
+mkdir -p "$(dirname "$PENDING")"
+cat > "$PENDING" <<EOF
+{
+  "entries": [
+    {
+      "schemaVersion": "promptreceipts-log/0.2",
+      "entryId": "entry-1",
+      "conversation": { "source": "opencode", "id": "ses_workspace_demo" },
+      "sequence": 1,
+      "timestamp": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+      "prompt": "Add a workspace smoke-test note; the sample placeholder [REDACTED:api-key] is synthetic.",
+      "model": { "name": "Claude Sonnet", "version": "4.5", "rawId": "claude-sonnet-4-5-20250929" },
+      "promptOrigin": "human"
+    }
+  ]
+}
+EOF
+```
+
+**Windows (PowerShell):**
+
+```powershell
+$RepoRoot = (Get-Location).Path
+$Timestamp = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+$Pending = git rev-parse --git-path promptreceipts/pending.json
+if (-not [System.IO.Path]::IsPathRooted($Pending)) { $Pending = Join-Path $RepoRoot $Pending }
+New-Item -ItemType Directory -Force -Path (Split-Path $Pending) | Out-Null
+$Json = @"
+{
+  "entries": [
+    {
+      "schemaVersion": "promptreceipts-log/0.2",
+      "entryId": "entry-1",
+      "conversation": { "source": "opencode", "id": "ses_workspace_demo" },
+      "sequence": 1,
+      "timestamp": "$Timestamp",
+      "prompt": "Add a workspace smoke-test note; the sample placeholder [REDACTED:api-key] is synthetic.",
+      "model": { "name": "Claude Sonnet", "version": "4.5", "rawId": "claude-sonnet-4-5-20250929" },
+      "promptOrigin": "human"
+    }
+  ]
+}
+"@
+[System.IO.File]::WriteAllText($Pending, $Json, (New-Object System.Text.UTF8Encoding($false)))
+```
+
+### Step 4: commit a file and inspect the log
+
+`commit-msg` adds the `Promptreceipts-*` trailers; `post-commit` attaches the
+note and drains the pending spool.
+
+**Linux/macOS (bash):**
+
+```bash
+printf 'workspace smoke test\n' > workspace-note.txt
+git add workspace-note.txt
+git commit -m "Add workspace smoke test"
+git log -1 --format=%B
+git notes --ref refs/notes/promptreceipts show HEAD
+promptreceipts extract HEAD
+promptreceipts review-table HEAD
+```
+
+**Windows (PowerShell):**
+
+```powershell
+Set-Content -Path workspace-note.txt -Value "workspace smoke test" -Encoding ascii
+git add workspace-note.txt
+git commit -m "Add workspace smoke test"
+git log -1 --format=%B
+git notes --ref refs/notes/promptreceipts show HEAD
+promptreceipts extract HEAD
+promptreceipts review-table HEAD
+```
+
+`git log -1 --format=%B` shows the commit message plus `Promptreceipts-Log:
+promptreceipts-log/0.2`, `Promptreceipts-Count: 1`, `Promptreceipts-Hash:
+sha256:...`, `Promptreceipts-Session: opencode/ses_workspace_demo` and
+`Promptreceipts-Model: Claude Sonnet 4.5`. `git notes --ref
+refs/notes/promptreceipts show HEAD` prints the JSON container (attach-time
+attribution adds `branch`/`branchBasis`). `extract HEAD` reports `"state":
+"present"` with the entry, and `review-table HEAD` renders the prompt/model
+table (acceptance criteria missing means no verdict; prompt review stays
+advisory). `promptreceipts doctor` should now show the HEAD note/trailer as
+`[ok]`; if a log is missing later, `doctor` names the broken link and
+`doctor --fix` repairs hooks or notes wiring.
+
+### Step 5: push the log with the branch
+
+In a clone with a configured remote, a normal `git push` triggers the
+`pre-push` hook, which also pushes `refs/notes/promptreceipts` (warn-only,
+never blocks the push). Skip the notes push for one push with
+`PROMPTRECEIPTS_PRE_PUSH_ACTIVE=1` (bash) or
+`$env:PROMPTRECEIPTS_PRE_PUSH_ACTIVE = "1"` (PowerShell, then remove it). In a
+fresh clone, run `promptreceipts init` there (accepting the public name when
+prompted) and `git fetch origin` first so the notes fetch refspec is wired
+and the notes are fetched; then `extract`/`review-table` read the log.
+
+```bash
+git push
+```
 
 ## Redaction engine and test corpus
 
@@ -445,12 +750,15 @@ updating it on new commits) are documented manual checks in
 [`examples/README.md`](examples/README.md); the examples stay under `examples/`
 and are not wired into this repository's own CI workflows.
 
-## Planned installation
+## Planned wrapper/pin installation
 
-promptreceipts will ship as a **single static binary** (Go) with thin
-per-ecosystem wrappers **pinned per repo** (npm dev dependency, pip package,
-or config pin), so every developer and CI pipeline runs the exact same
-redaction rules, upgraded through reviewed pull requests:
+promptreceipts ships as a **single static binary** (Go), published as raw
+binaries on GitHub Releases (see [Installing a release
+binary](#installing-a-release-binary)), with thin per-ecosystem wrappers
+**pinned per repo** (npm dev dependency, pip package, or config pin; the npm
+and pip wrapper packages are follow-up issues #44 and #45), so every developer
+and CI pipeline runs the exact same redaction rules, upgraded through
+reviewed pull requests:
 
 ```bash
 npx promptreceipts init   # adds the dev dependency, wires hooks, writes config

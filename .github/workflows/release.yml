@@ -1,0 +1,181 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Release ${{ github.ref_name }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+      REF_TYPE: ${{ github.ref_type }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Validate release tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${REF_TYPE:-}" != "tag" ]; then
+            echo "release workflow requires a tag ref, got '${REF_TYPE:-unknown}'" >&2
+            exit 1
+          fi
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "invalid release tag '$TAG': expected vMAJOR.MINOR.PATCH[-PRERELEASE]" >&2
+            exit 1
+          fi
+          echo "Validated release tag: $TAG"
+
+      - name: Build static release binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf dist
+          mkdir -p dist
+          targets=(
+            "linux amd64"
+            "linux arm64"
+            "darwin amd64"
+            "darwin arm64"
+            "windows amd64"
+            "windows arm64"
+          )
+          for target in "${targets[@]}"; do
+            read -r goos goarch <<< "$target"
+            ext=""
+            if [ "$goos" = "windows" ]; then
+              ext=".exe"
+            fi
+            out="dist/promptreceipts_${TAG}_${goos}_${goarch}${ext}"
+            echo "Building ${out}"
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
+              go build -trimpath \
+                -ldflags "-s -w -X github.com/Spoonsk/promptreceipts/internal/version.Version=${TAG}" \
+                -o "$out" ./cmd/promptreceipts
+          done
+
+      - name: Verify artifacts and smoke test host binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected=(
+            "dist/promptreceipts_${TAG}_linux_amd64"
+            "dist/promptreceipts_${TAG}_linux_arm64"
+            "dist/promptreceipts_${TAG}_darwin_amd64"
+            "dist/promptreceipts_${TAG}_darwin_arm64"
+            "dist/promptreceipts_${TAG}_windows_amd64.exe"
+            "dist/promptreceipts_${TAG}_windows_arm64.exe"
+          )
+          for artifact in "${expected[@]}"; do
+            if [ ! -f "$artifact" ]; then
+              echo "missing release artifact: $artifact" >&2
+              exit 1
+            fi
+          done
+          count="$(find dist -maxdepth 1 -type f -name 'promptreceipts_*' | wc -l)"
+          if [ "$count" -ne 6 ]; then
+            echo "expected 6 release binaries, found $count" >&2
+            exit 1
+          fi
+
+          host_binary="dist/promptreceipts_${TAG}_linux_amd64"
+          chmod +x "$host_binary"
+          version_output="$("$host_binary" --version)"
+          expected_version="promptreceipts ${TAG}"
+          if [ "$version_output" != "$expected_version" ]; then
+            echo "version mismatch for ${host_binary}: got '$version_output', want '$expected_version'" >&2
+            exit 1
+          fi
+          "$host_binary" --help >/dev/null
+          echo "All 6 binaries present; linux/amd64 --version = '${version_output}' and --help exited 0"
+
+      - name: Generate and verify SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          count="$(find . -maxdepth 1 -type f -name 'promptreceipts_*' | wc -l)"
+          if [ "$count" -ne 6 ]; then
+            echo "expected 6 release binaries for checksums, found $count" >&2
+            exit 1
+          fi
+          mapfile -t binaries < <(find . -maxdepth 1 -type f -name 'promptreceipts_*' -printf '%f\n' | LC_ALL=C sort)
+          LC_ALL=C sha256sum --text "${binaries[@]}" > SHA256SUMS
+          cat SHA256SUMS
+          sha256sum -c SHA256SUMS
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          assets=(
+            "dist/promptreceipts_${TAG}_linux_amd64"
+            "dist/promptreceipts_${TAG}_linux_arm64"
+            "dist/promptreceipts_${TAG}_darwin_amd64"
+            "dist/promptreceipts_${TAG}_darwin_arm64"
+            "dist/promptreceipts_${TAG}_windows_amd64.exe"
+            "dist/promptreceipts_${TAG}_windows_arm64.exe"
+            "dist/SHA256SUMS"
+          )
+          for asset in "${assets[@]}"; do
+            if [ ! -f "$asset" ]; then
+              echo "missing release asset: $asset" >&2
+              exit 1
+            fi
+          done
+
+          prerelease_args=()
+          if [[ "$TAG" == *-* ]]; then
+            prerelease_args+=(--prerelease)
+          fi
+
+          if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; re-uploading assets with --clobber"
+            gh release upload "$TAG" "${assets[@]}" --repo "$GH_REPO" --clobber
+          else
+            echo "Creating GitHub Release $TAG"
+            gh release create "$TAG" "${assets[@]}" \
+              --repo "$GH_REPO" \
+              --title "$TAG" \
+              --generate-notes \
+              --verify-tag \
+              "${prerelease_args[@]}"
+          fi
+
+          expected="$(
+            printf '%s\n' \
+              "promptreceipts_${TAG}_linux_amd64" \
+              "promptreceipts_${TAG}_linux_arm64" \
+              "promptreceipts_${TAG}_darwin_amd64" \
+              "promptreceipts_${TAG}_darwin_arm64" \
+              "promptreceipts_${TAG}_windows_amd64.exe" \
+              "promptreceipts_${TAG}_windows_arm64.exe" \
+              "SHA256SUMS" | LC_ALL=C sort
+          )"
+          actual="$(gh release view "$TAG" --repo "$GH_REPO" --json assets --jq '.assets[].name' | LC_ALL=C sort)"
+          if [ "$actual" != "$expected" ]; then
+            echo "release $TAG asset mismatch" >&2
+            echo "expected:" >&2
+            printf '%s\n' "$expected" >&2
+            echo "actual:" >&2
+            printf '%s\n' "$actual" >&2
+            exit 1
+          fi
+          echo "Published release $TAG with 6 binaries and SHA256SUMS (7 assets)"
