@@ -9,13 +9,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Spoonsk/promptreceipts/internal/gitutil"
-	"github.com/Spoonsk/promptreceipts/internal/skill"
+	"github.com/Spoonsk/promptpacket/internal/gitutil"
+	"github.com/Spoonsk/promptpacket/internal/skill"
 )
 
 func gateTestExe(t *testing.T) string {
 	t.Helper()
-	exe := filepath.Join(t.TempDir(), "promptreceipts")
+	exe := filepath.Join(t.TempDir(), "promptpacket")
 	if err := os.WriteFile(exe, []byte("placeholder"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -530,7 +530,7 @@ func TestInitDryRunRespectsPublicRepoGate(t *testing.T) {
 		t.Errorf("dry-run result ack=%v visibility=%q", res.PublicRepoAcknowledged, res.Visibility)
 	}
 	joined := strings.Join(res.Actions, "\n")
-	if !strings.Contains(joined, "write .promptreceipts.json (reviewSkill: true) with public-repo acknowledgment for "+expected) {
+	if !strings.Contains(joined, "write .promptpacket.json (reviewSkill: true) with public-repo acknowledgment for "+expected) {
 		t.Errorf("dry-run plan missing acknowledgment config write:\n%s", joined)
 	}
 	if !strings.Contains(joined, "install review skill") {

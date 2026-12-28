@@ -1,12 +1,12 @@
 # Normalized prompt-log schema — proposal (issue #2)
 
 *Status: **Proposed schema, decisions recorded** — drafted 2026-12-26. V1
-versioning choices (`promptreceipts-log/0.1`, non-breaking/optional-additive
+versioning choices (`promptpacket-log/0.1`, non-breaking/optional-additive
 bumps minor, generic `[REDACTED:secret]`) were approved 2026-12-26; D1–D12
 decisions were recorded 2026-12-27 (see §7 and §10). Writer schema version is
-now `promptreceipts-log/0.2` (2026-12-27, issue #25): additive optional
+now `promptpacket-log/0.2` (2026-12-27, issue #25): additive optional
 per-entry branch attribution (`branch`, `branchBasis`); readers accept legacy
-`promptreceipts-log/0.1` and `0.2` without warning. This document is the schema
+`promptpacket-log/0.1` and `0.2` without warning. This document is the schema
 design and decision record; the implementation lives in `internal/logschema`,
 `internal/transport` and `internal/reviewtable` (issue #2 itself added no
 implementation code). [ADR 0002](adr/0002-capture-integration.md) was accepted
@@ -39,12 +39,12 @@ rather than silently chosen. Recorded in
   reliable link.
 - **Two independent versions:** one product semver (`0.x.y`) for binary +
   wrappers + skill (pinned per repo, release = tag), and a per-entry log-schema
-  version (current writer `promptreceipts-log/0.2`; legacy `0.1` accepted) that
+  version (current writer `promptpacket-log/0.2`; legacy `0.1` accepted) that
   readers use per entry because notes outlive binaries.
 - **12 disagreement items** (D1–D12) have recorded decisions (2026-12-27, §7);
   D13 (branch attribution, 2026-12-27, issue #25) adds the optional
   `branch`/`branchBasis` fields and the 0.2 minor bump; see §7. The V1
-  versioning choices (identifier `promptreceipts-log/0.1` and the
+  versioning choices (identifier `promptpacket-log/0.1` and the
   optional-additive bump rule) were approved 2026-12-26; the 0.x /
   bump-minor-on-breaking rules were already settled.
 
@@ -120,7 +120,7 @@ One **entry** = one prompt event in one conversation (a top-level/human prompt b
 
 | Field | Type | Rule |
 | --- | --- | --- |
-| `schemaVersion` | string | Version of the entry schema: current writer stamps `promptreceipts-log/0.2` (2026-12-27, issue #25); legacy `promptreceipts-log/0.1` (approved 2026-12-26) remains accepted without warning; see §6 and V1 in §7. Stamped on every entry; readers parse each entry by its own version. |
+| `schemaVersion` | string | Version of the entry schema: current writer stamps `promptpacket-log/0.2` (2026-12-27, issue #25); legacy `promptpacket-log/0.1` (approved 2026-12-26) remains accepted without warning; see §6 and V1 in §7. Stamped on every entry; readers parse each entry by its own version. |
 | `entryId` | string | Stable identifier of the prompt entry **within its conversation** (not guaranteed globally unique). Use the source-native prompt/exchange/message id when exposed; otherwise a deterministic id derived from conversation + sequence (e.g. `conversationId#sequence`). The entry identity used for ordering ties and de-duplication is the full triple `(conversation.source, conversation.id, entryId)`, never `entryId` alone. |
 | `conversation` | object | Grouping identity: `source` = harness/provider id (`copilot`, `opencode`, `claude-code`, distribution-qualified if relevant); `id` = native session id; optional `parentId` = native parent conversation id only when the source exposes a reliable link (§5). |
 | `sequence` | integer >= 1 | Normalized 1-based ordinal position of this prompt within its conversation in the source's authoritative conversation order (no timestamp sorting). Ordering key within a conversation. OpenCode emitted prompts are contiguous within captured conversation state; Copilot uses the 1-based source `requests[]` position, so gaps are accepted when empty/excluded requests or entries not attributed to this repository are skipped (see §8). Sequence values are stable source-order positions, never renumbered per repository note. |
@@ -223,7 +223,7 @@ Illustrative shape only (not implementation code; field values are placeholders)
 {
   "entries": [
     {
-      "schemaVersion": "promptreceipts-log/0.2",
+      "schemaVersion": "promptpacket-log/0.2",
       "entryId": "<stable id within conversation>",
       "conversation": {
         "source": "opencode",
@@ -253,7 +253,7 @@ Illustrative shape only (not implementation code; field values are placeholders)
   reading/navigation. `sequence` orders entries inside the group.
 - **Conversation → commit note:** the post-commit hook takes the entries since the
   author's previous commit on the branch and writes them into the git note under
-  `refs/notes/promptreceipts` for that commit. The commit message stays clean;
+  `refs/notes/promptpacket` for that commit. The commit message stays clean;
   the trailer carries the identifiers (session ids, model, prompt count, hash)
   as settled in the architecture. A note is a container of entries; **each entry
   carries its own schema version**, so concatenating notes from different
@@ -284,19 +284,19 @@ entry; notes outlive binaries; semver, stay 0.x until the schema settles; releas
    GitHub release notes. The binary, wrappers and skill never drift from each
    other.
 2. **Log schema version** — stamped on **each log entry (settled)**; approved
-   identifier `promptreceipts-log/0.1` (`<name>/<major>.<minor>`; distinct from
+   identifier `promptpacket-log/0.1` (`<name>/<major>.<minor>`; distinct from
    the product version so the two cannot be confused). It advances independently
    of the product release: a release may ship a new schema version, and old notes
    keep the schema version they were written with forever. The current writer
-   stamps `promptreceipts-log/0.2` (2026-12-27, issue #25): optional-additive
+   stamps `promptpacket-log/0.2` (2026-12-27, issue #25): optional-additive
    branch attribution fields `branch` and `branchBasis` (§5.1, D13), bumped
-   minor for explicit provenance; `promptreceipts-log/0.1` remains accepted by
+   minor for explicit provenance; `promptpacket-log/0.1` remains accepted by
    readers and validation without warning so old logs parse unchanged.
 
 **Rules:**
 
 - The writer stamps the schema version it produces on every entry it writes.
-- Readers accept legacy `promptreceipts-log/0.1` and `promptreceipts-log/0.2`
+- Readers accept legacy `promptpacket-log/0.1` and `promptpacket-log/0.2`
   without warning (including extraction and review-table rendering); old 0.1
   logs carry no branch fields and render no Branch column.
 - Readers read every entry according to that entry's own `schemaVersion`,
@@ -318,7 +318,7 @@ entry; notes outlive binaries; semver, stay 0.x until the schema settles; releas
   the product release notes alongside the product version.
 
 **V1 (approved 2026-12-26):** the identifier format
-(`promptreceipts-log/0.1`) and the non-breaking/optional-additive bump choice
+(`promptpacket-log/0.1`) and the non-breaking/optional-additive bump choice
 above are approved. The 0.x line, breaking-bumps-minor rule, product semver, and
 release = tag were already settled.
 
@@ -575,7 +575,7 @@ versioning choices were approved 2026-12-26 (see §6 and V1 below).
   the HEAD reflog, stamped at capture time, or omitted; how to represent
   unknown vs pre-feature absence; and what to do with off-branch entries.
 - **Recommendation:** add optional per-entry `branch` + `branchBasis` under a
-  minor schema bump (`promptreceipts-log/0.2`); correlate each pending entry's
+  minor schema bump (`promptpacket-log/0.2`); correlate each pending entry's
   timestamp against **this worktree's** HEAD reflog at attach time with
   conservative unknown outcomes (detached HEAD, missing/expired/unreadable
   reflog, timestamp before oldest record, same-second transition ambiguity,
@@ -614,7 +614,7 @@ versioning choices were approved 2026-12-26 (see §6 and V1 below).
   schema settles; breaking schema changes bump the minor version in 0.x; one
   product semver `0.x.y` for binary/wrappers/skill; release = tag; per-entry
   schema version; notes outlive binaries.
-- **Approved 2026-12-26:** schema identifier `promptreceipts-log/0.1`; and
+- **Approved 2026-12-26:** schema identifier `promptpacket-log/0.1`; and
   non-breaking/optional-additive-only changes also bump the minor version
   (explicit provenance); readers still ignore unknown optional fields within a
   known minor.
@@ -726,10 +726,10 @@ sessions in issue #50 (details in
 ## 10. Decision status
 
 - Document status: **Proposed schema, decisions recorded** (drafted 2026-12-26).
-  V1 versioning choices (`promptreceipts-log/0.1`, non-breaking/optional-additive
+  V1 versioning choices (`promptpacket-log/0.1`, non-breaking/optional-additive
   minor bump rule, generic `[REDACTED:secret]`) approved 2026-12-26; D1–D12
   decisions recorded 2026-12-27 (see §7 resolutions). Current writer schema
-  version `promptreceipts-log/0.2` (2026-12-27, issue #25) adds branch
+  version `promptpacket-log/0.2` (2026-12-27, issue #25) adds branch
   attribution; readers accept `0.1` and `0.2` without warning.
 - Disagreement items D1–D12 are decided (2026-12-27): D1 approved; D2 per-message
   model recording; D3 approved (absent until source); D4 approved; D5 approved;
@@ -744,4 +744,4 @@ sessions in issue #50 (details in
   breaking→minor, product semver and release = tag rules are settled.
 - ADR 0002 status: **Accepted** (2026-12-26), amended 2026-12-28. Capture
   implementation landed in issue #50 behind the internal capture interface;
-  the schema itself is unchanged (writer remains `promptreceipts-log/0.2`).
+  the schema itself is unchanged (writer remains `promptpacket-log/0.2`).

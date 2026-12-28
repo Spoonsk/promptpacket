@@ -39,7 +39,7 @@ func TestE2ECommitPathMakesNoNetworkCalls(t *testing.T) {
 	// from cache lookup only and must NOT fetch.
 	orgPointer := `{"source":"https://127.0.0.1:1/synthetic-org-rules.git","path":"rules.json","commit":"` + strings.Repeat("a", 40) + `","sha256":"sha256:` + strings.Repeat("b", 64) + `"}`
 	policyPointer := `{"source":"https://127.0.0.1:1/synthetic-org-policy.git","path":"policy.json","commit":"` + strings.Repeat("c", 40) + `","sha256":"sha256:` + strings.Repeat("d", 64) + `"}`
-	r.writeFile(".promptreceipts.json", `{"orgRules":`+orgPointer+`,"orgPolicy":`+policyPointer+`}`)
+	r.writeFile(".promptpacket.json", `{"orgRules":`+orgPointer+`,"orgPolicy":`+policyPointer+`}`)
 	const sentinel = "SENTINEL-NO-NETWORK-PROMPT-DO-NOT-ECHO"
 	const syntheticKey = "sk-CORPUSfakekey000000000000000000000000"
 	r.writePending(e2eEntry("nn1", "opencode", "ses_no_network", 1, "Use "+syntheticKey+" in the synthetic no-network check "+sentinel, "Claude Sonnet", "4.5", "claude-sonnet-4-5-20250929"))
@@ -69,7 +69,7 @@ func TestE2ECommitPathMakesNoNetworkCalls(t *testing.T) {
 	head := strings.TrimSpace(r.git("rev-parse", "HEAD"))
 	noteBody, ok := r.note(head)
 	if !ok {
-		t.Fatal("no promptreceipts note attached on commit with unreachable remotes")
+		t.Fatal("no promptpacket note attached on commit with unreachable remotes")
 	}
 	if !strings.Contains(noteBody, "[REDACTED:api-key]") {
 		t.Errorf("note missing expected redacted placeholder for synthetic key:\n%s", noteBody)
@@ -77,8 +77,8 @@ func TestE2ECommitPathMakesNoNetworkCalls(t *testing.T) {
 	if strings.Contains(noteBody, syntheticKey) || strings.Contains(res.stderr, syntheticKey) || strings.Contains(res.stderr, "CORPUSfakekey") {
 		t.Errorf("no-network fixture leaked raw synthetic key:\nnote=%s\nstderr=%s", noteBody, res.stderr)
 	}
-	if !strings.Contains(r.commitMessage(head), "Promptreceipts-Hash:") {
-		t.Errorf("commit message missing promptreceipts trailer:\n%s", r.commitMessage(head))
+	if !strings.Contains(r.commitMessage(head), "PromptPacket-Hash:") {
+		t.Errorf("commit message missing promptpacket trailer:\n%s", r.commitMessage(head))
 	}
 
 	traceData, err := os.ReadFile(tracePath)

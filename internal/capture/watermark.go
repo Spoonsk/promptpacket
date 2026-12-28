@@ -13,9 +13,9 @@ import (
 )
 
 // WatermarkSchemaVersion identifies the per-clone capture watermark document.
-const WatermarkSchemaVersion = "promptreceipts-capture-watermark/0.1"
+const WatermarkSchemaVersion = "promptpacket-capture-watermark/0.1"
 
-// watermarkFileName lives under <common-git-dir>/promptreceipts/ beside the
+// watermarkFileName lives under <common-git-dir>/promptpacket/ beside the
 // other per-clone local caches (org rules/policy) and is never committed.
 const watermarkFileName = "capture-watermark.json"
 
@@ -91,7 +91,7 @@ func conversationStatesForSource(wm *Watermark, source string) map[string]Conver
 // WatermarkPath returns the per-clone capture watermark path under the shared
 // common git dir.
 func WatermarkPath(commonGitDir string) string {
-	return filepath.Join(commonGitDir, "promptreceipts", watermarkFileName)
+	return filepath.Join(commonGitDir, "promptpacket", watermarkFileName)
 }
 
 // LoadWatermark reads the watermark. A missing file is not an error and yields

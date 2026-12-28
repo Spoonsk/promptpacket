@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Spoonsk/promptreceipts/internal/logschema"
-	"github.com/Spoonsk/promptreceipts/internal/redaction"
+	"github.com/Spoonsk/promptpacket/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/redaction"
 )
 
 func testEntry(id, source, session string, seq int) logschema.Entry {
@@ -97,7 +97,7 @@ func TestNormalizeEntriesWithRulesAppliesLayersAndKeepsBuiltins(t *testing.T) {
 
 func TestNormalizeEntriesRejectsWrongSchemaVersion(t *testing.T) {
 	e := testEntry("e1", "opencode", "ses_1", 1)
-	e.SchemaVersion = "promptreceipts-log/9.9"
+	e.SchemaVersion = "promptpacket-log/9.9"
 	_, _, err := NormalizeEntries([]logschema.Entry{e})
 	if err == nil {
 		t.Fatal("wrong schemaVersion accepted")
@@ -187,25 +187,25 @@ func TestTrailerLinesAndParsing(t *testing.T) {
 	if len(models) != 2 || models[0] != "Claude Sonnet 4.5" || models[1] != "copilot/auto" {
 		t.Errorf("Model trailers = %v", models)
 	}
-	if !HasPromptreceiptsTrailer("subject\n\n" + joined + "\n") {
-		t.Errorf("HasPromptreceiptsTrailer false for trailer message")
+	if !HasPromptPacketTrailer("subject\n\n" + joined + "\n") {
+		t.Errorf("HasPromptPacketTrailer false for trailer message")
 	}
-	if HasPromptreceiptsTrailer("subject\n\nbody\n") {
-		t.Errorf("HasPromptreceiptsTrailer true without trailers")
+	if HasPromptPacketTrailer("subject\n\nbody\n") {
+		t.Errorf("HasPromptPacketTrailer true without trailers")
 	}
 }
 
-func TestStripPromptreceiptsTrailersAndContentDetection(t *testing.T) {
-	msg := "Subject\n\nBody line\n\nPromptreceipts-Log: promptreceipts-log/0.1\nPromptreceipts-Count: 1\nPromptreceipts-Hash: sha256:abc\nPromptreceipts-Session: opencode/ses_1\n"
-	stripped := StripPromptreceiptsTrailers(msg)
-	if strings.Contains(stripped, "Promptreceipts-") {
+func TestStripPromptPacketTrailersAndContentDetection(t *testing.T) {
+	msg := "Subject\n\nBody line\n\nPromptPacket-Log: promptpacket-log/0.1\nPromptPacket-Count: 1\nPromptPacket-Hash: sha256:abc\nPromptPacket-Session: opencode/ses_1\n"
+	stripped := StripPromptPacketTrailers(msg)
+	if strings.Contains(stripped, "PromptPacket-") {
 		t.Errorf("trailers not stripped:\n%s", stripped)
 	}
 	if stripped != "Subject\n\nBody line\n" {
 		t.Errorf("stripped = %q, want Subject body with trailing newline", stripped)
 	}
 	// Trailer-like text in the message body is also in our namespace; the
-	// helper removes the Promptreceipts token lines consistently.
+	// helper removes the PromptPacket token lines consistently.
 	if HasCommitMessageContent(msg, "#") != true {
 		t.Errorf("real message reported empty")
 	}

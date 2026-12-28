@@ -1,10 +1,10 @@
-# promptreceipts
+# PromptPacket
 
 **Capture, redact, and review the prompts behind AI-assisted code.**
 
 Code review shows *what* changed. It doesn't show what the human asked the
 agent to do, what context they gave it, or whether they picked an appropriate
-model. promptreceipts keeps the receipts.
+model. PromptPacket keeps the prompts.
 
 ## Table of contents
 
@@ -72,7 +72,7 @@ model. promptreceipts keeps the receipts.
 
 ## Overview
 
-| Step | What promptreceipts does |
+| Step | What PromptPacket does |
 | --- | --- |
 | **1. Capture** | Collects every prompt a human types into a coding agent (VS Code / GitHub Copilot, OpenCode, Claude Code planned), grouped by conversation, with the model name and version. |
 | **2. Redact** | Replaces passwords, API keys, connection strings, and other secrets with typed placeholders like `[REDACTED:api-key]` at capture time. The raw prompt is never written anywhere — the signal (they knew where the database lives, they set the agent up to test locally) survives; the secret does not. |
@@ -89,7 +89,7 @@ hooks capture automatically at `commit-msg` time.
 
 | Command | What it does |
 | --- | --- |
-| `init` | Wires per-clone git-notes configuration and warn-only git hooks; enforces the public-repository lock (best-effort visibility detection with a deliberate typed opt-in for public or unknown-visibility repos); manages `reviewSkill` in `.promptreceipts.json`; validates committed repo redaction rules; fetches/pins optional org rules and `orgPolicy` behavior policy; installs the embedded, version-stamped review skill into supported harnesses (opt-out). |
+| `init` | Wires per-clone git-notes configuration and warn-only git hooks; enforces the public-repository lock (best-effort visibility detection with a deliberate typed opt-in for public or unknown-visibility repos); manages `reviewSkill` in `.promptpacket.json`; validates committed repo redaction rules; fetches/pins optional org rules and `orgPolicy` behavior policy; installs the embedded, version-stamped review skill into supported harnesses (opt-out). |
 | `config` | Shows effective behavior settings with their source layer and org policy state. |
 | `doctor` | Diagnoses why a prompt log was not attached: read-only by default, with safe reversible `--fix` repairs for hooks and per-clone notes wiring. Capture-dependent checks are live: harness session locations, recent sessions, capture watermark state/overrides, and pending spool. |
 | `capture` | Reads local OpenCode and VS Code/Copilot session data at hook time and writes only redacted entries into the per-worktree pending spool. |
@@ -103,9 +103,9 @@ hooks capture automatically at `commit-msg` time.
 
 - Tagged releases publish the static CLI binaries on GitHub Releases with
   `SHA256SUMS`.
-- The first release, `v0.1.0`, is published — see
-  [Installing a release binary](#installing-a-release-binary) and
-  [Try it in a workspace repository](#try-it-in-a-workspace-repository).
+- The prior release, `v0.1.0` (2026-12-28), predates the PromptPacket rename
+  and is incompatible; the first PromptPacket release is `v0.2.0` (see
+  [ADR 0014](docs/adr/0014-promptpacket-product-identity-and-rename.md)).
 - The thin npm and pip wrapper packages are follow-up issues #44 and #45.
 
 ### Documentation map
@@ -128,13 +128,13 @@ hooks capture automatically at `commit-msg` time.
 ### Log schema compatibility
 
 - Branch attribution (`branch`/`branchBasis`, schema
-  `promptreceipts-log/0.2`) is implemented at attach time from each worktree's
+  `promptpacket-log/0.2`) is implemented at attach time from each worktree's
   HEAD reflog with conservative explicit unknown.
 - Legacy `0.1` logs still parse and render.
 
 ## No telemetry and network behavior
 
-promptreceipts has no telemetry, analytics, crash reporting or phone-home. No
+PromptPacket has no telemetry, analytics, crash reporting or phone-home. No
 usage, prompt or machine data is collected or sent to the project or any
 analytics service, and there is no server component or account.
 
@@ -148,7 +148,7 @@ requires.
 | **`init` visibility check** (`api.github.com`, `dev.azure.com`) | Repository or project path only, plus optional `GITHUB_TOKEN`/`GH_TOKEN` or `AZURE_DEVOPS_EXT_PAT`/`AZURE_DEVOPS_PAT` if set. | Asks whether the selected recognized remote is public, to enforce the public-repository lock. Configurable timeout (`visibilityCheckTimeoutSeconds`, built-in default 5s). Offline, timed-out or unrecognized remotes are unknown (treated as public). Runs on every `init`, including `--dry-run`, and never sends prompt data. |
 | **`doctor` visibility check** | Same repository/project path and optional tokens as `init`. | Read-only best-effort query with the effective `visibilityCheckTimeoutSeconds`, only to compare with the committed public-repo acknowledgment. Never sends prompt data, never writes an acknowledgment; offline/timed-out/unknown is treated as public. The other doctor checks are local reads only; `doctor` never fetches org rules/policy (refresh stays in `init`). |
 | **`init` org rules / org policy fetch** | `git fetch` against the configured source using your existing git credentials. | Only when the committed `orgRules` or `orgPolicy` pointer is configured and the per-clone cache does not already match the pin. Bounded by `orgRulesFetchTimeoutSeconds` (default 30s); `--dry-run` plans it without fetching. Hooks read the per-clone caches only and never fetch. |
-| **Pre-push notes push** | Pushes `refs/notes/promptreceipts` to the remote you are pushing to. | Warn-only; skip one push with `PROMPTRECEIPTS_PRE_PUSH_ACTIVE=1`. |
+| **Pre-push notes push** | Pushes `refs/notes/promptpacket` to the remote you are pushing to. | Warn-only; skip one push with `PROMPTPACKET_PRE_PUSH_ACTIVE=1`. |
 | **Example pipelines and canary** | Forge APIs when you run them. | Copy-and-own CI examples and test tooling, not part of the binary's runtime. |
 
 The `commit-msg` and `post-commit` hooks, hook-time `capture`, `redact`,
@@ -171,13 +171,13 @@ stays in `init`).
   not preemptive mid-syscall. A stuck hook warns once and exits 0 rather than
   stalling the commit
   ([docs/transport.md](docs/transport.md#hard-internal-commit-path-timeout)).
-- **JSON report shapes:** `promptreceipts capture --json`
-  (`promptreceipts-capture/0.1`) and `promptreceipts redact --json`
-  (`promptreceipts-redact/0.1`) are documented in
+- **JSON report shapes:** `promptpacket capture --json`
+  (`promptpacket-capture/0.1`) and `promptpacket redact --json`
+  (`promptpacket-redact/0.1`) are documented in
   [docs/transport.md](docs/transport.md#manual-capture-and-redact-json-shapes).
 - **Behavior settings and override layers:** defaults, precedence (default ->
   committed repo config -> per-machine user config -> org policy
-  bounds/locks) and `promptreceipts config` are documented in
+  bounds/locks) and `promptpacket config` are documented in
   [docs/configuration.md](docs/configuration.md). Built-in redaction is an
   immutable security floor: no configuration layer can disable or weaken it.
 - **Examples and canary stay outside the binary:** the example PR pipelines under
@@ -194,9 +194,9 @@ binary.
 **Linux/macOS:**
 
 ```bash
-go build -o promptreceipts ./cmd/promptreceipts
-./promptreceipts --help
-./promptreceipts --version
+go build -o promptpacket ./cmd/promptpacket
+./promptpacket --help
+./promptpacket --version
 
 go test ./...
 ```
@@ -204,9 +204,9 @@ go test ./...
 **Windows PowerShell:**
 
 ```powershell
-go build -o promptreceipts.exe ./cmd/promptreceipts
-.\promptreceipts.exe --help
-.\promptreceipts.exe --version
+go build -o promptpacket.exe ./cmd/promptpacket
+.\promptpacket.exe --help
+.\promptpacket.exe --version
 
 go test ./...
 ```
@@ -232,39 +232,39 @@ spool; `redact` redacts stdin; `rules` validates/tests rules files; and
 
 ## Installing a release binary
 
-The first release,
-[`v0.1.0`](https://github.com/Spoonsk/promptreceipts/releases/tag/v0.1.0), is
-published (2026-12-28). Each tagged release is published on the
-[GitHub Releases page](https://github.com/Spoonsk/promptreceipts/releases) as
+Post-rename releases start at `v0.2.0` and are published on the
+[GitHub Releases page](https://github.com/Spoonsk/promptpacket/releases) as
 six static (`CGO_ENABLED=0`) binaries — linux, darwin (macOS) and windows on
-amd64 and arm64 — plus `SHA256SUMS`.
+amd64 and arm64 — plus `SHA256SUMS`. The prior `v0.1.0` release predates the
+rename and is incompatible; do not install it. The examples below use
+`v0.2.0` as the exact release tag to pin.
 
 ### Release artifacts
 
-- Assets are named `promptreceipts_<tag>_<goos>_<goarch>[.exe]`.
-- For tag `v0.1.0`, the release page is
-  `https://github.com/Spoonsk/promptreceipts/releases/tag/v0.1.0` and asset
+- Assets are named `promptpacket_<tag>_<goos>_<goarch>[.exe]`.
+- For tag `v0.2.0`, the release page is
+  `https://github.com/Spoonsk/promptpacket/releases/tag/v0.2.0` and asset
   download URLs are
-  `https://github.com/Spoonsk/promptreceipts/releases/download/v0.1.0/<asset>`
+  `https://github.com/Spoonsk/promptpacket/releases/download/v0.2.0/<asset>`
   (for example
-  `https://github.com/Spoonsk/promptreceipts/releases/download/v0.1.0/promptreceipts_v0.1.0_linux_amd64`).
-- **Pin an exact tag** — replace `v0.1.0` in the examples below with the release
+  `https://github.com/Spoonsk/promptpacket/releases/download/v0.2.0/promptpacket_v0.2.0_linux_amd64`).
+- **Pin an exact tag** — replace `v0.2.0` in the examples below with the release
   tag you chose — and never rely on a moving `latest` link; upgrade by changing
   the tag through a reviewed pull request.
 - `SHA256SUMS` has one `<sha256>  <asset>` line per binary for that release
   (download it from the same release as the binary).
-- After installing, `promptreceipts --version` prints `promptreceipts v0.1.0`
+- After installing, `promptpacket --version` prints `promptpacket v0.2.0`
   for the example tag: confirm it matches the tag you downloaded.
 
 ### Linux
 
 ```bash
-TAG=v0.1.0
+TAG=v0.2.0
 OS=linux
 ARCH=amd64   # or arm64
 
-ASSET="promptreceipts_${TAG}_${OS}_${ARCH}"
-BASE="https://github.com/Spoonsk/promptreceipts/releases/download/${TAG}"
+ASSET="promptpacket_${TAG}_${OS}_${ARCH}"
+BASE="https://github.com/Spoonsk/promptpacket/releases/download/${TAG}"
 mkdir -p "$HOME/.local/bin"
 curl -fsSL -o "$HOME/.local/bin/${ASSET}" "${BASE}/${ASSET}"
 curl -fsSL -o "$HOME/.local/bin/SHA256SUMS" "${BASE}/SHA256SUMS"
@@ -273,10 +273,10 @@ curl -fsSL -o "$HOME/.local/bin/SHA256SUMS" "${BASE}/SHA256SUMS"
   cd "$HOME/.local/bin"
   grep "  ${ASSET}$" SHA256SUMS | sha256sum -c -
   chmod +x "$ASSET"
-  mv "$ASSET" promptreceipts
-  ./promptreceipts --help >/dev/null
-  version_output="$(./promptreceipts --version)"
-  if [ "$version_output" != "promptreceipts ${TAG}" ]; then
+  mv "$ASSET" promptpacket
+  ./promptpacket --help >/dev/null
+  version_output="$(./promptpacket --version)"
+  if [ "$version_output" != "promptpacket ${TAG}" ]; then
     echo "unexpected version: ${version_output}" >&2
     exit 1
   fi
@@ -291,12 +291,12 @@ Same as Linux, with `OS=darwin` and `shasum -a 256 -c -` for checksum
 verification:
 
 ```bash
-TAG=v0.1.0
+TAG=v0.2.0
 OS=darwin
 ARCH=arm64   # or amd64
 
-ASSET="promptreceipts_${TAG}_${OS}_${ARCH}"
-BASE="https://github.com/Spoonsk/promptreceipts/releases/download/${TAG}"
+ASSET="promptpacket_${TAG}_${OS}_${ARCH}"
+BASE="https://github.com/Spoonsk/promptpacket/releases/download/${TAG}"
 mkdir -p "$HOME/.local/bin"
 curl -fsSL -o "$HOME/.local/bin/${ASSET}" "${BASE}/${ASSET}"
 curl -fsSL -o "$HOME/.local/bin/SHA256SUMS" "${BASE}/SHA256SUMS"
@@ -305,10 +305,10 @@ curl -fsSL -o "$HOME/.local/bin/SHA256SUMS" "${BASE}/SHA256SUMS"
   cd "$HOME/.local/bin"
   grep "  ${ASSET}$" SHA256SUMS | shasum -a 256 -c -
   chmod +x "$ASSET"
-  mv "$ASSET" promptreceipts
-  ./promptreceipts --help >/dev/null
-  version_output="$(./promptreceipts --version)"
-  if [ "$version_output" != "promptreceipts ${TAG}" ]; then
+  mv "$ASSET" promptpacket
+  ./promptpacket --help >/dev/null
+  version_output="$(./promptpacket --version)"
+  if [ "$version_output" != "promptpacket ${TAG}" ]; then
     echo "unexpected version: ${version_output}" >&2
     exit 1
   fi
@@ -320,10 +320,10 @@ export PATH="$HOME/.local/bin:$PATH"   # add to your shell profile to persist
 ### Windows (PowerShell)
 
 ```powershell
-$TAG = "v0.1.0"
+$TAG = "v0.2.0"
 $ARCH = "amd64"   # or arm64
-$Asset = "promptreceipts_${TAG}_windows_${ARCH}.exe"
-$Base = "https://github.com/Spoonsk/promptreceipts/releases/download/$TAG"
+$Asset = "promptpacket_${TAG}_windows_${ARCH}.exe"
+$Base = "https://github.com/Spoonsk/promptpacket/releases/download/$TAG"
 $Dest = "$env:USERPROFILE\.local\bin"
 New-Item -ItemType Directory -Force -Path $Dest | Out-Null
 
@@ -337,18 +337,18 @@ $expected = ($line.Line -split '\s+')[0].ToLowerInvariant()
 $actual = (Get-FileHash -Algorithm SHA256 -Path "$Dest\$Asset").Hash.ToLowerInvariant()
 if ($actual -ne $expected) { throw "SHA256 mismatch for $Asset" }
 
-Rename-Item -Path "$Dest\$Asset" -NewName "promptreceipts.exe" -Force
+Rename-Item -Path "$Dest\$Asset" -NewName "promptpacket.exe" -Force
 $env:Path = "$Dest;$env:Path"
-promptreceipts --help | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "promptreceipts --help failed" }
-$version = promptreceipts --version
-if ($version -ne "promptreceipts $TAG") { throw "unexpected version: $version" }
+promptpacket --help | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "promptpacket --help failed" }
+$version = promptpacket --version
+if ($version -ne "promptpacket $TAG") { throw "unexpected version: $version" }
 $version
 ```
 
 To keep `$Dest` on `PATH` across sessions, add it to your user `Path`
 environment variable (System Properties -> Environment Variables). Replace
-`v0.1.0` with the exact release tag you are pinning; to upgrade, download the
+`v0.2.0` with the exact release tag you are pinning; to upgrade, download the
 new tag's asset and checksum line and repeat the verification before replacing
 the installed executable.
 
@@ -356,7 +356,7 @@ the installed executable.
 
 The thin npm and pip wrapper packages that fetch and verify the matching
 binary are follow-up issues #44 and #45. Their package versions are the tag
-without the leading `v` (for example package version `0.1.0` for tag `v0.1.0`,
+without the leading `v` (for example package version `0.2.0` for tag `v0.2.0`,
 matching the binary), see
 [docs/release-process.md](docs/release-process.md#versioning). These
 instructions use the raw release binaries.
@@ -372,7 +372,7 @@ instructions use the raw release binaries.
 ## Try it in a workspace repository
 
 Use the installed release binary on `PATH` (or a source build; a source build
-reports `promptreceipts dev` for `--version`). Run the commands from the root
+reports `promptpacket dev` for `--version`). Run the commands from the root
 of an existing workspace repository; use a scratch clone or throwaway branch
 for the first trial, and delete the scratch clone when finished.
 
@@ -382,21 +382,21 @@ for the first trial, and delete the scratch clone when finished.
 changes. The same commands work in bash and PowerShell.
 
 ```bash
-promptreceipts --version
+promptpacket --version
 git remote -v
-promptreceipts init --dry-run
+promptpacket init --dry-run
 ```
 
 ### Step 2: run init and handle the public-repository gate
 
-- **Detectable private repository:** `promptreceipts init` applies the
+- **Detectable private repository:** `promptpacket init` applies the
   per-clone git-notes wiring and warn-only hooks and writes committed
-  `.promptreceipts.json` plus review-skill files (pass `--no-review-skill` to
+  `.promptpacket.json` plus review-skill files (pass `--no-review-skill` to
   skip the skill files).
 - **Public repository, or visibility unknown** (offline, missing token, no
   remote, unrecognized host): `init` stops before changing anything and prints
   the exact expected displayed repository name and a command like
-  `promptreceipts init --accept-public-repo "name"`. `--dry-run` respects the
+  `promptpacket init --accept-public-repo "name"`. `--dry-run` respects the
   same gate but never applies changes.
 
 Re-run with that exact name:
@@ -409,14 +409,14 @@ Re-run with that exact name:
 
 ```bash
 # Use the exact name init printed (or omit the flag on a detectable private repo)
-promptreceipts init --accept-public-repo "owner/repo"
-promptreceipts config
-promptreceipts doctor
+promptpacket init --accept-public-repo "owner/repo"
+promptpacket config
+promptpacket doctor
 ```
 
 - `config` shows effective settings with their source layers.
 - `doctor` is read-only and names why a prompt log is not attached (exit `0`
-  healthy, `1` degraded warnings, `3` broken; `promptreceipts doctor --fix`
+  healthy, `1` degraded warnings, `3` broken; `promptpacket doctor --fix`
   applies safe, reversible hook/notes repairs).
 - Capture is active: after an OpenCode or VS Code/Copilot session for this
   repository has persisted a prompt, the next ordinary commit captures and
@@ -434,21 +434,21 @@ pending spool, and `post-commit` attaches the trailer and git note.
 Inspect the result with:
 
 ```bash
-promptreceipts extract HEAD
-promptreceipts review-table HEAD
-promptreceipts doctor
+promptpacket extract HEAD
+promptpacket review-table HEAD
+promptpacket doctor
 ```
 
-`promptreceipts capture --dry-run` previews what would be captured;
-`promptreceipts capture` runs the same sync manually.
+`promptpacket capture --dry-run` previews what would be captured;
+`promptpacket capture` runs the same sync manually.
 
 **Synthetic path (no harness session data):** write one synthetic
 already-redacted entry to the per-worktree pending spool. Use
-`git rev-parse --git-path promptreceipts/pending.json` (in a normal clone this
-is `.git/promptreceipts/pending.json`).
+`git rev-parse --git-path promptpacket/pending.json` (in a normal clone this
+is `.git/promptpacket/pending.json`).
 
 - The entry is a v0.2 `{"entries":[...]}` container with `schemaVersion`
-  `promptreceipts-log/0.2`, `entryId`, `conversation.source`,
+  `promptpacket-log/0.2`, `entryId`, `conversation.source`,
   `conversation.id`, `sequence` (>= 1), an RFC 3339 **UTC** `timestamp`,
   `prompt`, `model.name` and `model.rawId`. The example also includes `version`
   and `promptOrigin: "human"`.
@@ -463,13 +463,13 @@ is `.git/promptreceipts/pending.json`).
 **Linux/macOS (bash):**
 
 ```bash
-PENDING="$(git rev-parse --git-path promptreceipts/pending.json)"
+PENDING="$(git rev-parse --git-path promptpacket/pending.json)"
 mkdir -p "$(dirname "$PENDING")"
 cat > "$PENDING" <<EOF
 {
   "entries": [
     {
-      "schemaVersion": "promptreceipts-log/0.2",
+      "schemaVersion": "promptpacket-log/0.2",
       "entryId": "entry-1",
       "conversation": { "source": "opencode", "id": "ses_workspace_demo" },
       "sequence": 1,
@@ -488,14 +488,14 @@ EOF
 ```powershell
 $RepoRoot = (Get-Location).Path
 $Timestamp = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-$Pending = git rev-parse --git-path promptreceipts/pending.json
+$Pending = git rev-parse --git-path promptpacket/pending.json
 if (-not [System.IO.Path]::IsPathRooted($Pending)) { $Pending = Join-Path $RepoRoot $Pending }
 New-Item -ItemType Directory -Force -Path (Split-Path $Pending) | Out-Null
 $Json = @"
 {
   "entries": [
     {
-      "schemaVersion": "promptreceipts-log/0.2",
+      "schemaVersion": "promptpacket-log/0.2",
       "entryId": "entry-1",
       "conversation": { "source": "opencode", "id": "ses_workspace_demo" },
       "sequence": 1,
@@ -512,7 +512,7 @@ $Json = @"
 
 ### Step 4: commit a file and inspect the log
 
-`commit-msg` adds the `Promptreceipts-*` trailers; `post-commit` attaches the
+`commit-msg` adds the `PromptPacket-*` trailers; `post-commit` attaches the
 note and drains the pending spool.
 
 **Linux/macOS (bash):**
@@ -522,9 +522,9 @@ printf 'workspace smoke test\n' > workspace-note.txt
 git add workspace-note.txt
 git commit -m "Add workspace smoke test"
 git log -1 --format=%B
-git notes --ref refs/notes/promptreceipts show HEAD
-promptreceipts extract HEAD
-promptreceipts review-table HEAD
+git notes --ref refs/notes/promptpacket show HEAD
+promptpacket extract HEAD
+promptpacket review-table HEAD
 ```
 
 **Windows (PowerShell):**
@@ -534,35 +534,35 @@ Set-Content -Path workspace-note.txt -Value "workspace smoke test" -Encoding asc
 git add workspace-note.txt
 git commit -m "Add workspace smoke test"
 git log -1 --format=%B
-git notes --ref refs/notes/promptreceipts show HEAD
-promptreceipts extract HEAD
-promptreceipts review-table HEAD
+git notes --ref refs/notes/promptpacket show HEAD
+promptpacket extract HEAD
+promptpacket review-table HEAD
 ```
 
 What to expect:
 
 | Check | Expected result |
 | --- | --- |
-| `git log -1 --format=%B` | Commit message plus `Promptreceipts-Log: promptreceipts-log/0.2`, `Promptreceipts-Count: 1`, `Promptreceipts-Hash: sha256:...`, `Promptreceipts-Session: opencode/ses_workspace_demo` and `Promptreceipts-Model: Claude Sonnet 4.5`. |
-| `git notes --ref refs/notes/promptreceipts show HEAD` | Prints the JSON container (attach-time attribution adds `branch`/`branchBasis`). |
-| `promptreceipts extract HEAD` | Reports `"state": "present"` with the entry. |
-| `promptreceipts review-table HEAD` | Renders the prompt/model table (acceptance criteria missing means no verdict; prompt review stays advisory). |
-| `promptreceipts doctor` | Shows the HEAD note/trailer as `[ok]`. If a log is missing later, `doctor` names the broken link and `doctor --fix` repairs hooks or notes wiring. |
+| `git log -1 --format=%B` | Commit message plus `PromptPacket-Log: promptpacket-log/0.2`, `PromptPacket-Count: 1`, `PromptPacket-Hash: sha256:...`, `PromptPacket-Session: opencode/ses_workspace_demo` and `PromptPacket-Model: Claude Sonnet 4.5`. |
+| `git notes --ref refs/notes/promptpacket show HEAD` | Prints the JSON container (attach-time attribution adds `branch`/`branchBasis`). |
+| `promptpacket extract HEAD` | Reports `"state": "present"` with the entry. |
+| `promptpacket review-table HEAD` | Renders the prompt/model table (acceptance criteria missing means no verdict; prompt review stays advisory). |
+| `promptpacket doctor` | Shows the HEAD note/trailer as `[ok]`. If a log is missing later, `doctor` names the broken link and `doctor --fix` repairs hooks or notes wiring. |
 
 ### Step 5: push the log with the branch
 
 In a clone with a configured remote, a normal `git push` triggers the
-`pre-push` hook, which also pushes `refs/notes/promptreceipts` (warn-only,
+`pre-push` hook, which also pushes `refs/notes/promptpacket` (warn-only,
 never blocks the push).
 
 ```bash
 git push
 ```
 
-- **Skip the notes push for one push:** use `PROMPTRECEIPTS_PRE_PUSH_ACTIVE=1`
-  (bash) or set `$env:PROMPTRECEIPTS_PRE_PUSH_ACTIVE = "1"` (PowerShell, then
+- **Skip the notes push for one push:** use `PROMPTPACKET_PRE_PUSH_ACTIVE=1`
+  (bash) or set `$env:PROMPTPACKET_PRE_PUSH_ACTIVE = "1"` (PowerShell, then
   remove it).
-- **Fresh clone:** run `promptreceipts init` there (accepting the public name
+- **Fresh clone:** run `promptpacket init` there (accepting the public name
   when prompted) and `git fetch origin` first so the notes fetch refspec is
   wired and the notes are fetched; then `extract`/`review-table` read the log.
 
@@ -594,22 +594,22 @@ corpus exists).
 Built-in rules always run and cannot be disabled or weakened by any
 configuration layer (behavior settings, org policy, repo rules or the local
 env override). On top of them, declarative JSON rules files (schema
-`promptreceipts-rules/0.1`, regex pattern + controlled placeholder type, no code
+`promptpacket-rules/0.1`, regex pattern + controlled placeholder type, no code
 execution) can add redaction from three additive layers:
 
 | Layer | Source | Pinning and behavior |
 | --- | --- | --- |
-| **Repo rules** | Committed `.promptreceipts-rules.json` at the repository root | Travels with clones and is visible in PR review. `init` validates it strictly (invalid file fails init; match-everything rejected; match-nothing warned). |
-| **Org rules** | A rules file in a private org repository, included by a committed `orgRules` pointer (`source`, `path`, pinned full `commit` SHA, `sha256`) in `.promptreceipts.json` | `init` fetches it via the local git executable and existing git credentials (never embedded in config) and writes a per-clone cache under the common git dir (`promptreceipts/org-rules.json` + `org-rules.meta.json`, 0o600, not committed/tracked, shared by worktrees). Any fetch/verify/stale/invalid failure warns loudly (`ORG REDACTION RULES ARE NOT IN FORCE: ...`) and is never silent; hooks warn there and still apply built-ins/repo rules without blocking commits. |
-| **Local debug override** | `PROMPTRECEIPTS_RULES_FILE` pointing at one extra rules file | Local debugging only — per-machine and invisible, never the load-bearing mechanism, never disables built-ins/repo/org rules; an invalid path warns loudly rather than skipping silently. |
+| **Repo rules** | Committed `.promptpacket-rules.json` at the repository root | Travels with clones and is visible in PR review. `init` validates it strictly (invalid file fails init; match-everything rejected; match-nothing warned). |
+| **Org rules** | A rules file in a private org repository, included by a committed `orgRules` pointer (`source`, `path`, pinned full `commit` SHA, `sha256`) in `.promptpacket.json` | `init` fetches it via the local git executable and existing git credentials (never embedded in config) and writes a per-clone cache under the common git dir (`promptpacket/org-rules.json` + `org-rules.meta.json`, 0o600, not committed/tracked, shared by worktrees). Any fetch/verify/stale/invalid failure warns loudly (`ORG REDACTION RULES ARE NOT IN FORCE: ...`) and is never silent; hooks warn there and still apply built-ins/repo rules without blocking commits. |
+| **Local debug override** | `PROMPTPACKET_RULES_FILE` pointing at one extra rules file | Local debugging only — per-machine and invisible, never the load-bearing mechanism, never disables built-ins/repo/org rules; an invalid path warns loudly rather than skipping silently. |
 
 ### Testing a rules file
 
-Use `promptreceipts rules test` to validate a rules file and check its
+Use `promptpacket rules test` to validate a rules file and check its
 value-free placeholder/rule counts against synthetic sample prompts:
 
 ```bash
-promptreceipts rules test <rules-file> <samples-file> [--json]
+promptpacket rules test <rules-file> <samples-file> [--json]
 ```
 
 - Exit codes: `0` valid; `1` invalid rules/unreadable/empty samples; `2` usage
@@ -624,8 +624,8 @@ promptreceipts rules test <rules-file> <samples-file> [--json]
 ## Git-notes transport
 
 The prompt log travels with the commits it produced in git notes under
-`refs/notes/promptreceipts`; the commit message stays clean and carries only
-identifier trailers. Run `promptreceipts init` in each clone to wire the
+`refs/notes/promptpacket`; the commit message stays clean and carries only
+identifier trailers. Run `promptpacket init` in each clone to wire the
 per-clone fetch refspec, rewrite configuration and warn-only hooks (details in
 [docs/transport.md](docs/transport.md)).
 
@@ -635,15 +635,15 @@ per-clone fetch refspec, rewrite configuration and warn-only hooks (details in
 | --- | --- |
 | `commit-msg` | Appends the identifier trailer to the commit message before the commit object is created (a true post-commit hook cannot edit the message without rewriting the commit). |
 | `post-commit` | Attaches the pending redacted entries as a git note on the commit, drains the pending spool, and prints a terminal banner when capture/redaction is missing or entries are rejected. |
-| `pre-push` | Pushes `refs/notes/promptreceipts` to the remote alongside a normal branch push, with a recursion guard; a notes push failure warns and still exits 0. |
+| `pre-push` | Pushes `refs/notes/promptpacket` to the remote alongside a normal branch push, with a recursion guard; a notes push failure warns and still exits 0. |
 
 - **Warn-only:** hooks never block a commit or push.
 - **Pre-push caveats:** the hook also runs for `git push --dry-run` (Git exposes
   no dry-run flag to hooks) and runs before the branch is accepted, so a dry-run
   or later-rejected branch push can still update the remote notes ref; set
-  `PROMPTRECEIPTS_PRE_PUSH_ACTIVE=1` to skip the helper for one push (see
+  `PROMPTPACKET_PRE_PUSH_ACTIVE=1` to skip the helper for one push (see
   [docs/transport.md](docs/transport.md)).
-- **Pre-existing user hooks:** preserved as `<hook>.pre-promptreceipts` and
+- **Pre-existing user hooks:** preserved as `<hook>.pre-promptpacket` and
   chained from the managed shim; their output streams through and their
   non-zero exit status is intentionally discarded (`|| true`), so a failing
   pre-existing hook never blocks a commit or push after `init`. Re-running
@@ -657,31 +657,31 @@ per-clone fetch refspec, rewrite configuration and warn-only hooks (details in
   drained.
 - **Redaction and spool:** entries are redacted at capture time with the
   built-in plus repo/org/local rule layers and merged into
-  `.git/promptreceipts/pending.json`.
+  `.git/promptpacket/pending.json`.
 - **No background machinery:** no daemon/watch, no network on the commit path,
   no raw prompt/reasoning/tool-output side files.
 - **Incremental reads:** only newly appended session data is read via the
   per-clone watermark
-  (`<common-git-dir>/promptreceipts/capture-watermark.json`); prompt review
+  (`<common-git-dir>/promptpacket/capture-watermark.json`); prompt review
   stays advisory.
-- **Doctor coverage:** `promptreceipts doctor` covers harness session
+- **Doctor coverage:** `promptpacket doctor` covers harness session
   locations, recent sessions, watermark sanity/staleness, Remote-SSH/dev-container
   overrides and the stale-watermark fixture.
 - **Remote-SSH/dev containers:** mount the host VS Code user-data directory and
   set
-  `git config --local --add promptreceipts.copilotideUserDataDir copilotide:<mount>/Code`
+  `git config --local --add promptpacket.copilotideUserDataDir copilotide:<mount>/Code`
   (see
   [docs/configuration.md](docs/configuration.md#harness-session-discovery-and-remote-ssh--dev-container-override)).
-- **Preview:** `promptreceipts capture --dry-run` previews a capture without
+- **Preview:** `promptpacket capture --dry-run` previews a capture without
   writing; the synthetic pending spool below remains useful for tests and
   fallback.
 
 ### Pending spool and pollution filters
 
 Capture and fixtures write already-redacted entries to
-`.git/promptreceipts/pending.json` (per-worktree git dir), a JSON container
+`.git/promptpacket/pending.json` (per-worktree git dir), a JSON container
 `{"entries":[...]}` with entries following the v0.2 schema
-(`schemaVersion: "promptreceipts-log/0.2"`; legacy `"promptreceipts-log/0.1"`
+(`schemaVersion: "promptpacket-log/0.2"`; legacy `"promptpacket-log/0.1"`
 pending entries are accepted and upgraded on attach). To exercise the hook path
 without harness session data, write a synthetic entry by hand (see
 [Step 3](#step-3-make-a-commit-and-inspect-the-captured-log)).
@@ -691,7 +691,7 @@ validation:
 
 | Filter | Behaviour |
 | --- | --- |
-| Locally excluded conversations | `git config --local --add promptreceipts.excludeConversation <source>/<id>`: skipped and intentionally dropped with count/source-id warnings. |
+| Locally excluded conversations | `git config --local --add promptpacket.excludeConversation <source>/<id>`: skipped and intentionally dropped with count/source-id warnings. |
 | `promptOrigin: "orchestrator"` | Excluded by default with count/source-id warnings. |
 | Stale entries | Older than the stale window (default 30 days, `attachStaleWindowDays` setting; overridable at repo, machine and org-policy layers, see [docs/configuration.md](docs/configuration.md)): skipped and intentionally dropped with warnings naming the configured window. |
 
@@ -727,17 +727,17 @@ and [docs/schema-proposal.md](docs/schema-proposal.md) D13.
 
 | Trailer | Meaning |
 | --- | --- |
-| `Promptreceipts-Log` | Log schema version (`promptreceipts-log/0.2`). |
-| `Promptreceipts-Count` | Number of prompt entries attached. |
-| `Promptreceipts-Hash` | `sha256:` of the note container bytes attached. |
-| `Promptreceipts-Session` | Repeated `source/id` conversation identifiers. |
-| `Promptreceipts-Model` | Repeated model labels. |
+| `PromptPacket-Log` | Log schema version (`promptpacket-log/0.2`). |
+| `PromptPacket-Count` | Number of prompt entries attached. |
+| `PromptPacket-Hash` | `sha256:` of the note container bytes attached. |
+| `PromptPacket-Session` | Repeated `source/id` conversation identifiers. |
+| `PromptPacket-Model` | Repeated model labels. |
 
 The full redacted transcript lives in the note body `{"entries":[...]}`.
 
 ### Rewrites, squash, and retention
 
-- **Amend/rebase/local squash:** `notes.rewriteRef refs/notes/promptreceipts`
+- **Amend/rebase/local squash:** `notes.rewriteRef refs/notes/promptpacket`
   with `notes.rewriteMode concatenate` makes amend and rebase copy notes
   natively; a local squash concatenates the squashed commits' note containers
   on the new commit. Multiple containers in one note are parsed and
@@ -754,8 +754,8 @@ The full redacted transcript lives in the note body `{"entries":[...]}`.
 
 ### Extractor and note size
 
-- **`promptreceipts extract <range>`** (for example
-  `promptreceipts extract main..HEAD` or a single commit like `HEAD`) prints
+- **`promptpacket extract <range>`** (for example
+  `promptpacket extract main..HEAD` or a single commit like `HEAD`) prints
   deterministic JSON for review tooling and pipelines. `state` explicitly
   distinguishes `"missing"` (no note in the range), `"empty"` (note present but
   zero entries) and `"present"`. Exit code 0 covers all three valid states, 1 is
@@ -763,14 +763,14 @@ The full redacted transcript lives in the note body `{"entries":[...]}`.
 - **Pipelines must fetch the notes ref explicitly:** the
   [example pipelines](examples/README.md) document and perform this fetch.
 - **Size and growth:** typical note size per commit and expected
-  `refs/notes/promptreceipts` growth for a busy repository are documented in
+  `refs/notes/promptpacket` growth for a busy repository are documented in
   [docs/transport.md](docs/transport.md#note-size-and-growth), together with
   the keep-forever notes-retention decision and options
   ([retention decision](docs/transport.md#retention-decision-and-future-options-2026-12-28)).
 
 ## Diagnosing a missing prompt log (doctor)
 
-When no prompt log is attached, `promptreceipts doctor` checks each existing
+When no prompt log is attached, `promptpacket doctor` checks each existing
 link and names the broken one in plain language.
 
 | Check | What doctor verifies |
@@ -785,9 +785,9 @@ link and names the broken one in plain language.
 ### Commands
 
 ```bash
-promptreceipts doctor          # read-only plain-language diagnosis
-promptreceipts doctor --json   # structured report (promptreceipts-doctor/0.1)
-promptreceipts doctor --fix    # safe, reversible, announced repairs
+promptpacket doctor          # read-only plain-language diagnosis
+promptpacket doctor --json   # structured report (promptpacket-doctor/0.1)
+promptpacket doctor --fix    # safe, reversible, announced repairs
 ```
 
 ### Exit codes
@@ -830,24 +830,24 @@ fixtures are in [docs/doctor.md](docs/doctor.md).
 ### Review skill
 
 The review skill ships in this repository
-([internal/skill/promptreceipts-review/SKILL.md](internal/skill/promptreceipts-review/SKILL.md)),
+([internal/skill/promptpacket-review/SKILL.md](internal/skill/promptpacket-review/SKILL.md)),
 is embedded in the binary and is installed by `init` version-stamped to the
 binary (opt-out). `init` installs it for:
 
 | Harness | Skill path |
 | --- | --- |
-| OpenCode | `.opencode/skills/promptreceipts-review/SKILL.md` |
-| Claude Code | `.claude/skills/promptreceipts-review/SKILL.md` |
-| VS Code/Copilot | `.github/skills/promptreceipts-review/SKILL.md` |
+| OpenCode | `.opencode/skills/promptpacket-review/SKILL.md` |
+| Claude Code | `.claude/skills/promptpacket-review/SKILL.md` |
+| VS Code/Copilot | `.github/skills/promptpacket-review/SKILL.md` |
 
-Installation records `"reviewSkill"` in `.promptreceipts.json`.
+Installation records `"reviewSkill"` in `.promptpacket.json`.
 
 ### Installing or opting out
 
 ```bash
-promptreceipts init                   # install/update; reviewSkill defaults true
-promptreceipts init --no-review-skill # opt out; records reviewSkill=false, leaves existing files untouched
-promptreceipts init --review-skill    # re-enable/install, overriding an opt-out
+promptpacket init                   # install/update; reviewSkill defaults true
+promptpacket init --no-review-skill # opt out; records reviewSkill=false, leaves existing files untouched
+promptpacket init --review-skill    # re-enable/install, overriding an opt-out
 ```
 
 ### Skill behavior
@@ -866,20 +866,20 @@ promptreceipts init --review-skill    # re-enable/install, overriding an opt-out
 
 ### Deterministic review table
 
-`promptreceipts review-table <range>` renders the deterministic prompt/model
+`promptpacket review-table <range>` renders the deterministic prompt/model
 table and explicit log/criteria/verdict states:
 
 - Columns: short conversation identifier, optional Branch column when at least
   one entry has a known branch or explicit unknown attribution, safely quoted
   redacted prompt, model display name + version or `(unresolved)`, optional
   effort in parentheses, optional reasoning tail.
-- Legacy `promptreceipts-log/0.1` logs render no Branch column and no version
+- Legacy `promptpacket-log/0.1` logs render no Branch column and no version
   warning; current logs stamp `0.2`.
 
 ```bash
-promptreceipts review-table origin/main..HEAD
-promptreceipts review-table HEAD --criteria-file criteria.txt --verdict follow-up-code-review
-promptreceipts review-table HEAD --json
+promptpacket review-table origin/main..HEAD
+promptpacket review-table HEAD --criteria-file criteria.txt --verdict follow-up-code-review
+promptpacket review-table HEAD --json
 ```
 
 - Log state distinguishes `present`, `empty` and `missing`.
@@ -894,7 +894,7 @@ Details and exit codes are in [docs/review.md](docs/review.md).
 
 ### Sample review table
 
-Generated by `promptreceipts review-table main..HEAD` from a synthetic log
+Generated by `promptpacket review-table main..HEAD` from a synthetic log
 (two redacted prompts across two conversations; all placeholder values are
 synthetic) and trimmed to the table and state lines:
 
@@ -920,32 +920,32 @@ DevOps**. They are examples, never installed or managed by `init`.
 
 ### Available examples
 
-- [`examples/github-actions/promptreceipts-pr-comment.yml`](examples/github-actions/promptreceipts-pr-comment.yml)
+- [`examples/github-actions/promptpacket-pr-comment.yml`](examples/github-actions/promptpacket-pr-comment.yml)
   with `upsert-pr-comment.py`.
-- [`examples/azure-devops/promptreceipts-pr-comment.yml`](examples/azure-devops/promptreceipts-pr-comment.yml)
+- [`examples/azure-devops/promptpacket-pr-comment.yml`](examples/azure-devops/promptpacket-pr-comment.yml)
   with `upsert-pr-comment.py`.
 
 ### How they work
 
-- On PR creation/update, each example fetches `refs/notes/promptreceipts`
+- On PR creation/update, each example fetches `refs/notes/promptpacket`
   explicitly (shallow CI clones would otherwise silently show "no log").
 - It computes the PR commit range deterministically (`git merge-base` .. head)
-  and runs `promptreceipts extract` and `promptreceipts review-table` (no
+  and runs `promptpacket extract` and `promptpacket review-table` (no
   criteria are invented and no verdict is supplied; prompt review stays
   advisory; findings identify type/location only and never quote secrets).
 - It creates or updates **one** PR comment using the hidden marker
-  `<!-- promptreceipts-pr-comment -->`.
+  `<!-- promptpacket-pr-comment -->`.
 - When the log is missing or empty, the comment shows an explicit **No prompt
   log attached** / empty-log notice instead of being silent.
 - Pipelines run inside each platform's own CI with that platform's credentials
   only (GitHub `GITHUB_TOKEN`, Azure DevOps `System.AccessToken`) — no server or
   webhook authentication.
-- Provision a pinned `promptreceipts` binary on the runner/agent; the examples
+- Provision a pinned `promptpacket` binary on the runner/agent; the examples
   do not download it.
 
 ### Copy-and-own contract
 
-- `promptreceipts init` does not install, write or manage pipeline files.
+- `promptpacket init` does not install, write or manage pipeline files.
 - Copy the example files into your repository and adapt them to your
   environment. Copy destinations, prerequisites, Azure DevOps branch-policy
   setup, the missing-log behaviour and GitHub fork-PR caveats are in
@@ -970,7 +970,7 @@ DevOps**. They are examples, never installed or managed by `init`.
 
 ### Wrapper and pin model
 
-- promptreceipts ships as a **single static binary** (Go), published as raw
+- PromptPacket ships as a **single static binary** (Go), published as raw
   binaries on GitHub Releases (see
   [Installing a release binary](#installing-a-release-binary)).
 - Thin per-ecosystem wrappers are **pinned per repo** (npm dev dependency, pip
@@ -983,7 +983,7 @@ DevOps**. They are examples, never installed or managed by `init`.
 The planned entry point is:
 
 ```bash
-npx promptreceipts init   # adds the dev dependency, wires hooks, writes config
+npx promptpacket init   # adds the dev dependency, wires hooks, writes config
 ```
 
 - See [docs/init-design.md](docs/init-design.md) for what `init` will install
@@ -998,73 +998,73 @@ npx promptreceipts init   # adds the dev dependency, wires hooks, writes config
 - **Hooks:** per-clone `commit-msg` (identifier trailer), `post-commit`
   (attach the redacted note and warn loudly when capture is missing) and
   `pre-push` (notes push helper, warn-only) shims. Existing user hooks are moved
-  aside to `<hook>.pre-promptreceipts` and chained; their output streams through
+  aside to `<hook>.pre-promptpacket` and chained; their output streams through
   and their non-zero exit status is discarded, so a failing user hook never
   blocks a commit or push after `init`; all shims always exit 0.
 - **Public-repository lock:** best-effort visibility check on the selected
   remote before changes (unknown treated as public); public/unknown repos require
   `--accept-public-repo <displayed-name>` and record
-  `publicRepoAcknowledgment` with the risk statement in `.promptreceipts.json`
+  `publicRepoAcknowledgment` with the risk statement in `.promptpacket.json`
   (private repos proceed without it; existing valid acknowledgment lets reruns
   proceed; dry-run respects the same gate). See
   [Public-repository lock](#public-repository-lock).
 - **Review skill / config:** writes/updates `"reviewSkill"` in
-  `.promptreceipts.json` (preserving other fields; default `true`, `false` on
+  `.promptpacket.json` (preserving other fields; default `true`, `false` on
   `--no-review-skill`, `true` on `--review-skill`) and installs the embedded
   review skill at all supported harness paths stamped with the binary version.
   Re-running `init` after an upgrade updates unmodified skill files; locally
   modified managed skills and unrelated user files are preserved with a
   warning. Opt-out leaves existing skill files untouched.
-- **Redaction layers:** validates committed `.promptreceipts-rules.json`
+- **Redaction layers:** validates committed `.promptpacket-rules.json`
   strictly before changes (invalid file fails init; match-nothing warns),
-  validates the optional `orgRules` include in `.promptreceipts.json`, and
+  validates the optional `orgRules` include in `.promptpacket.json`, and
   fetches/pins the org rules file into the per-clone common git dir cache
-  (`promptreceipts/org-rules.json` + meta; not committed). Org fetch/verify
+  (`promptpacket/org-rules.json` + meta; not committed). Org fetch/verify
   failures print a loud `ORG REDACTION RULES ARE NOT IN FORCE` warning and stay
   warn-only; `--dry-run` plans the fetch without fetching/writing. See
   [docs/redaction-rules.md](docs/redaction-rules.md).
 - **Behavior settings and org policy:** validates committed
-  `.promptreceipts.json` `settings` and optional pinned `orgPolicy` include
+  `.promptpacket.json` `settings` and optional pinned `orgPolicy` include
   strictly; applies the layered configuration (default -> repo -> machine user
   config -> org policy bounds/locks); fetches/verifies the org policy into the
-  per-clone common git dir cache (`promptreceipts/org-policy.json` + meta;
+  per-clone common git dir cache (`promptpacket/org-policy.json` + meta;
   0o600, not committed); and fails loud naming the setting/key/policy
   constraint on invalid or out-of-policy explicit overrides. Org policy failures
   warn loudly `ORG POLICY IS NOT IN FORCE` (warn-only); `--dry-run` plans the
   fetch without fetching/writing. Built-in redaction is immutable. Use
-  `promptreceipts config` to inspect effective values and source layers; see
+  `promptpacket config` to inspect effective values and source layers; see
   [docs/configuration.md](docs/configuration.md).
 
 ### What init still will automate
 
 Unimplemented parts are reported by `init` itself:
 
-- **Wrapper / pin:** Node repos add an exact `promptreceipts` dev dependency
-  (`npm install --save-dev --save-exact promptreceipts@<version>`); Python repos
-  pin `promptreceipts==<version>` in their dependency manifest; other repos
-  record the version in `.promptreceipts.json` and fetch the verified binary.
+- **Wrapper / pin:** Node repos add an exact `promptpacket` dev dependency
+  (`npm install --save-dev --save-exact promptpacket@<version>`); Python repos
+  pin `promptpacket==<version>` in their dependency manifest; other repos
+  record the version in `.promptpacket.json` and fetch the verified binary.
   `--ecosystem` remains rejected as not implemented yet.
 - **Repository config pin fields:** `version`, `ecosystem` and `harnesses` in
-  `.promptreceipts.json` (currently `init` manages `reviewSkill` and
+  `.promptpacket.json` (currently `init` manages `reviewSkill` and
   `publicRepoAcknowledgment`, validates the optional `orgRules` and `orgPolicy`
-  includes, validates the separate committed `.promptreceipts-rules.json` repo
+  includes, validates the separate committed `.promptpacket-rules.json` repo
   rules file and preserves any other fields present). See
   [docs/redaction-rules.md](docs/redaction-rules.md) for the custom redaction
   layers.
 
 ### Public-repository lock
 
-promptreceipts stores redacted prompts in the repository's git notes. On a
+PromptPacket stores redacted prompts in the repository's git notes. On a
 public repository — or whenever visibility cannot be determined (unknown is
 treated as public) — `init` stops before applying any change and requires a
 deliberate, explicitly typed acknowledgment matching the displayed repository
 name:
 
 ```bash
-promptreceipts init --accept-public-repo owner/repo      # GitHub owner/repo
-promptreceipts init --accept-public-repo=owner/repo      # equivalent = form
-promptreceipts init --accept-public-repo "project/repo"  # Azure DevOps project/repo
-promptreceipts init --accept-public-repo my-repo-dir     # no/unknown remote: directory basename
+promptpacket init --accept-public-repo owner/repo      # GitHub owner/repo
+promptpacket init --accept-public-repo=owner/repo      # equivalent = form
+promptpacket init --accept-public-repo "project/repo"  # Azure DevOps project/repo
+promptpacket init --accept-public-repo my-repo-dir     # no/unknown remote: directory basename
 ```
 
 - **Risk statement:** "This is a public repository (or its visibility could not
@@ -1088,7 +1088,7 @@ promptreceipts init --accept-public-repo my-repo-dir     # no/unknown remote: di
 - **Private repository:** a detectable private repository proceeds without the
   flag and records no acknowledgment.
 - **Accepted acknowledgment:** accepting writes a top-level
-  `publicRepoAcknowledgment` object to committed `.promptreceipts.json`
+  `publicRepoAcknowledgment` object to committed `.promptpacket.json`
   (`"acknowledged": true`, `"repository"` and the risk statement above),
   preserving other fields. A valid committed acknowledgment lets later `init`
   runs on the same public/unknown repository proceed without repeating the flag.
@@ -1108,15 +1108,15 @@ commands remain valid equivalents:
 
 ```bash
 # Fetch and push the prompts notes ref explicitly (notes do not travel by default).
-git config --add remote.origin.fetch "+refs/notes/promptreceipts:refs/notes/promptreceipts"
+git config --add remote.origin.fetch "+refs/notes/promptpacket:refs/notes/promptpacket"
 
 # Follow rewritten commits (amend/rebase) so notes stay attached and local
 # squash concatenates multiple notes on one commit.
-git config notes.rewriteRef refs/notes/promptreceipts
+git config notes.rewriteRef refs/notes/promptpacket
 git config notes.rewriteMode concatenate
 
 # Push the notes ref explicitly (`init`'s pre-push helper does this alongside normal pushes).
-git push origin refs/notes/promptreceipts:refs/notes/promptreceipts
+git push origin refs/notes/promptpacket:refs/notes/promptpacket
 ```
 
 What `init` automates now is listed under

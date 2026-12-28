@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Spoonsk/promptreceipts/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/logschema"
 )
 
 func syntheticOID(digit string) string {

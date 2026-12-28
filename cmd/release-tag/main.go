@@ -8,7 +8,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/Spoonsk/promptreceipts/internal/version"
+	"github.com/Spoonsk/promptpacket/internal/version"
 )
 
 func main() {

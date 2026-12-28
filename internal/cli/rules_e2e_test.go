@@ -38,7 +38,7 @@ type rulesTestJSONReport struct {
 func TestE2ERulesTestTextJSONAndFlags(t *testing.T) {
 	env := newE2EEnv(t)
 	dir := t.TempDir()
-	rules := `{"schemaVersion":"promptreceipts-rules/0.1","rules":[` +
+	rules := `{"schemaVersion":"promptpacket-rules/0.1","rules":[` +
 		`{"id":"acme-internal-token","pattern":"ACME_[A-Za-z0-9]{16,}","type":"token"},` +
 		`{"id":"token-probe-rule","pattern":"token-probe-[A-Za-z0-9-]+","type":"credential"},` +
 		`{"id":"never-matches","pattern":"NEVERMATCH_[0-9]{8}","type":"secret"}]}`
@@ -59,7 +59,7 @@ func TestE2ERulesTestTextJSONAndFlags(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
-		"promptreceipts rules test: 3 rule(s), 2 sample(s)",
+		"promptpacket rules test: 3 rule(s), 2 sample(s)",
 		"sample 1: 3 placeholder(s) (api-key=1, credential=1, token=1)",
 		"rule acme-internal-token: matches=1",
 		"rule token-probe-rule: matches=1",
@@ -90,7 +90,7 @@ func TestE2ERulesTestTextJSONAndFlags(t *testing.T) {
 	if err := json.Unmarshal([]byte(jsonRes.stdout), &report); err != nil {
 		t.Fatalf("json output invalid: %v\n%s", err, jsonRes.stdout)
 	}
-	if report.SchemaVersion != "promptreceipts-rules-test/0.1" || report.Rules != 3 || report.Samples != 2 {
+	if report.SchemaVersion != "promptpacket-rules-test/0.1" || report.Rules != 3 || report.Samples != 2 {
 		t.Errorf("report header = %+v", report)
 	}
 	if len(report.Results) != 2 {
@@ -126,7 +126,7 @@ func TestE2ERulesTestTextJSONAndFlags(t *testing.T) {
 func TestE2ERulesTestInvalidInputsExitCodes(t *testing.T) {
 	env := newE2EEnv(t)
 	dir := t.TempDir()
-	goodRules := writeE2EFile(t, dir, "good.json", `{"schemaVersion":"promptreceipts-rules/0.1","rules":[{"id":"acme","pattern":"ACME_[A-Za-z0-9]{16,}","type":"token"}]}`)
+	goodRules := writeE2EFile(t, dir, "good.json", `{"schemaVersion":"promptpacket-rules/0.1","rules":[{"id":"acme","pattern":"ACME_[A-Za-z0-9]{16,}","type":"token"}]}`)
 	goodSamples := writeE2EFile(t, dir, "samples.txt", "Use ACME_FAKEFAKEFAKEFAKEFAKE\n")
 
 	// Usage errors exit 2.
@@ -148,7 +148,7 @@ func TestE2ERulesTestInvalidInputsExitCodes(t *testing.T) {
 
 	// Invalid rules file: exit 1, value-free error, no sample echo.
 	patternMarker := "SYNTHETIC_BAD_PATTERN_MARKER_["
-	badRules := writeE2EFile(t, dir, "bad.json", `{"schemaVersion":"promptreceipts-rules/0.1","rules":[{"id":"bad-regex","pattern":"`+patternMarker+`","type":"token"}]}`)
+	badRules := writeE2EFile(t, dir, "bad.json", `{"schemaVersion":"promptpacket-rules/0.1","rules":[{"id":"bad-regex","pattern":"`+patternMarker+`","type":"token"}]}`)
 	res := runCmdE2E(t, e2eBinary, dir, env, nil, "rules", "test", badRules, goodSamples)
 	if res.code != 1 || res.stdout != "" {
 		t.Errorf("invalid rules = code %d stdout %q stderr %q, want exit 1 with empty stdout", res.code, res.stdout, res.stderr)
@@ -167,9 +167,9 @@ func TestE2ERulesTestInvalidInputsExitCodes(t *testing.T) {
 		want   string
 		forbid []string
 	}{
-		{"duplicate root key", `{"schemaVersion":"promptreceipts-rules/0.1","MARKER_CLI_DUP":1,"MARKER_CLI_DUP":2,"rules":[]}`, "duplicate JSON object key", []string{"MARKER_CLI_DUP"}},
-		{"unknown field", `{"schemaVersion":"promptreceipts-rules/0.1","rules":[],"MARKER_CLI_FIELD":1}`, "unknown field", []string{"MARKER_CLI_FIELD"}},
-		{"unknown type", `{"schemaVersion":"promptreceipts-rules/0.1","rules":[{"id":"acme","pattern":"ACME_[A-Za-z0-9]{16,}","type":"MARKER_CLI_TYPE"}]}`, "unknown placeholder type", []string{"MARKER_CLI_TYPE"}},
+		{"duplicate root key", `{"schemaVersion":"promptpacket-rules/0.1","MARKER_CLI_DUP":1,"MARKER_CLI_DUP":2,"rules":[]}`, "duplicate JSON object key", []string{"MARKER_CLI_DUP"}},
+		{"unknown field", `{"schemaVersion":"promptpacket-rules/0.1","rules":[],"MARKER_CLI_FIELD":1}`, "unknown field", []string{"MARKER_CLI_FIELD"}},
+		{"unknown type", `{"schemaVersion":"promptpacket-rules/0.1","rules":[{"id":"acme","pattern":"ACME_[A-Za-z0-9]{16,}","type":"MARKER_CLI_TYPE"}]}`, "unknown placeholder type", []string{"MARKER_CLI_TYPE"}},
 	} {
 		path := writeE2EFile(t, dir, tc.name+".json", tc.body)
 		res := runCmdE2E(t, e2eBinary, dir, env, nil, "rules", "test", path, goodSamples)
@@ -187,7 +187,7 @@ func TestE2ERulesTestInvalidInputsExitCodes(t *testing.T) {
 	}
 
 	// Match-everything rule rejected at rules test (exit 1).
-	matchAll := writeE2EFile(t, dir, "matchall.json", `{"schemaVersion":"promptreceipts-rules/0.1","rules":[{"id":"broad","pattern":".+","type":"token"}]}`)
+	matchAll := writeE2EFile(t, dir, "matchall.json", `{"schemaVersion":"promptpacket-rules/0.1","rules":[{"id":"broad","pattern":".+","type":"token"}]}`)
 	res = runCmdE2E(t, e2eBinary, dir, env, nil, "rules", "test", matchAll, goodSamples)
 	if res.code != 1 || !strings.Contains(res.stderr, "match-everything") {
 		t.Errorf("match-everything = code %d stderr %q, want exit 1 match-everything error", res.code, res.stderr)
@@ -221,20 +221,20 @@ func TestE2ERulesTestDoesNotAutoLoadRepoOrgOrEnvLayers(t *testing.T) {
 	env := newE2EEnv(t)
 	dir := t.TempDir()
 	suppliedRules := writeE2EFile(t, dir, "supplied.json",
-		`{"schemaVersion":"promptreceipts-rules/0.1","rules":[{"id":"acme-internal-token","pattern":"ACME_[A-Za-z0-9]{16,}","type":"token"}]}`)
+		`{"schemaVersion":"promptpacket-rules/0.1","rules":[{"id":"acme-internal-token","pattern":"ACME_[A-Za-z0-9]{16,}","type":"token"}]}`)
 	// Repo rules layer present in cwd (must not be auto-loaded).
-	writeE2EFile(t, dir, ".promptreceipts-rules.json",
-		`{"schemaVersion":"promptreceipts-rules/0.1","rules":[{"id":"repo-auto-rule","pattern":"repo-probe-[a-z]+","type":"secret"}]}`)
+	writeE2EFile(t, dir, ".promptpacket-rules.json",
+		`{"schemaVersion":"promptpacket-rules/0.1","rules":[{"id":"repo-auto-rule","pattern":"repo-probe-[a-z]+","type":"secret"}]}`)
 	// Org config pointer present in cwd (must not be auto-loaded).
-	writeE2EFile(t, dir, ".promptreceipts.json",
+	writeE2EFile(t, dir, ".promptpacket.json",
 		`{"orgRules":{"source":"file:///synthetic/org.git","path":"rules.json","commit":"`+strings.Repeat("a", 40)+`","sha256":"sha256:`+strings.Repeat("b", 64)+`"}}`)
 	// Local env override present (must not be auto-loaded by rules test).
 	envRules := writeE2EFile(t, dir, "env-rules.json",
-		`{"schemaVersion":"promptreceipts-rules/0.1","rules":[{"id":"env-auto-rule","pattern":"local-probe-[a-z]+","type":"password"}]}`)
+		`{"schemaVersion":"promptpacket-rules/0.1","rules":[{"id":"env-auto-rule","pattern":"local-probe-[a-z]+","type":"password"}]}`)
 	samplesPath := writeE2EFile(t, dir, "samples.txt",
 		"Use ACME_FAKEFAKEFAKEFAKEFAKE repo-probe-aaaa local-probe-bbbb sk-CORPUSfakekey000000000000000000000000\n")
 
-	res := runCmdE2E(t, e2eBinary, dir, withEnv(env, "PROMPTRECEIPTS_RULES_FILE="+envRules), nil,
+	res := runCmdE2E(t, e2eBinary, dir, withEnv(env, "PROMPTPACKET_RULES_FILE="+envRules), nil,
 		"rules", "test", suppliedRules, samplesPath, "--json")
 	if res.code != 0 || res.stderr != "" {
 		t.Fatalf("rules test = code %d stderr %q stdout %s", res.code, res.stderr, res.stdout)

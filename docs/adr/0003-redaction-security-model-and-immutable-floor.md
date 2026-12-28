@@ -82,17 +82,17 @@ mechanics live in [redaction-rules.md](../redaction-rules.md),
   policy. Overlaps always resolve in favour of built-ins, and custom matches
   never span or mangle an existing placeholder.
 - Custom layers are **additive only**, applied after built-ins in this order:
-  1. committed repo rules at the repository root, `.promptreceipts-rules.json`;
+  1. committed repo rules at the repository root, `.promptpacket-rules.json`;
   2. an org rules include declared by a committed pointer `orgRules` in
-     `.promptreceipts.json` (`source`, repo-relative `path`, full 40-hex
+     `.promptpacket.json` (`source`, repo-relative `path`, full 40-hex
      `commit`, `sha256:<64 hex>`), fetched and verified by `init` into a
      per-clone common-git-dir cache;
-  3. a local debugging-only `PROMPTRECEIPTS_RULES_FILE` override.
-- Rules files are strict declarative JSON (`promptreceipts-rules/0.1`): unknown
+  3. a local debugging-only `PROMPTPACKET_RULES_FILE` override.
+- Rules files are strict declarative JSON (`promptpacket-rules/0.1`): unknown
   fields and duplicate keys are rejected, size/rule/pattern limits are bounded,
   patterns are Go RE2 and reject empty matches, validation probes reject
   match-everything rules (match-nothing is advisory), and
-  `promptreceipts rules test` validates a file.
+  `promptpacket rules test` validates a file.
 - Org rules are pinned and content-addressed: full commit and exact-file sha256
   are verified on fetch and at runtime, credentials/userinfo/query/fragment and
   remote-helper forms are rejected in `source`, and the fetch uses the

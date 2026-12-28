@@ -1,9 +1,9 @@
-// Package setup implements the repository wiring done by `promptreceipts
+// Package setup implements the repository wiring done by `promptpacket
 // init`: per-clone git-notes configuration (notes fetch refspec, rewrite
 // ref/mode), warn-only hook installation, the public-repository lock
 // (best-effort visibility detection and typed acknowledgment), committed
 // reviewSkill/publicRepoAcknowledgment config and version-stamped review-skill
-// installation. It also implements the read-only `promptreceipts doctor`
+// installation. It also implements the read-only `promptpacket doctor`
 // diagnostics and their safe, reversible hook/git-notes repairs. Wrapper/pin
 // installation remains planned.
 package setup
@@ -18,19 +18,19 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Spoonsk/promptreceipts/internal/config"
-	"github.com/Spoonsk/promptreceipts/internal/gitutil"
-	"github.com/Spoonsk/promptreceipts/internal/redaction"
-	"github.com/Spoonsk/promptreceipts/internal/rulelayers"
-	"github.com/Spoonsk/promptreceipts/internal/skill"
-	"github.com/Spoonsk/promptreceipts/internal/version"
+	"github.com/Spoonsk/promptpacket/internal/config"
+	"github.com/Spoonsk/promptpacket/internal/gitutil"
+	"github.com/Spoonsk/promptpacket/internal/redaction"
+	"github.com/Spoonsk/promptpacket/internal/rulelayers"
+	"github.com/Spoonsk/promptpacket/internal/skill"
+	"github.com/Spoonsk/promptpacket/internal/version"
 )
 
 const (
-	hooksSentinelPrefix = "# promptreceipts-managed-hook"
-	hooksSentinelLine   = hooksSentinelPrefix + ": installed by `promptreceipts init`; re-run init to update. Do not edit."
+	hooksSentinelPrefix = "# promptpacket-managed-hook"
+	hooksSentinelLine   = hooksSentinelPrefix + ": installed by `promptpacket init`; re-run init to update. Do not edit."
 
-	notesRef          = "refs/notes/promptreceipts"
+	notesRef          = "refs/notes/promptpacket"
 	notesFetchRefspec = "+" + notesRef + ":" + notesRef
 	notesRewriteRef   = notesRef
 	notesRewriteMode  = "concatenate"
@@ -41,7 +41,7 @@ type Options struct {
 	Remote           string
 	DryRun           bool
 	Executable       string // binary path embedded in hook shims; defaults to os.Executable()
-	NoReviewSkill    bool   // opt out of review-skill installation; recorded in .promptreceipts.json
+	NoReviewSkill    bool   // opt out of review-skill installation; recorded in .promptpacket.json
 	ReviewSkill      bool   // explicitly re-enable/install the review skill, overriding an opt-out
 	Version          string // product version stamped into the skill; defaults to version.Version
 	AcceptPublicRepo string // explicit typed acknowledgment matching the displayed repository name
@@ -74,7 +74,7 @@ func (e *PublicRepoGateError) Error() string {
 	}
 	b.WriteString(PublicRepoRiskStatement + "\n")
 	fmt.Fprintf(&b, "Expected repository name: %s\n", e.Repository)
-	fmt.Fprintf(&b, "To proceed, re-run with: promptreceipts init --accept-public-repo %q", e.Repository)
+	fmt.Fprintf(&b, "To proceed, re-run with: promptpacket init --accept-public-repo %q", e.Repository)
 	return b.String()
 }
 
@@ -127,16 +127,16 @@ func shimContent(hookPath, binPath, hookName, invokeFmt string) string {
 	var b strings.Builder
 	b.WriteString("#!/bin/sh\n")
 	b.WriteString(hooksSentinelLine + "\n")
-	b.WriteString("# Existing hooks are preserved as <hook>.pre-promptreceipts* and chained; failures are warn-only.\n")
+	b.WriteString("# Existing hooks are preserved as <hook>.pre-promptpacket* and chained; failures are warn-only.\n")
 	b.WriteString("hook_path=" + shQuote(hookPath) + "\n")
-	b.WriteString("for prev in \"$hook_path.pre-promptreceipts\" \"$hook_path\".pre-promptreceipts.*; do\n")
+	b.WriteString("for prev in \"$hook_path.pre-promptpacket\" \"$hook_path\".pre-promptpacket.*; do\n")
 	b.WriteString("  if [ -f \"$prev\" ] && [ -x \"$prev\" ]; then\n")
 	b.WriteString("    \"$prev\" \"$@\" || true\n")
 	b.WriteString("  fi\n")
 	b.WriteString("done\n")
 	b.WriteString("bin=" + shQuote(binPath) + "\n")
 	b.WriteString("if [ ! -x \"$bin\" ]; then\n")
-	b.WriteString("  echo \"promptreceipts: warning: hook binary not found at $bin; prompt log not processed (re-run promptreceipts init)\" >&2\n")
+	b.WriteString("  echo \"promptpacket: warning: hook binary not found at $bin; prompt log not processed (re-run promptpacket init)\" >&2\n")
 	b.WriteString("  exit 0\n")
 	b.WriteString("fi\n")
 	b.WriteString("\"$bin\" hook " + hookName + invokeFmt + " || true\n")
@@ -154,7 +154,7 @@ func isManagedHook(content []byte) bool {
 	if len(lines) < 3 || lines[0] != "#!/bin/sh" || lines[1] != hooksSentinelLine {
 		return false
 	}
-	if !strings.HasPrefix(lines[2], "# Existing hooks are preserved as <hook>.pre-promptreceipts* and chained") {
+	if !strings.HasPrefix(lines[2], "# Existing hooks are preserved as <hook>.pre-promptpacket* and chained") {
 		return false
 	}
 	return strings.Contains(normalized, "\nhook_path=") &&
@@ -192,7 +192,7 @@ func resolveRemote(r gitutil.Repo, requested string) (remote string, warnings []
 	if remoteExists(r, "origin") {
 		return "origin", nil, nil
 	}
-	return "", []string{"no git remote found; notes fetch refspec wiring skipped (add a remote and re-run promptreceipts init)"}, nil
+	return "", []string{"no git remote found; notes fetch refspec wiring skipped (add a remote and re-run promptpacket init)"}, nil
 }
 
 // isConflictingNotesRefspec reports whether a fetch refspec names our notes
@@ -310,10 +310,10 @@ func planHooks(r gitutil.Repo, hooksDir, binPath string) ([]plannedAction, error
 			return nil, readErr
 		}
 		if exists && !isManagedHook(content) {
-			backupPath := hookPath + ".pre-promptreceipts"
+			backupPath := hookPath + ".pre-promptpacket"
 			if _, err := os.Stat(backupPath); err == nil {
 				for n := 2; ; n++ {
-					candidate := hookPath + ".pre-promptreceipts." + strconv.Itoa(n)
+					candidate := hookPath + ".pre-promptpacket." + strconv.Itoa(n)
 					if _, err := os.Stat(candidate); errors.Is(err, os.ErrNotExist) {
 						backupPath = candidate
 						break
@@ -499,9 +499,9 @@ func Init(r gitutil.Repo, opts Options) (Result, error) {
 			res.Warnings = append(res.Warnings, pre.Warnings...)
 		case opts.DryRun:
 			eff = pre
-			policyDryRunDesc = fmt.Sprintf("fetch org policy from %s (path %s, commit %s) into git-common-dir promptreceipts/%s", pointer.Source, pointer.Path, pointer.Commit, rulelayers.OrgPolicyCachePolicyName)
+			policyDryRunDesc = fmt.Sprintf("fetch org policy from %s (path %s, commit %s) into git-common-dir promptpacket/%s", pointer.Source, pointer.Path, pointer.Commit, rulelayers.OrgPolicyCachePolicyName)
 		default:
-			desc := fmt.Sprintf("fetch org policy from %s (path %s, commit %s) into git-common-dir promptreceipts/%s", pointer.Source, pointer.Path, pointer.Commit, rulelayers.OrgPolicyCachePolicyName)
+			desc := fmt.Sprintf("fetch org policy from %s (path %s, commit %s) into git-common-dir promptpacket/%s", pointer.Source, pointer.Path, pointer.Commit, rulelayers.OrgPolicyCachePolicyName)
 			fetchSeconds := pre.Int(config.SettingOrgRulesFetchTimeoutSeconds)
 			if fetchSeconds <= 0 {
 				fetchSeconds = config.DefaultInt(config.SettingOrgRulesFetchTimeoutSeconds)
@@ -613,7 +613,7 @@ func Init(r gitutil.Repo, opts Options) (Result, error) {
 			}
 		} else {
 			var fetchedSet *redaction.RuleSet
-			desc := fmt.Sprintf("fetch org redaction rules from %s (path %s, commit %s) into git-common-dir promptreceipts/%s", pointer.Source, pointer.Path, pointer.Commit, rulelayers.OrgRulesCacheRulesName)
+			desc := fmt.Sprintf("fetch org redaction rules from %s (path %s, commit %s) into git-common-dir promptpacket/%s", pointer.Source, pointer.Path, pointer.Commit, rulelayers.OrgRulesCacheRulesName)
 			actions = append(actions, plannedAction{
 				description: desc,
 				warnOnly:    true,

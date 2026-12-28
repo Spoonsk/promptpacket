@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Spoonsk/promptreceipts/internal/config"
-	"github.com/Spoonsk/promptreceipts/internal/gitutil"
-	"github.com/Spoonsk/promptreceipts/internal/rulelayers"
-	"github.com/Spoonsk/promptreceipts/internal/skill"
+	"github.com/Spoonsk/promptpacket/internal/config"
+	"github.com/Spoonsk/promptpacket/internal/gitutil"
+	"github.com/Spoonsk/promptpacket/internal/rulelayers"
+	"github.com/Spoonsk/promptpacket/internal/skill"
 )
 
 func setupPolicySHA(data []byte) string {
@@ -77,8 +77,8 @@ func TestInitFetchesAndPinsOrgPolicyIntoCache(t *testing.T) {
 	}
 	common := repo.CommonGitDir()
 	policyPath, metaPath := rulelayers.PolicyCachePaths(common)
-	if !strings.Contains(filepath.ToSlash(policyPath), "/promptreceipts/"+rulelayers.OrgPolicyCachePolicyName) {
-		t.Errorf("policy cache path = %s, want under git-common-dir promptreceipts/", policyPath)
+	if !strings.Contains(filepath.ToSlash(policyPath), "/promptpacket/"+rulelayers.OrgPolicyCachePolicyName) {
+		t.Errorf("policy cache path = %s, want under git-common-dir promptpacket/", policyPath)
 	}
 	got, err := os.ReadFile(policyPath)
 	if err != nil {
@@ -315,7 +315,7 @@ func TestInitOrgPolicyFailuresWarnLoudlyAndLeaveNoCache(t *testing.T) {
 		}
 		exe := setupTestExe(t)
 		writeSetupFile(t, workDir, repoConfigFile, orgPolicyConfigJSON(source, rel, commit, sha))
-		if err := os.WriteFile(filepath.Join(gitDir, "promptreceipts"), []byte("blocker"), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(gitDir, "promptpacket"), []byte("blocker"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		res, err := Init(repo, Options{Executable: exe, Version: "v0.1.0", VisibilityDetector: staticVisibility(VisibilityPrivate)})

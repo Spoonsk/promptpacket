@@ -57,12 +57,12 @@ jobs:
             if [ "$goos" = "windows" ]; then
               ext=".exe"
             fi
-            out="dist/promptreceipts_${TAG}_${goos}_${goarch}${ext}"
+            out="dist/promptpacket_${TAG}_${goos}_${goarch}${ext}"
             echo "Building ${out}"
             CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
               go build -trimpath \
-                -ldflags "-s -w -X github.com/Spoonsk/promptreceipts/internal/version.Version=${TAG}" \
-                -o "$out" ./cmd/promptreceipts
+                -ldflags "-s -w -X github.com/Spoonsk/promptpacket/internal/version.Version=${TAG}" \
+                -o "$out" ./cmd/promptpacket
           done
 
       - name: Verify artifacts and smoke test host binary
@@ -70,12 +70,12 @@ jobs:
         run: |
           set -euo pipefail
           expected=(
-            "dist/promptreceipts_${TAG}_linux_amd64"
-            "dist/promptreceipts_${TAG}_linux_arm64"
-            "dist/promptreceipts_${TAG}_darwin_amd64"
-            "dist/promptreceipts_${TAG}_darwin_arm64"
-            "dist/promptreceipts_${TAG}_windows_amd64.exe"
-            "dist/promptreceipts_${TAG}_windows_arm64.exe"
+            "dist/promptpacket_${TAG}_linux_amd64"
+            "dist/promptpacket_${TAG}_linux_arm64"
+            "dist/promptpacket_${TAG}_darwin_amd64"
+            "dist/promptpacket_${TAG}_darwin_arm64"
+            "dist/promptpacket_${TAG}_windows_amd64.exe"
+            "dist/promptpacket_${TAG}_windows_arm64.exe"
           )
           for artifact in "${expected[@]}"; do
             if [ ! -f "$artifact" ]; then
@@ -83,16 +83,16 @@ jobs:
               exit 1
             fi
           done
-          count="$(find dist -maxdepth 1 -type f -name 'promptreceipts_*' | wc -l)"
+          count="$(find dist -maxdepth 1 -type f -name 'promptpacket_*' | wc -l)"
           if [ "$count" -ne 6 ]; then
             echo "expected 6 release binaries, found $count" >&2
             exit 1
           fi
 
-          host_binary="dist/promptreceipts_${TAG}_linux_amd64"
+          host_binary="dist/promptpacket_${TAG}_linux_amd64"
           chmod +x "$host_binary"
           version_output="$("$host_binary" --version)"
-          expected_version="promptreceipts ${TAG}"
+          expected_version="promptpacket ${TAG}"
           if [ "$version_output" != "$expected_version" ]; then
             echo "version mismatch for ${host_binary}: got '$version_output', want '$expected_version'" >&2
             exit 1
@@ -105,12 +105,12 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          count="$(find . -maxdepth 1 -type f -name 'promptreceipts_*' | wc -l)"
+          count="$(find . -maxdepth 1 -type f -name 'promptpacket_*' | wc -l)"
           if [ "$count" -ne 6 ]; then
             echo "expected 6 release binaries for checksums, found $count" >&2
             exit 1
           fi
-          mapfile -t binaries < <(find . -maxdepth 1 -type f -name 'promptreceipts_*' -printf '%f\n' | LC_ALL=C sort)
+          mapfile -t binaries < <(find . -maxdepth 1 -type f -name 'promptpacket_*' -printf '%f\n' | LC_ALL=C sort)
           LC_ALL=C sha256sum --text "${binaries[@]}" > SHA256SUMS
           cat SHA256SUMS
           sha256sum -c SHA256SUMS
@@ -123,12 +123,12 @@ jobs:
         run: |
           set -euo pipefail
           assets=(
-            "dist/promptreceipts_${TAG}_linux_amd64"
-            "dist/promptreceipts_${TAG}_linux_arm64"
-            "dist/promptreceipts_${TAG}_darwin_amd64"
-            "dist/promptreceipts_${TAG}_darwin_arm64"
-            "dist/promptreceipts_${TAG}_windows_amd64.exe"
-            "dist/promptreceipts_${TAG}_windows_arm64.exe"
+            "dist/promptpacket_${TAG}_linux_amd64"
+            "dist/promptpacket_${TAG}_linux_arm64"
+            "dist/promptpacket_${TAG}_darwin_amd64"
+            "dist/promptpacket_${TAG}_darwin_arm64"
+            "dist/promptpacket_${TAG}_windows_amd64.exe"
+            "dist/promptpacket_${TAG}_windows_arm64.exe"
             "dist/SHA256SUMS"
           )
           for asset in "${assets[@]}"; do
@@ -158,12 +158,12 @@ jobs:
 
           expected="$(
             printf '%s\n' \
-              "promptreceipts_${TAG}_linux_amd64" \
-              "promptreceipts_${TAG}_linux_arm64" \
-              "promptreceipts_${TAG}_darwin_amd64" \
-              "promptreceipts_${TAG}_darwin_arm64" \
-              "promptreceipts_${TAG}_windows_amd64.exe" \
-              "promptreceipts_${TAG}_windows_arm64.exe" \
+              "promptpacket_${TAG}_linux_amd64" \
+              "promptpacket_${TAG}_linux_arm64" \
+              "promptpacket_${TAG}_darwin_amd64" \
+              "promptpacket_${TAG}_darwin_arm64" \
+              "promptpacket_${TAG}_windows_amd64.exe" \
+              "promptpacket_${TAG}_windows_arm64.exe" \
               "SHA256SUMS" | LC_ALL=C sort
           )"
           actual="$(gh release view "$TAG" --repo "$GH_REPO" --json assets --jq '.assets[].name' | LC_ALL=C sort)"

@@ -1,5 +1,5 @@
 // Package extract implements the deterministic extractor: it reads the
-// promptreceipts notes for a commit range, flattens containers, orders and
+// promptpacket notes for a commit range, flattens containers, orders and
 // deduplicates entries, and reports whether the prompt log is missing, empty
 // or present.
 package extract
@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/Spoonsk/promptreceipts/internal/gitutil"
-	"github.com/Spoonsk/promptreceipts/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/gitutil"
+	"github.com/Spoonsk/promptpacket/internal/logschema"
 )
 
 // Extract states. A missing log (no note on any commit in the range) is
@@ -91,12 +91,12 @@ func ForRange(r gitutil.Repo, spec string) (Result, error) {
 		res.NotesFound++
 		entries, err := logschema.ParseStream(body)
 		if err != nil {
-			return Result{}, fmt.Errorf("note for commit %s is not a valid promptreceipts log container", shortSHA(commit))
+			return Result{}, fmt.Errorf("note for commit %s is not a valid promptpacket log container", shortSHA(commit))
 		}
 		short := shortSHA(commit)
 		for _, e := range entries {
 			if !logschema.IsSupportedSchemaVersion(e.SchemaVersion) {
-				res.Warnings = append(res.Warnings, fmt.Sprintf("commit %s: entry schemaVersion is not a supported promptreceipts log schema version (%s or %s); rendering recognised fields only", short, logschema.LegacySchemaVersion, logschema.SchemaVersion))
+				res.Warnings = append(res.Warnings, fmt.Sprintf("commit %s: entry schemaVersion is not a supported promptpacket log schema version (%s or %s); rendering recognised fields only", short, logschema.LegacySchemaVersion, logschema.SchemaVersion))
 			}
 			all = append(all, e)
 		}

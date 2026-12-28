@@ -4,7 +4,7 @@ Status: Accepted (2026-12-28)
 
 ## Context
 
-promptreceipts depends on real git behavior across versions and platforms, real
+PromptPacket depends on real git behavior across versions and platforms, real
 forge APIs (GitHub Actions/Azure DevOps) for PR-comment pipelines, redaction
 behavior that must not regress, and external credentials for a live canary. CI
 must be fast, deterministic and safe for fork PRs without secrets, while still
@@ -26,8 +26,8 @@ credential scopes, cleanup and current live status live in
    through schema validation, redaction, canonical note-container encoding and
    git-notes attachment, compared byte-for-byte with checked-in goldens for the
    note container, trailers and value-free redaction summary; a legacy
-   `promptreceipts-log/0.1` fixture pins old-log compatibility. Golden updates
-   are manual and reviewed (`PROMPTRECEIPTS_UPDATE_GOLDEN=1`), never automatic in
+   `promptpacket-log/0.1` fixture pins old-log compatibility. Golden updates
+   are manual and reviewed (`PROMPTPACKET_UPDATE_GOLDEN=1`), never automatic in
    CI. The synthetic redaction corpus (secret-bearing prompts plus near-misses)
    runs on every PR and the catch-rate report runs in CI; the trusted threshold
    is the maintainer's call, not auto-enforced; every wild miss becomes a
@@ -63,7 +63,7 @@ documented in [integration-testing.md](../integration-testing.md).
 - The workflow uses a same-repo guard, read-only main-repository permissions
   (`contents: read`), a single-run concurrency group and step timeouts.
   `pull_request_target` with secrets against untrusted fork code is never used.
-- Targets: dedicated public GitHub canary repo (`Spoonsk/promptreceipts-canary`,
+- Targets: dedicated public GitHub canary repo (`Spoonsk/promptpacket-canary`,
   synthetic fixtures only; its copy of the #7 GitHub example pipeline and pinned
   binary live there), an Azure DevOps test project with the #7 ADO example
   pipeline, and a private synthetic org-rules canary repo exercising the

@@ -8,7 +8,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/Spoonsk/promptreceipts/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/logschema"
 )
 
 // readPendingSpool reads existing pending entries from the per-worktree spool
@@ -34,7 +34,7 @@ func readPendingSpool(path string) (entries []logschema.Entry, exists bool, err 
 	}
 	entries, err = logschema.ParseStream(data)
 	if err != nil {
-		return nil, true, fmt.Errorf("pending spool is not a valid promptreceipts container: %w", err)
+		return nil, true, fmt.Errorf("pending spool is not a valid promptpacket container: %w", err)
 	}
 	for i, e := range entries {
 		if verr := logschema.ValidateEntry(e); verr != nil {

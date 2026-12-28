@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Spoonsk/promptreceipts/internal/setup"
-	"github.com/Spoonsk/promptreceipts/internal/version"
+	"github.com/Spoonsk/promptpacket/internal/setup"
+	"github.com/Spoonsk/promptpacket/internal/version"
 )
 
 func run(t *testing.T, args ...string) (code int, stdout, stderr string) {
@@ -64,7 +64,7 @@ func TestVersionOutput(t *testing.T) {
 	version.Version = "v9.8.7-test"
 	t.Cleanup(func() { version.Version = previous })
 
-	want := "promptreceipts v9.8.7-test\n"
+	want := "promptpacket v9.8.7-test\n"
 	for _, args := range [][]string{{"--version"}, {"-v"}, {"version"}} {
 		code, stdout, stderr := run(t, args...)
 		if code != 0 {
@@ -85,8 +85,8 @@ func TestDefaultVersionIsDev(t *testing.T) {
 		t.Fatalf("default version.Version = %q, want %q", version.Version, "dev")
 	}
 	code, stdout, stderr := run(t, "--version")
-	if code != 0 || stdout != "promptreceipts dev\n" || stderr != "" {
-		t.Errorf("--version = (%d, %q, %q), want (0, %q, %q)", code, stdout, stderr, "promptreceipts dev\n", "")
+	if code != 0 || stdout != "promptpacket dev\n" || stderr != "" {
+		t.Errorf("--version = (%d, %q, %q), want (0, %q, %q)", code, stdout, stderr, "promptpacket dev\n", "")
 	}
 }
 
@@ -105,7 +105,7 @@ func TestVersionRejectsInvalidInjectedVersion(t *testing.T) {
 		if !strings.Contains(stderr, "invalid product version") {
 			t.Errorf("--version with injected %q: stderr = %q, want invalid product version", bad, stderr)
 		}
-		if !strings.Contains(stderr, "promptreceipts:") {
+		if !strings.Contains(stderr, "promptpacket:") {
 			t.Errorf("--version with injected %q: stderr = %q, want binary prefix", bad, stderr)
 		}
 	}
@@ -122,10 +122,10 @@ func TestCaptureAndRedactHelpAndUsageErrors(t *testing.T) {
 			if stderr != "" {
 				t.Errorf("args %v: stderr = %q, want empty", args, stderr)
 			}
-			if !strings.Contains(stdout, "promptreceipts "+name+" — ") {
+			if !strings.Contains(stdout, "promptpacket "+name+" — ") {
 				t.Errorf("args %v: stdout missing command heading:\n%s", args, stdout)
 			}
-			if !strings.Contains(stdout, "Usage:\n  promptreceipts "+name) {
+			if !strings.Contains(stdout, "Usage:\n  promptpacket "+name) {
 				t.Errorf("args %v: stdout missing command usage:\n%s", args, stdout)
 			}
 			if strings.Contains(stdout, "Status: not implemented yet") {
@@ -193,7 +193,7 @@ func TestRedactCommandAppliesCaptureRedactionFromStdin(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &rep); err != nil {
 		t.Fatalf("redact --json output not JSON: %v\n%s", err, stdout)
 	}
-	if rep.SchemaVersion != "promptreceipts-redact/0.1" || strings.Contains(rep.Redacted, secret) || rep.Total == 0 || rep.Placeholders["api-key"] == 0 {
+	if rep.SchemaVersion != "promptpacket-redact/0.1" || strings.Contains(rep.Redacted, secret) || rep.Total == 0 || rep.Placeholders["api-key"] == 0 {
 		t.Errorf("redact --json report = %+v", rep)
 	}
 }
@@ -209,7 +209,7 @@ func TestImplementedCommandHelp(t *testing.T) {
 			if stderr != "" {
 				t.Errorf("args %v: stderr = %q, want empty", args, stderr)
 			}
-			if !strings.Contains(stdout, "promptreceipts "+name+" — ") {
+			if !strings.Contains(stdout, "promptpacket "+name+" — ") {
 				t.Errorf("args %v: stdout missing command heading:\n%s", args, stdout)
 			}
 			if !strings.Contains(stdout, "Usage:\n") {

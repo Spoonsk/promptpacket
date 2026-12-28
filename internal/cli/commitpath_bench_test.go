@@ -99,7 +99,7 @@ func TestCommitPathLatencyReport(t *testing.T) {
 				// Verify each commit attached the expected note (outside timing).
 				noteBody, ok := f.repo.note(strings.TrimSpace(f.repo.git("rev-parse", "HEAD")))
 				if !ok {
-					t.Fatalf("commit %d did not attach a promptreceipts note", i+1)
+					t.Fatalf("commit %d did not attach a promptpacket note", i+1)
 				}
 				entries := strings.Count(noteBody, `"entryId"`)
 				if entries != f.storedExpected {

@@ -1,7 +1,7 @@
-Promptreceipts-Log: promptreceipts-log/0.2
-Promptreceipts-Count: 2
-Promptreceipts-Hash: sha256:0e74dd3fbe37d76084fa47c470b6fcb13654c6ac37eb9917de5db9a7d2920da8
-Promptreceipts-Session: opencode/ses_golden_synthetic_01
-Promptreceipts-Model: Claude Sonnet 4.5
-Promptreceipts-Session: copilot/session-golden-02
-Promptreceipts-Model: copilot/auto
+PromptPacket-Log: promptpacket-log/0.2
+PromptPacket-Count: 2
+PromptPacket-Hash: sha256:39ca5e0a36a461362fd2a8c286bf8ff0aee64c3888468cee2bf27d5c8ffce371
+PromptPacket-Session: opencode/ses_golden_synthetic_01
+PromptPacket-Model: Claude Sonnet 4.5
+PromptPacket-Session: copilot/session-golden-02
+PromptPacket-Model: copilot/auto

@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Spoonsk/promptreceipts/internal/logschema"
-	"github.com/Spoonsk/promptreceipts/internal/rulelayers"
+	"github.com/Spoonsk/promptpacket/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/rulelayers"
 )
 
 func cliShaPin(data []byte) string {
@@ -53,7 +53,7 @@ func storedNoteEntries(t *testing.T, r *testRepo, commit string) []logschema.Ent
 	t.Helper()
 	body, ok := r.note(commit)
 	if !ok {
-		t.Fatalf("no promptreceipts note attached to %s", commit)
+		t.Fatalf("no promptpacket note attached to %s", commit)
 	}
 	entries, err := logschema.ParseStream([]byte(body))
 	if err != nil {
@@ -65,25 +65,25 @@ func storedNoteEntries(t *testing.T, r *testRepo, commit string) []logschema.Ent
 func TestE2EInitRepoRulesValidationStatusAndExitCode(t *testing.T) {
 	env := newE2EEnv(t)
 	r := newTestRepo(t, env)
-	writeE2EFile(t, r.dir, ".promptreceipts-rules.json",
-		`{"schemaVersion":"promptreceipts-rules/0.1","rules":[{"id":"broad","pattern":".+","type":"token"}]}`)
+	writeE2EFile(t, r.dir, ".promptpacket-rules.json",
+		`{"schemaVersion":"promptpacket-rules/0.1","rules":[{"id":"broad","pattern":".+","type":"token"}]}`)
 	res := r.cliInit()
 	if res.code != 1 || res.stdout != "" {
 		t.Fatalf("init invalid repo rules = code %d stdout %q stderr %q, want exit 1 with empty stdout", res.code, res.stdout, res.stderr)
 	}
-	if !strings.Contains(res.stderr, "committed .promptreceipts-rules.json is invalid") || !strings.Contains(res.stderr, "match-everything") {
+	if !strings.Contains(res.stderr, "committed .promptpacket-rules.json is invalid") || !strings.Contains(res.stderr, "match-everything") {
 		t.Errorf("invalid repo rules stderr missing diagnostic: %q", res.stderr)
 	}
-	if _, err := os.Stat(filepath.Join(r.dir, ".promptreceipts.json")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(r.dir, ".promptpacket.json")); !os.IsNotExist(err) {
 		t.Errorf("config written despite invalid repo rules (err=%v)", err)
 	}
 
 	// Valid repo rules: init reports status and does not warn.
 	r2 := newTestRepo(t, env)
-	writeE2EFile(t, r2.dir, ".promptreceipts-rules.json",
-		`{"schemaVersion":"promptreceipts-rules/0.1","rules":[{"id":"acme-internal-token","pattern":"ACME_[A-Za-z0-9]{16,}","type":"token"}]}`)
+	writeE2EFile(t, r2.dir, ".promptpacket-rules.json",
+		`{"schemaVersion":"promptpacket-rules/0.1","rules":[{"id":"acme-internal-token","pattern":"ACME_[A-Za-z0-9]{16,}","type":"token"}]}`)
 	res2 := r2.initWired()
-	if !strings.Contains(res2.stdout, "Redaction rules: committed .promptreceipts-rules.json valid (1 rule(s))") {
+	if !strings.Contains(res2.stdout, "Redaction rules: committed .promptpacket-rules.json valid (1 rule(s))") {
 		t.Errorf("init status missing repo rules line:\n%s", res2.stdout)
 	}
 	if !strings.Contains(res2.stdout, "Org rules: not configured") {
@@ -97,8 +97,8 @@ func TestE2EInitRepoRulesValidationStatusAndExitCode(t *testing.T) {
 func TestE2ERepoRulesLayerAppliedInHookCommitAndIdempotent(t *testing.T) {
 	env := newE2EEnv(t)
 	r := newTestRepo(t, env)
-	writeE2EFile(t, r.dir, ".promptreceipts-rules.json",
-		`{"schemaVersion":"promptreceipts-rules/0.1","rules":[{"id":"acme-internal-token","pattern":"ACME_[A-Za-z0-9]{16,}","type":"token"}]}`)
+	writeE2EFile(t, r.dir, ".promptpacket-rules.json",
+		`{"schemaVersion":"promptpacket-rules/0.1","rules":[{"id":"acme-internal-token","pattern":"ACME_[A-Za-z0-9]{16,}","type":"token"}]}`)
 	r.initWired()
 	prompt := "Use ACME_FAKEFAKEFAKEFAKEFAKE and sk-CORPUSfakekey000000000000000000000000 for the call"
 	r.writePending(e2eEntry("e1", "opencode", "ses_rules", 1, prompt, "Claude Sonnet", "4.5", "claude-sonnet-4-5-20250929"))
@@ -138,10 +138,10 @@ func TestE2ERepoRulesLayerAppliedInHookCommitAndIdempotent(t *testing.T) {
 
 func TestE2EOrgRulesIncludeAppliedAtInitAndFailureWarnsInHook(t *testing.T) {
 	env := newE2EEnv(t)
-	fixtureContent := `{"schemaVersion":"promptreceipts-rules/0.1","rules":[{"id":"org-acme-token","pattern":"ACME_[A-Za-z0-9]{16,}","type":"token"}]}`
+	fixtureContent := `{"schemaVersion":"promptpacket-rules/0.1","rules":[{"id":"org-acme-token","pattern":"ACME_[A-Za-z0-9]{16,}","type":"token"}]}`
 	source, rel, commit, sha := cliOrgFixture(t, env, fixtureContent)
 	r := newTestRepo(t, env)
-	r.writeFile(".promptreceipts.json", cliOrgConfig(source, rel, commit, sha))
+	r.writeFile(".promptpacket.json", cliOrgConfig(source, rel, commit, sha))
 
 	initRes := r.initWired()
 	if initRes.code != 0 {
@@ -153,8 +153,8 @@ func TestE2EOrgRulesIncludeAppliedAtInitAndFailureWarnsInHook(t *testing.T) {
 	if initRes.stderr != "" && strings.Contains(initRes.stderr, "ORG REDACTION RULES ARE NOT IN FORCE") {
 		t.Errorf("successful org fetch warned: %q", initRes.stderr)
 	}
-	cachePath := filepath.Join(r.gitDir(), "promptreceipts", "org-rules.json")
-	metaPath := filepath.Join(r.gitDir(), "promptreceipts", "org-rules.meta.json")
+	cachePath := filepath.Join(r.gitDir(), "promptpacket", "org-rules.json")
+	metaPath := filepath.Join(r.gitDir(), "promptpacket", "org-rules.meta.json")
 	cached, err := os.ReadFile(cachePath)
 	if err != nil {
 		t.Fatalf("org cache not written: %v", err)
@@ -216,7 +216,7 @@ func TestE2EOrgRulesIncludeAppliedAtInitAndFailureWarnsInHook(t *testing.T) {
 		t.Fatalf("WriteOrgCache: %v", err)
 	}
 	staleCommit := strings.Repeat("d", 40)
-	r.writeFile(".promptreceipts.json", cliOrgConfig(source, rel, staleCommit, sha))
+	r.writeFile(".promptpacket.json", cliOrgConfig(source, rel, staleCommit, sha))
 	r.writePending(e2eEntry("e3", "opencode", "ses_org", 3, prompt, "Claude Sonnet", "4.5", "claude-sonnet-4-5-20250929"))
 	sha3, commitRes3 := r.commitRes("feat: stale org pin", map[string]string{"app.txt": "three\n"})
 	if commitRes3.code != 0 {
@@ -239,7 +239,7 @@ func TestE2EOrgRulesIncludeAppliedAtInitAndFailureWarnsInHook(t *testing.T) {
 
 func TestE2EInitCacheWriteFailureIsValueFree(t *testing.T) {
 	env := newE2EEnv(t)
-	fixtureContent := `{"schemaVersion":"promptreceipts-rules/0.1","rules":[{"id":"org-acme-token","pattern":"ACME_[A-Za-z0-9]{16,}","type":"token"}]}`
+	fixtureContent := `{"schemaVersion":"promptpacket-rules/0.1","rules":[{"id":"org-acme-token","pattern":"ACME_[A-Za-z0-9]{16,}","type":"token"}]}`
 	source, rel, commit, sha := cliOrgFixture(t, env, fixtureContent)
 
 	workDir := t.TempDir()
@@ -251,9 +251,9 @@ func TestE2EInitCacheWriteFailureIsValueFree(t *testing.T) {
 		t.Fatalf("git init --separate-git-dir failed (code %d): %s", initRepo.code, initRepo.stderr)
 	}
 	r := &testRepo{t: t, dir: workDir, env: env}
-	r.writeFile(".promptreceipts.json", cliOrgConfig(source, rel, commit, sha))
+	r.writeFile(".promptpacket.json", cliOrgConfig(source, rel, commit, sha))
 	// Force cache-write failure: a regular file where the cache directory is expected.
-	if err := os.WriteFile(filepath.Join(markerGitDir, "promptreceipts"), []byte("blocker"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(markerGitDir, "promptpacket"), []byte("blocker"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -279,15 +279,15 @@ func TestE2EInitCacheWriteFailureIsValueFree(t *testing.T) {
 func TestE2ELocalEnvRulesOverrideAppliedAndInvalidWarnsInHook(t *testing.T) {
 	env := newE2EEnv(t)
 	r := newTestRepo(t, env)
-	writeE2EFile(t, r.dir, ".promptreceipts-rules.json",
-		`{"schemaVersion":"promptreceipts-rules/0.1","rules":[{"id":"acme-internal-token","pattern":"ACME_[A-Za-z0-9]{16,}","type":"token"}]}`)
+	writeE2EFile(t, r.dir, ".promptpacket-rules.json",
+		`{"schemaVersion":"promptpacket-rules/0.1","rules":[{"id":"acme-internal-token","pattern":"ACME_[A-Za-z0-9]{16,}","type":"token"}]}`)
 	r.initWired()
 	prompt := "Use ACME_FAKEFAKEFAKEFAKEFAKE and local-probe-aaaa and sk-CORPUSfakekey000000000000000000000000"
 
 	envRulesPath := writeE2EFile(t, t.TempDir(), "local-rules.json",
-		`{"schemaVersion":"promptreceipts-rules/0.1","rules":[{"id":"local-probe-rule","pattern":"local-probe-[a-z]+","type":"credential"}]}`)
+		`{"schemaVersion":"promptpacket-rules/0.1","rules":[{"id":"local-probe-rule","pattern":"local-probe-[a-z]+","type":"credential"}]}`)
 	r.writePending(e2eEntry("e1", "opencode", "ses_env", 1, prompt, "Claude Sonnet", "4.5", "claude-sonnet-4-5-20250929"))
-	sha1, res1 := r.commitWithEnv([]string{"PROMPTRECEIPTS_RULES_FILE=" + envRulesPath}, "feat: local env rules", map[string]string{"app.txt": "one\n"})
+	sha1, res1 := r.commitWithEnv([]string{"PROMPTPACKET_RULES_FILE=" + envRulesPath}, "feat: local env rules", map[string]string{"app.txt": "one\n"})
 	if res1.code != 0 {
 		t.Fatalf("commit with env rules failed: %s\n%s", res1.stdout, res1.stderr)
 	}
@@ -305,11 +305,11 @@ func TestE2ELocalEnvRulesOverrideAppliedAndInvalidWarnsInHook(t *testing.T) {
 	// Invalid/missing env override: loud warning, repo+builtin still apply.
 	missingEnvPath := filepath.Join(t.TempDir(), "missing-local.json")
 	r.writePending(e2eEntry("e2", "opencode", "ses_env", 2, prompt, "Claude Sonnet", "4.5", "claude-sonnet-4-5-20250929"))
-	sha2, res2 := r.commitWithEnv([]string{"PROMPTRECEIPTS_RULES_FILE=" + missingEnvPath}, "feat: missing env rules", map[string]string{"app.txt": "two\n"})
+	sha2, res2 := r.commitWithEnv([]string{"PROMPTPACKET_RULES_FILE=" + missingEnvPath}, "feat: missing env rules", map[string]string{"app.txt": "two\n"})
 	if res2.code != 0 {
 		t.Fatalf("commit with missing env rules failed: %s\n%s", res2.stdout, res2.stderr)
 	}
-	if !strings.Contains(res2.stderr, "LOCAL REDACTION RULES ARE NOT IN FORCE") || !strings.Contains(res2.stderr, "PROMPTRECEIPTS_RULES_FILE") {
+	if !strings.Contains(res2.stderr, "LOCAL REDACTION RULES ARE NOT IN FORCE") || !strings.Contains(res2.stderr, "PROMPTPACKET_RULES_FILE") {
 		t.Errorf("missing env override did not warn loudly: %q", res2.stderr)
 	}
 	entries2 := storedNoteEntries(t, r, sha2)
@@ -332,8 +332,8 @@ func TestE2EInvalidRepoRulesWarnOnlyInHook(t *testing.T) {
 	r := newTestRepo(t, env)
 	r.initWired()
 	badPatternMarker := "SYNTHETIC_RUNTIME_REPO_PATTERN_["
-	writeE2EFile(t, r.dir, ".promptreceipts-rules.json",
-		`{"schemaVersion":"promptreceipts-rules/0.1","rules":[{"id":"bad-regex","pattern":"`+badPatternMarker+`","type":"token"}]}`)
+	writeE2EFile(t, r.dir, ".promptpacket-rules.json",
+		`{"schemaVersion":"promptpacket-rules/0.1","rules":[{"id":"bad-regex","pattern":"`+badPatternMarker+`","type":"token"}]}`)
 	prompt := "Use sk-CORPUSfakekey000000000000000000000000 and ACME_FAKEFAKEFAKEFAKEFAKE"
 	r.writePending(e2eEntry("e1", "opencode", "ses_badrepo", 1, prompt, "Claude Sonnet", "4.5", "claude-sonnet-4-5-20250929"))
 	sha, commitRes := r.commitRes("feat: invalid repo rules warn only", map[string]string{"app.txt": "one\n"})
@@ -360,7 +360,7 @@ func TestRulesAndInitHelpMentionsRedactionLayers(t *testing.T) {
 			continue
 		}
 		for _, want := range []string{
-			"promptreceipts rules —",
+			"promptpacket rules —",
 			"rules test <rules-file> <samples-file> [--json]",
 			"docs/redaction-rules.md",
 			"Exit codes",
@@ -376,7 +376,7 @@ func TestRulesAndInitHelpMentionsRedactionLayers(t *testing.T) {
 		t.Errorf("usage output missing rules command:\n%s", usage)
 	}
 	code, stdout, stderr := run(t, "rules")
-	if code != 0 || stderr != "" || !strings.Contains(stdout, "promptreceipts rules —") {
+	if code != 0 || stderr != "" || !strings.Contains(stdout, "promptpacket rules —") {
 		t.Errorf("rules alone = code %d stdout %q stderr %q, want help", code, stdout, stderr)
 	}
 
@@ -386,12 +386,12 @@ func TestRulesAndInitHelpMentionsRedactionLayers(t *testing.T) {
 			t.Fatalf("args %v: code=%d stderr=%q", args, code, stderr)
 		}
 		for _, want := range []string{
-			".promptreceipts-rules.json",
+			".promptpacket-rules.json",
 			"orgRules",
 			"ORG REDACTION RULES ARE NOT IN FORCE",
-			"PROMPTRECEIPTS_RULES_FILE",
+			"PROMPTPACKET_RULES_FILE",
 			"docs/redaction-rules.md",
-			"promptreceipts/org-rules.json",
+			"promptpacket/org-rules.json",
 		} {
 			if !strings.Contains(stdout, want) {
 				t.Errorf("args %v: init help missing %q:\n%s", args, want, stdout)

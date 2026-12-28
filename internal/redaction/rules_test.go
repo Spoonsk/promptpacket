@@ -72,7 +72,7 @@ func TestParseRulesStrictRejections(t *testing.T) {
 		{"non-object array", "[]", "JSON object", nil},
 		{"non-object null", "null", "JSON object", nil},
 		{"missing schemaVersion", `{"rules":[]}`, "schemaVersion", nil},
-		{"wrong schemaVersion", `{"schemaVersion":"promptreceipts-rules/9.9","rules":[]}`, "schemaVersion", nil},
+		{"wrong schemaVersion", `{"schemaVersion":"promptpacket-rules/9.9","rules":[]}`, "schemaVersion", nil},
 		{"missing rules", `{"schemaVersion":"` + RulesSchemaVersion + `"}`, "rules field is required", nil},
 		{"null rules", `{"schemaVersion":"` + RulesSchemaVersion + `","rules":null}`, "rules field is required", nil},
 		{"rules wrong type", `{"schemaVersion":"` + RulesSchemaVersion + `","rules":{}}`, "JSON", nil},

@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Spoonsk/promptreceipts/internal/logschema"
-	"github.com/Spoonsk/promptreceipts/internal/transport"
+	"github.com/Spoonsk/promptpacket/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/transport"
 )
 
 var e2eBinary string
@@ -31,13 +31,13 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "e2e: locate module root: %v\n", err)
 		os.Exit(1)
 	}
-	tmp, err := os.MkdirTemp("", "promptreceipts-e2e-bin-*")
+	tmp, err := os.MkdirTemp("", "promptpacket-e2e-bin-*")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "e2e: temp dir: %v\n", err)
 		os.Exit(1)
 	}
 	defer os.RemoveAll(tmp)
-	binName := "promptreceipts"
+	binName := "promptpacket"
 	if runtime.GOOS == "windows" {
 		binName += ".exe"
 	}
@@ -52,7 +52,7 @@ func TestMain(m *testing.M) {
 		}
 		goBin = candidate
 	}
-	build := exec.Command(goBin, "build", "-o", e2eBinary, "./cmd/promptreceipts")
+	build := exec.Command(goBin, "build", "-o", e2eBinary, "./cmd/promptpacket")
 	build.Dir = root
 	if out, berr := build.CombinedOutput(); berr != nil {
 		fmt.Fprintf(os.Stderr, "e2e: go build failed: %v\n%s\n", berr, out)
@@ -101,7 +101,7 @@ func newE2EEnv(t testing.TB) []string {
 		}
 		upper := strings.ToUpper(key)
 		if strings.HasPrefix(upper, "GIT_") ||
-			strings.HasPrefix(upper, "PROMPTRECEIPTS_") ||
+			strings.HasPrefix(upper, "PROMPTPACKET_") ||
 			upper == "OPENCODE_DB" ||
 			upper == "APPDATA" ||
 			upper == "HOME" ||
@@ -163,9 +163,9 @@ func e2eMachineConfigPath(t testing.TB, env []string) string {
 		}
 		if strings.EqualFold(k, key) {
 			if runtime.GOOS == "darwin" {
-				return filepath.Join(v, "Library", "Application Support", "promptreceipts", "config.json")
+				return filepath.Join(v, "Library", "Application Support", "promptpacket", "config.json")
 			}
-			return filepath.Join(v, "promptreceipts", "config.json")
+			return filepath.Join(v, "promptpacket", "config.json")
 		}
 	}
 	t.Fatalf("e2e env has no %s entry", key)
@@ -319,7 +319,7 @@ func (r *testRepo) commitRes(msg string, files map[string]string) (string, cmdRe
 }
 
 func (r *testRepo) pendingPath() string {
-	return filepath.Join(r.gitDir(), "promptreceipts", "pending.json")
+	return filepath.Join(r.gitDir(), "promptpacket", "pending.json")
 }
 
 func (r *testRepo) writePendingRaw(content string) {
@@ -399,7 +399,7 @@ func (r *testRepo) initWired() cmdResult {
 	r.t.Helper()
 	res := r.cliInit()
 	if res.code != 0 {
-		r.t.Fatalf("promptreceipts init failed (code %d):\nstdout: %s\nstderr: %s", res.code, res.stdout, res.stderr)
+		r.t.Fatalf("promptpacket init failed (code %d):\nstdout: %s\nstderr: %s", res.code, res.stdout, res.stderr)
 	}
 	return res
 }
@@ -468,7 +468,7 @@ func TestE2EInitWiringAndHooks(t *testing.T) {
 
 	// A conflicting non-forced notes refspec already present must be replaced
 	// with the canonical forced refspec while preserving other fetch refspecs.
-	r.git("config", "--local", "--add", "remote.origin.fetch", "refs/notes/promptreceipts:refs/notes/promptreceipts")
+	r.git("config", "--local", "--add", "remote.origin.fetch", "refs/notes/promptpacket:refs/notes/promptpacket")
 
 	res := r.initWired()
 	if !strings.Contains(res.stdout, "Applied") && !strings.Contains(res.stdout, " - ") {
@@ -484,13 +484,13 @@ func TestE2EInitWiringAndHooks(t *testing.T) {
 	hasUnforced := false
 	for _, v := range fetchRefspecs {
 		v = strings.TrimSpace(v)
-		if v == "+refs/notes/promptreceipts:refs/notes/promptreceipts" {
+		if v == "+refs/notes/promptpacket:refs/notes/promptpacket" {
 			canonicalCount++
 		}
 		if v == "+refs/heads/*:refs/remotes/origin/*" {
 			hasHeadsWildcard = true
 		}
-		if v == "refs/notes/promptreceipts:refs/notes/promptreceipts" {
+		if v == "refs/notes/promptpacket:refs/notes/promptpacket" {
 			hasUnforced = true
 		}
 	}
@@ -503,8 +503,8 @@ func TestE2EInitWiringAndHooks(t *testing.T) {
 	if hasUnforced {
 		t.Errorf("conflicting unforced notes refspec retained: %v", fetchRefspecs)
 	}
-	if got := strings.TrimSpace(r.git("config", "--local", "--get-all", "notes.rewriteRef")); got != "refs/notes/promptreceipts" {
-		t.Errorf("notes.rewriteRef = %q, want refs/notes/promptreceipts", got)
+	if got := strings.TrimSpace(r.git("config", "--local", "--get-all", "notes.rewriteRef")); got != "refs/notes/promptpacket" {
+		t.Errorf("notes.rewriteRef = %q, want refs/notes/promptpacket", got)
 	}
 	if got := strings.TrimSpace(r.git("config", "--local", "--get", "notes.rewriteMode")); got != "concatenate" {
 		t.Errorf("notes.rewriteMode = %q, want concatenate", got)
@@ -515,21 +515,21 @@ func TestE2EInitWiringAndHooks(t *testing.T) {
 		if err != nil {
 			t.Fatalf("hook %s not installed: %v", hook, err)
 		}
-		if !strings.Contains(string(data), "# promptreceipts-managed-hook") {
+		if !strings.Contains(string(data), "# promptpacket-managed-hook") {
 			t.Errorf("hook %s missing sentinel:\n%s", hook, data)
 		}
 	}
-	backup, err := os.ReadFile(filepath.Join(hooksDir, "commit-msg.pre-promptreceipts"))
+	backup, err := os.ReadFile(filepath.Join(hooksDir, "commit-msg.pre-promptpacket"))
 	if err != nil || string(backup) != userCommitMsg {
 		t.Errorf("commit-msg backup wrong: err=%v content=%q", err, backup)
 	}
-	backupPost, err := os.ReadFile(filepath.Join(hooksDir, "post-commit.pre-promptreceipts"))
+	backupPost, err := os.ReadFile(filepath.Join(hooksDir, "post-commit.pre-promptpacket"))
 	if err != nil || string(backupPost) != userPostCommit {
 		t.Errorf("post-commit backup wrong: err=%v content=%q", err, backupPost)
 	}
 
 	// Existing user hooks run (chained) even when failing, and the commit still
-	// gets promptreceipts wiring.
+	// gets promptpacket wiring.
 	e := e2eEntry("i1", "opencode", "ses_init", 1, "Preserve hooks test", "Claude Sonnet", "4.5", "claude-sonnet-4-5")
 	r.writePending(e)
 	commit := r.commit("Init wiring commit", map[string]string{"a.txt": "one\n"})
@@ -553,7 +553,7 @@ func TestE2EInitWiringAndHooks(t *testing.T) {
 	if len(fetchAfter) != len(fetchRefspecs) {
 		t.Errorf("fetch refspec duplicated on rerun: before=%v after=%v", fetchRefspecs, fetchAfter)
 	}
-	if _, err := os.Stat(filepath.Join(hooksDir, "commit-msg.pre-promptreceipts.2")); err == nil {
+	if _, err := os.Stat(filepath.Join(hooksDir, "commit-msg.pre-promptpacket.2")); err == nil {
 		t.Errorf("rerun created extra backup .2")
 	}
 	afterCommitMsg, _ := os.ReadFile(filepath.Join(hooksDir, "commit-msg"))
@@ -574,7 +574,7 @@ func TestE2EInitSentinelStructuralDetection(t *testing.T) {
 	marker := filepath.ToSlash(filepath.Join(t.TempDir(), "sentinel-user-ran.txt"))
 	// This user hook mentions the documented sentinel text but is not the
 	// generated shim; it must be preserved and backed up, not overwritten.
-	userHook := "#!/bin/sh\n# A user hook mentioning # promptreceipts-managed-hook in prose.\necho ran >> \"" + marker + "\"\nexit 0\n"
+	userHook := "#!/bin/sh\n# A user hook mentioning # promptpacket-managed-hook in prose.\necho ran >> \"" + marker + "\"\nexit 0\n"
 	hookPath := filepath.Join(hooksDir, "commit-msg")
 	if err := os.WriteFile(hookPath, []byte(userHook), 0o755); err != nil {
 		t.Fatal(err)
@@ -584,7 +584,7 @@ func TestE2EInitSentinelStructuralDetection(t *testing.T) {
 	}
 	r.initWired()
 
-	backupData, err := os.ReadFile(filepath.Join(hooksDir, "commit-msg.pre-promptreceipts"))
+	backupData, err := os.ReadFile(filepath.Join(hooksDir, "commit-msg.pre-promptpacket"))
 	if err != nil || string(backupData) != userHook {
 		t.Fatalf("user hook containing sentinel text was not preserved: err=%v content=%q", err, backupData)
 	}
@@ -593,7 +593,7 @@ func TestE2EInitSentinelStructuralDetection(t *testing.T) {
 		t.Fatalf("managed commit-msg hook missing: %v", err)
 	}
 	lines := strings.Split(strings.ReplaceAll(string(managedData), "\r\n", "\n"), "\n")
-	const sentinelLine = "# promptreceipts-managed-hook: installed by `promptreceipts init`; re-run init to update. Do not edit."
+	const sentinelLine = "# promptpacket-managed-hook: installed by `promptpacket init`; re-run init to update. Do not edit."
 	if len(lines) < 2 || lines[0] != "#!/bin/sh" || lines[1] != sentinelLine {
 		t.Errorf("managed shim missing anchored sentinel header:\n%s", managedData)
 	}
@@ -616,14 +616,14 @@ func TestE2EInitSentinelStructuralDetection(t *testing.T) {
 	if !strings.Contains(rerun.stdout, "Already configured") {
 		t.Errorf("rerun did not report already configured:\n%s", rerun.stdout)
 	}
-	if _, err := os.Stat(filepath.Join(hooksDir, "commit-msg.pre-promptreceipts.2")); err == nil {
+	if _, err := os.Stat(filepath.Join(hooksDir, "commit-msg.pre-promptpacket.2")); err == nil {
 		t.Errorf("rerun created extra backup .2")
 	}
 	managedAfter, _ := os.ReadFile(hookPath)
 	if string(managedAfter) != string(managedData) {
 		t.Errorf("rerun changed managed shim")
 	}
-	backupAfter, _ := os.ReadFile(filepath.Join(hooksDir, "commit-msg.pre-promptreceipts"))
+	backupAfter, _ := os.ReadFile(filepath.Join(hooksDir, "commit-msg.pre-promptpacket"))
 	if string(backupAfter) != userHook {
 		t.Errorf("rerun changed preserved user hook")
 	}
@@ -633,10 +633,10 @@ func TestE2EInitFetchRefspecConflictVariants(t *testing.T) {
 	env := newE2EEnv(t)
 	r := newTestRepo(t, env)
 	r.addBareRemote("origin")
-	// Conflicting mappings naming refs/notes/promptreceipts on either side,
+	// Conflicting mappings naming refs/notes/promptpacket on either side,
 	// plus a wildcard notes mapping that must be preserved.
-	r.git("config", "--local", "--add", "remote.origin.fetch", "+refs/notes/promptreceipts:refs/notes/alias")
-	r.git("config", "--local", "--add", "remote.origin.fetch", "refs/notes/other:refs/notes/promptreceipts")
+	r.git("config", "--local", "--add", "remote.origin.fetch", "+refs/notes/promptpacket:refs/notes/alias")
+	r.git("config", "--local", "--add", "remote.origin.fetch", "refs/notes/other:refs/notes/promptpacket")
 	r.git("config", "--local", "--add", "remote.origin.fetch", "+refs/notes/*:refs/notes/*")
 	r.initWired()
 
@@ -645,13 +645,13 @@ func TestE2EInitFetchRefspecConflictVariants(t *testing.T) {
 	for _, v := range fetchRefspecs {
 		counts[strings.TrimSpace(v)]++
 	}
-	if counts["+refs/notes/promptreceipts:refs/notes/promptreceipts"] != 1 {
-		t.Errorf("canonical refspec count = %d, want 1 (%v)", counts["+refs/notes/promptreceipts:refs/notes/promptreceipts"], fetchRefspecs)
+	if counts["+refs/notes/promptpacket:refs/notes/promptpacket"] != 1 {
+		t.Errorf("canonical refspec count = %d, want 1 (%v)", counts["+refs/notes/promptpacket:refs/notes/promptpacket"], fetchRefspecs)
 	}
-	if counts["+refs/notes/promptreceipts:refs/notes/alias"] != 0 {
+	if counts["+refs/notes/promptpacket:refs/notes/alias"] != 0 {
 		t.Errorf("source-conflicting notes refspec retained: %v", fetchRefspecs)
 	}
-	if counts["refs/notes/other:refs/notes/promptreceipts"] != 0 {
+	if counts["refs/notes/other:refs/notes/promptpacket"] != 0 {
 		t.Errorf("destination-conflicting notes refspec retained: %v", fetchRefspecs)
 	}
 	if counts["+refs/heads/*:refs/remotes/origin/*"] != 1 {
@@ -671,12 +671,12 @@ func TestE2EInitFetchRefspecConflictVariants(t *testing.T) {
 	}
 
 	// Duplicate canonical refspecs are collapsed on a later run.
-	r.git("config", "--local", "--add", "remote.origin.fetch", "+refs/notes/promptreceipts:refs/notes/promptreceipts")
+	r.git("config", "--local", "--add", "remote.origin.fetch", "+refs/notes/promptpacket:refs/notes/promptpacket")
 	r.initWired()
 	deduped := strings.Split(strings.TrimSpace(r.git("config", "--local", "--get-all", "remote.origin.fetch")), "\n")
 	canonical := 0
 	for _, v := range deduped {
-		if strings.TrimSpace(v) == "+refs/notes/promptreceipts:refs/notes/promptreceipts" {
+		if strings.TrimSpace(v) == "+refs/notes/promptpacket:refs/notes/promptpacket" {
 			canonical++
 		}
 	}
@@ -699,7 +699,7 @@ func TestE2EInitDryRunAndOutsideRepo(t *testing.T) {
 	if out := r.gitRes("config", "--local", "--get", "notes.rewriteMode"); out.code == 0 {
 		t.Errorf("dry-run applied notes.rewriteMode: %s", out.stdout)
 	}
-	if out := r.gitRes("config", "--local", "--get-all", "remote.origin.fetch"); strings.Contains(out.stdout, "refs/notes/promptreceipts") {
+	if out := r.gitRes("config", "--local", "--get-all", "remote.origin.fetch"); strings.Contains(out.stdout, "refs/notes/promptpacket") {
 		t.Errorf("dry-run applied notes fetch refspec: %s", out.stdout)
 	}
 	if _, err := os.Stat(filepath.Join(r.hooksDir(), "commit-msg")); err == nil {
@@ -885,7 +885,7 @@ func TestE2EMissingCaptureWarnsCommitSucceeds(t *testing.T) {
 	if res.code != 0 {
 		t.Fatalf("commit failed despite warn-only requirement: %s", res.stderr)
 	}
-	if !strings.Contains(res.stderr, "promptreceipts: warning: no prompt log attached to this commit") {
+	if !strings.Contains(res.stderr, "promptpacket: warning: no prompt log attached to this commit") {
 		t.Errorf("missing capture warning absent from stderr:\n%s", res.stderr)
 	}
 	if !strings.Contains(res.stderr, "commit succeeded") {
@@ -894,7 +894,7 @@ func TestE2EMissingCaptureWarnsCommitSucceeds(t *testing.T) {
 	if _, ok := r.note(sha); ok {
 		t.Errorf("note unexpectedly attached without pending entries")
 	}
-	if strings.Contains(r.commitMessage(sha), "Promptreceipts-") {
+	if strings.Contains(r.commitMessage(sha), "PromptPacket-") {
 		t.Errorf("trailer added without entries: %q", r.commitMessage(sha))
 	}
 
@@ -934,7 +934,7 @@ func TestE2EEmptyPendingContainerDrained(t *testing.T) {
 	if res.code != 0 {
 		t.Fatalf("commit failed: %s", res.stderr)
 	}
-	if !strings.Contains(res.stderr, "promptreceipts: warning: no prompt log attached to this commit") {
+	if !strings.Contains(res.stderr, "promptpacket: warning: no prompt log attached to this commit") {
 		t.Errorf("missing warning for zero-entry spool:\n%s", res.stderr)
 	}
 	if _, ok := r.note(sha); ok {
@@ -943,7 +943,7 @@ func TestE2EEmptyPendingContainerDrained(t *testing.T) {
 	if r.pendingExists() {
 		t.Errorf("valid zero-entry pending spool was not drained")
 	}
-	if strings.Contains(r.commitMessage(sha), "Promptreceipts-") {
+	if strings.Contains(r.commitMessage(sha), "PromptPacket-") {
 		t.Errorf("trailer added for zero-entry spool")
 	}
 
@@ -953,7 +953,7 @@ func TestE2EEmptyPendingContainerDrained(t *testing.T) {
 	if res2.code != 0 {
 		t.Fatalf("second commit failed: %s", res2.stderr)
 	}
-	if !strings.Contains(res2.stderr, "promptreceipts: warning: no prompt log attached to this commit") {
+	if !strings.Contains(res2.stderr, "promptpacket: warning: no prompt log attached to this commit") {
 		t.Errorf("missing warning for blank spool:\n%s", res2.stderr)
 	}
 	if r.pendingExists() {
@@ -965,7 +965,7 @@ func TestE2EEmptyPendingContainerDrained(t *testing.T) {
 
 	// Missing spool afterwards warns missing capture but leaves no stale file.
 	sha3, res3 := r.commitRes("No spool", map[string]string{"empty.txt": "3\n"})
-	if res3.code != 0 || !strings.Contains(res3.stderr, "promptreceipts: warning: no prompt log attached to this commit") {
+	if res3.code != 0 || !strings.Contains(res3.stderr, "promptpacket: warning: no prompt log attached to this commit") {
 		t.Errorf("third commit = code %d stderr %q, want 0 + missing warning", res3.code, res3.stderr)
 	}
 	if r.pendingExists() {
@@ -1014,7 +1014,7 @@ func TestE2ERedactionAndInvalidPending(t *testing.T) {
 	// Invalid schemaVersion: rejected loudly, no trailer, no note, commit
 	// succeeds, and the spool is left for the author to fix.
 	bad := e2eEntry("b1", "opencode", "ses_bad", 1, "Should not attach", "GPT-4o", "", "gpt-4o")
-	bad.SchemaVersion = "promptreceipts-log/9.9"
+	bad.SchemaVersion = "promptpacket-log/9.9"
 	r.writePending(bad)
 	sha2, res2 := r.commitRes("Invalid pending", map[string]string{"r.txt": "r2\n"})
 	if res2.code != 0 {
@@ -1026,7 +1026,7 @@ func TestE2ERedactionAndInvalidPending(t *testing.T) {
 	if _, ok := r.note(sha2); ok {
 		t.Errorf("note attached despite invalid schemaVersion")
 	}
-	if strings.Contains(r.commitMessage(sha2), "Promptreceipts-") {
+	if strings.Contains(r.commitMessage(sha2), "PromptPacket-") {
 		t.Errorf("trailer added for invalid pending: %q", r.commitMessage(sha2))
 	}
 	if !r.pendingExists() {
@@ -1455,7 +1455,7 @@ func TestE2EExtractorRangeMissingVsEmpty(t *testing.T) {
 
 	// Unknown newer schema version: warning surfaced, entry still rendered.
 	newer := e2eEntry("n1", "opencode", "ses_new", 1, "Future schema prompt", "GPT-4o", "", "gpt-4o")
-	newer.SchemaVersion = "promptreceipts-log/9.9"
+	newer.SchemaVersion = "promptpacket-log/9.9"
 	newerBody, _ := logschema.EncodeContainer([]logschema.Entry{newer})
 	r.writeNoteRaw(cC, string(newerBody))
 	resNewer := r.cli("extract", cC)
@@ -1514,7 +1514,7 @@ func TestE2EPrePushWarnOnlyAndRecursionGuard(t *testing.T) {
 	r2.initWired()
 	r2.writePending(e2eEntry("p2", "opencode", "ses_guard", 1, "Guard prompt", "GPT-4o", "", "gpt-4o"))
 	r2.commit("Guard commit", map[string]string{"g.txt": "g\n"})
-	guard := r2.cliEnv([]string{"PROMPTRECEIPTS_PRE_PUSH_ACTIVE=1"}, "hook", "pre-push", "origin")
+	guard := r2.cliEnv([]string{"PROMPTPACKET_PRE_PUSH_ACTIVE=1"}, "hook", "pre-push", "origin")
 	if guard.code != 0 || guard.stderr != "" {
 		t.Errorf("guarded pre-push = code %d stderr %q, want 0 and no output", guard.code, guard.stderr)
 	}
@@ -1525,7 +1525,7 @@ func TestE2EPrePushWarnOnlyAndRecursionGuard(t *testing.T) {
 	// Documented dry-run mitigation: Git invokes pre-push for --dry-run with
 	// identical args/env/stdin, but setting the guard env skips the notes
 	// helper so a dry-run leaves the remote notes ref untouched.
-	dry := r2.gitResEnv([]string{"PROMPTRECEIPTS_PRE_PUSH_ACTIVE=1"}, nil, "push", "--dry-run", "origin", "main")
+	dry := r2.gitResEnv([]string{"PROMPTPACKET_PRE_PUSH_ACTIVE=1"}, nil, "push", "--dry-run", "origin", "main")
 	if dry.code != 0 {
 		t.Fatalf("guarded dry-run push failed (code %d): %s", dry.code, dry.stderr)
 	}
@@ -1538,7 +1538,7 @@ func TestE2EPrePushWarnOnlyAndRecursionGuard(t *testing.T) {
 	if fail.code != 0 {
 		t.Errorf("pre-push failure exit code = %d, want 0 (warn-only)", fail.code)
 	}
-	if !strings.Contains(fail.stderr, "promptreceipts: warning: failed to push refs/notes/promptreceipts") {
+	if !strings.Contains(fail.stderr, "promptpacket: warning: failed to push refs/notes/promptpacket") {
 		t.Errorf("pre-push failure warning missing:\n%s", fail.stderr)
 	}
 	if !strings.Contains(fail.stderr, "branch push continues") {
@@ -1574,6 +1574,6 @@ func TestE2EMergeSquashHasNoNote(t *testing.T) {
 	}
 	merged := strings.TrimSpace(r.git("rev-parse", "HEAD"))
 	if _, ok := r.note(merged); ok {
-		t.Errorf("squash commit unexpectedly has a promptreceipts note")
+		t.Errorf("squash commit unexpectedly has a promptpacket note")
 	}
 }

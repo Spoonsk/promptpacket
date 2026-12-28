@@ -1,7 +1,7 @@
 # Git-notes transport — hooks, spool, trailers and extractor
 
 *Status: implemented for issue #5, with attach-time branch attribution added
-for issue #25 (schema `promptreceipts-log/0.2`), log-pollution guards added
+for issue #25 (schema `promptpacket-log/0.2`), log-pollution guards added
 for issue #26 (local conversation exclusion, 30-day stale window, orchestrator
 default exclusion, future-skew branch-unknown guard, merge/cherry-pick/revert/
 rebase-pick attach guards) and the commit-path performance-budget slices added
@@ -20,12 +20,12 @@ decided for issue #31 (document-and-stop, keep-forever default, reserved
 Recorded in [ADR 0005](adr/0005-git-notes-transport-and-commit-path-contract.md)
 and [ADR 0010](adr/0010-notes-retention-keep-forever-default.md).
 Notes live under
-`refs/notes/promptreceipts` (2026-12-25 decision); capture runs at commit-msg
+`refs/notes/promptpacket` (2026-12-25 decision); capture runs at commit-msg
 hook time and writes only redacted pending entries (capture-time branch
 stamping remains future work), and PR presentation pipelines are copy-and-own
 examples under [`examples/`](../examples/README.md). This document describes
 the shipped mechanics, automatic capture input, and the verified
-rewrite/squash behaviour. `promptreceipts doctor` diagnoses why a prompt log
+rewrite/squash behaviour. `promptpacket doctor` diagnoses why a prompt log
 was not attached across the hooks, per-clone notes config, capture harness
 locations/watermark/pending spool, redaction/configuration layers, last commit
 and public-repo acknowledgment (read-only by default, safe reversible `--fix`
@@ -35,21 +35,21 @@ for hooks/notes wiring); see [doctor.md](doctor.md).*
 
 | Piece | Location | Contents |
 | --- | --- | --- |
-| Identifier trailer | Commit message bottom trailer block | `Promptreceipts-*` trailers: log schema, prompt count, note-body hash, session ids, model labels |
-| Redacted transcript | Git note for the commit under `refs/notes/promptreceipts` | JSON container `{"entries":[...]}` per [schema-proposal.md](schema-proposal.md) §5.3; every entry carries its own `schemaVersion` (`promptreceipts-log/0.2`); entries include optional attach-time branch attribution (`branch`, `branchBasis`) |
-| Pending input | `<git-dir>/promptreceipts/pending.json` (normal clone: `.git/promptreceipts/pending.json`) | Already-redacted container(s) written by hook-time capture or fixtures, waiting for the next commit |
-| Capture watermark (local) | `<common-git-dir>/promptreceipts/capture-watermark.json` (per-clone, uncommitted) | Per `(source, conversation.id)` captured cursor and provider scan signature/file identity; never prompt text |
+| Identifier trailer | Commit message bottom trailer block | `PromptPacket-*` trailers: log schema, prompt count, note-body hash, session ids, model labels |
+| Redacted transcript | Git note for the commit under `refs/notes/promptpacket` | JSON container `{"entries":[...]}` per [schema-proposal.md](schema-proposal.md) §5.3; every entry carries its own `schemaVersion` (`promptpacket-log/0.2`); entries include optional attach-time branch attribution (`branch`, `branchBasis`) |
+| Pending input | `<git-dir>/promptpacket/pending.json` (normal clone: `.git/promptpacket/pending.json`) | Already-redacted container(s) written by hook-time capture or fixtures, waiting for the next commit |
+| Capture watermark (local) | `<common-git-dir>/promptpacket/capture-watermark.json` (per-clone, uncommitted) | Per `(source, conversation.id)` captured cursor and provider scan signature/file identity; never prompt text |
 
 Notes are pushed and fetched explicitly; notes do not travel by default:
 
-- `promptreceipts init` adds the remote fetch refspec
-  `+refs/notes/promptreceipts:refs/notes/promptreceipts` (forced so rewritten
+- `promptpacket init` adds the remote fetch refspec
+  `+refs/notes/promptpacket:refs/notes/promptpacket` (forced so rewritten
   notes refs update cleanly; see the trade-off below).
-- `promptreceipts init` installs a warn-only `pre-push` helper that pushes
-  `refs/notes/promptreceipts:refs/notes/promptreceipts` to the remote.
+- `promptpacket init` installs a warn-only `pre-push` helper that pushes
+  `refs/notes/promptpacket:refs/notes/promptpacket` to the remote.
 - Manual setup commands in the [README](../README.md#manual-setup-what-init-will-automate)
   remain valid equivalents, including
-  `git push origin refs/notes/promptreceipts:refs/notes/promptreceipts`.
+  `git push origin refs/notes/promptpacket:refs/notes/promptpacket`.
 
 ## Hook mechanics (and the one deviation from "post-commit only")
 
@@ -61,14 +61,14 @@ shipped hooks split the work honestly:
 
 | Hook | Role |
 | --- | --- |
-| `commit-msg` | If valid pending entries remain after the pollution filters, stamp the current schema version, derive per-entry branch attribution, and append the `Promptreceipts-*` trailer to the commit message before the commit object is created; skip merge commits (`MERGE_HEAD`) |
+| `commit-msg` | If valid pending entries remain after the pollution filters, stamp the current schema version, derive per-entry branch attribution, and append the `PromptPacket-*` trailer to the commit message before the commit object is created; skip merge commits (`MERGE_HEAD`) |
 | `post-commit` | Recompute the same filtering, attribution and note container, attach the pending redacted entries as a note on `HEAD`, drain the spool after success, and print all terminal warning banners (including filtering, spanning-switch and merge/cherry-pick/rebase skip warnings); skip attach on merge commits and automatic cherry-pick/revert/rebase-pick commits |
 | `pre-push` | Push the notes ref to the remote the user is pushing to (recursion-guarded, warn-only) |
 
 `commit-msg` was chosen over `prepare-commit-msg` because it runs after the
 user finishes editing the message, so it sees the final content (and can avoid
 turning an empty message into a commit by adding a trailer to an all-comments
-template). Removing an existing `Promptreceipts-*` block and adding fresh
+template). Removing an existing `PromptPacket-*` block and adding fresh
 trailers happens through `git interpret-trailers`, which places the trailer
 block before Git's comment/scissors block so Git's message cleanup keeps it.
 
@@ -101,16 +101,16 @@ are accepted, and its notes push is a real nested `git push`:
   `pre-push` for `--dry-run` with the same arguments, environment and stdin as
   a real push, so a hook cannot reliably detect dry-run mode. The branch refs
   are only previewed by Git, but the helper's nested
-  `git push refs/notes/promptreceipts:refs/notes/promptreceipts` performs a
+  `git push refs/notes/promptpacket:refs/notes/promptpacket` performs a
   real remote update. To skip the notes push for one push/dry-run, set the
   guard environment variable yourself:
-  `PROMPTRECEIPTS_PRE_PUSH_ACTIVE=1 git push --dry-run ...` (the helper returns
+  `PROMPTPACKET_PRE_PUSH_ACTIVE=1 git push --dry-run ...` (the helper returns
   without pushing; the branch dry-run still previews). Removing or renaming the
   installed `pre-push` hook also disables the helper.
 - **Notes may be pushed before the branch is accepted.** Because the hook runs
   before the branch push is sent, a branch push that is later rejected or fails
   (non-fast-forward, server hook, auth/network failure) can still leave
-  `refs/notes/promptreceipts` pushed on the remote. Branch and notes refs are
+  `refs/notes/promptpacket` pushed on the remote. Branch and notes refs are
   independent; re-push the branch or push notes manually if needed. This is
   accepted warn-only behaviour (the notes push failure itself is also
   warn-only and never blocks the branch push).
@@ -118,7 +118,7 @@ are accepted, and its notes push is a real nested `git push`:
 ### Warning banners
 
 - **Missing capture/redaction:** a commit with no pending entries and no
-  `Promptreceipts-*` trailer prints a warning that no prompt log was attached,
+  `PromptPacket-*` trailer prints a warning that no prompt log was attached,
   that capture/redaction may be missing, and that the PR will show no prompt
   log attached. The commit succeeds. (`extract` reports the same state as
   `"missing"`.)
@@ -129,7 +129,7 @@ are accepted, and its notes push is a real nested `git push`:
 - **Redaction safety net:** entries are assumed already redacted by capture.
   Transport still runs the redaction engine over `prompt` and `reasoningTail`
   before writing (built-in rules plus any additive repo rules, valid org rules
-  cache and local `PROMPTRECEIPTS_RULES_FILE` debug override loaded for the
+  cache and local `PROMPTPACKET_RULES_FILE` debug override loaded for the
   repository); if it replaces anything it prints a value-free summary
   (placeholder types/counts only) and stores the redacted text. Rules-layer
   problems warn loudly on stderr (`REPO REDACTION RULES ARE NOT IN FORCE` /
@@ -139,7 +139,7 @@ are accepted, and its notes push is a real nested `git push`:
   printed — raw prompt data is never stored. See
   [redaction-rules.md](redaction-rules.md).
 - **Trailer mismatch:** if a note was attached but the commit message lacks a
-  matching `Promptreceipts-Hash` (for example the `commit-msg` hook is
+  matching `PromptPacket-Hash` (for example the `commit-msg` hook is
   missing), post-commit warns that the `commit-msg` hook may not be installed.
   Attributing branches identically in both hooks keeps this hash matched on
   branch-switch commits (the post-commit run ignores the new commit's own
@@ -155,13 +155,13 @@ are accepted, and its notes push is a real nested `git push`:
   commit succeeds.
 - **Empty pending spool:** a valid zero-entry container (`{"entries":[]}` or a
   blank spool file) behaves as no pending entries: it warns when the commit
-  message has no `Promptreceipts-*` trailer, attaches no note, and is removed by
+  message has no `PromptPacket-*` trailer, attaches no note, and is removed by
   post-commit so a stale empty spool file does not repeat the warning on every
   commit. Invalid spool content is not consumed (the author can fix it).
 - **Pollution filters (issue #26, warn-only in post-commit):** filtered entries
   are skipped and intentionally dropped, then warned about without prompt text
   or secrets:
-  - locally excluded conversations (`promptreceipts.excludeConversation`):
+  - locally excluded conversations (`promptpacket.excludeConversation`):
     count and `<source>/<id>` labels only; malformed/empty config values warn
     naming the setting only and are ignored;
   - `promptOrigin: "orchestrator"` entries: count and `<source>/<id>` labels
@@ -203,7 +203,7 @@ typical**. A slow hook must degrade to "no new trailer/note attached" and exit
 spool read: it reads only newly appended session data for this repository
 (OpenCode SQLite read-only and VS Code `workspaceStorage`, with a per-clone
 watermark), redacts prompts and a bounded reasoning suffix in memory, maps
-`promptreceipts-log/0.2` entries and durably merges them into the pending spool
+`promptpacket-log/0.2` entries and durably merges them into the pending spool
 before advancing the watermark. A commit with no new prompts leaves the spool
 and watermark untouched and exits quickly. No network call, no daemon/watch and
 no session history rescan runs on the commit path.
@@ -211,7 +211,7 @@ no session history rescan runs on the commit path.
 ### Benchmark fixture, method and CI reporting
 
 - **What runs:** the real commit path, not a mocked hook call: a temporary git
-  repo wired by `promptreceipts init` (built binary, installed
+  repo wired by `promptpacket init` (built binary, installed
   `commit-msg`/`post-commit` shims, notes config), a pending spool written per
   commit, and `git commit --allow-empty` driven through the hooks. The timed
   value includes git plus both hook processes (what a developer waits for);
@@ -220,9 +220,9 @@ no session history rescan runs on the commit path.
   configured discoverable synthetic provider sessions (one OpenCode SQLite
   session with 2 prompts and one Copilot `.jsonl` session with 2 requests,
   outside the repo; `OPENCODE_DB` and local
-  `promptreceipts.copilotideUserDataDir` point at them), pending spool of 2
+  `promptpacket.copilotideUserDataDir` point at them), pending spool of 2
   synthetic already-redacted prompts (~200 characters each), one local
-  `promptreceipts.excludeConversation` config entry read (unmatched),
+  `promptpacket.excludeConversation` config entry read (unmatched),
   attach-time reflog branch attribution active, built-in redaction only; the
   warmup commit captures the 4 fixture prompts, and steady commits attach the
   2 pending entries (capture skips unchanged providers via the watermark).
@@ -301,7 +301,7 @@ no session history rescan runs on the commit path.
   the trailer hash matches the note body).
 - **`post-commit`:** rule-layer reads + one common-git-dir lookup; one
   `git log -1 --format=%B HEAD` (single commit, no history walk); spool
-  read/parse; one `git config --local --get-all promptreceipts.excludeConversation`
+  read/parse; one `git config --local --get-all promptpacket.excludeConversation`
   call; #26 filters in memory; validation/redaction; attribution; one
   `git rev-list --parents -n 1 HEAD` (HEAD's parents only); note read
   (`git show-ref`, `git notes list`, plus `git cat-file blob` only when an
@@ -315,9 +315,9 @@ no session history rescan runs on the commit path.
 - **Behavior config (both hooks) and capture paths:** one bootstrap
   `git rev-parse --path-format=absolute --git-common-dir` lookup (local git
   child, no network) to locate the shared per-clone caches, followed by local
-  file reads of `.promptreceipts.json` settings, the per-machine user config
+  file reads of `.promptpacket.json` settings, the per-machine user config
   and the per-clone org policy cache (meta + policy); capture additionally
-  reads one local `git config --get-all promptreceipts.copilotideUserDataDir`
+  reads one local `git config --get-all promptpacket.copilotideUserDataDir`
   override (a no-op when unset) and resolves harness session paths/files with
   local filesystem reads only. The effective
   `hookTimeoutSeconds` value is not known until this config is loaded, so the
@@ -498,8 +498,8 @@ Set one or more excluded conversations (the privacy-relevant default is opt-in
 per clone; the key is not committable):
 
 ```bash
-git config --local --add promptreceipts.excludeConversation opencode/ses_abc
-git config --local --add promptreceipts.excludeConversation copilot/session-123
+git config --local --add promptpacket.excludeConversation opencode/ses_abc
+git config --local --add promptpacket.excludeConversation copilot/session-123
 ```
 
 - Values are `<source>/<id>` (source is the conversation source, id the native
@@ -514,7 +514,7 @@ git config --local --add promptreceipts.excludeConversation copilot/session-123
   so stale excluded entries do not repeat forever.
 - Malformed or empty values (missing source or id, slash-less, whitespace or
   control characters) warn loudly naming
-  `promptreceipts.excludeConversation` (never echoing the malformed value) and
+  `promptpacket.excludeConversation` (never echoing the malformed value) and
   are ignored; the rest of the exclusions still apply.
 - **Privacy warning:** any attached prompt becomes part of the repository's
   history via git notes and is readable by anyone who can read the repo. This
@@ -610,7 +610,7 @@ Real Git behaviour verified in the real-git tests:
   normally (the multi-parent skip applies only when no trailer is present).
 - **`git cherry-pick` / `git revert` (automatic commits):** Git runs
   `post-commit` but **not** `commit-msg`, and copies the source commit message
-  (including any `Promptreceipts-*` trailer). Git-native note copying is
+  (including any `PromptPacket-*` trailer). Git-native note copying is
   version/config dependent: newer Git (for example 2.56) copies the source note
   with `notes.rewriteRef` on cherry-pick/revert, older Git (for example 2.53)
   does not, and a copy may land before or after the hook. `post-commit` detects
@@ -628,7 +628,7 @@ Real Git behaviour verified in the real-git tests:
   on version/config); pending entries are never lost.
 - **`git rebase` picks (automatic commits):** Git runs `post-commit` but not
   `commit-msg` for `rebase (pick)`/`rebase (continue)` commits, and the message
-  carries the source commit's `Promptreceipts-*` trailer; the rebase rewrite
+  carries the source commit's `PromptPacket-*` trailer; the rebase rewrite
   copies the source note with `notes.rewriteRef` after the hook. `post-commit`
   detects the `rebase...` reflog action (with `rebase-merge`/`rebase-apply` and
   `REBASE_HEAD` as fallback; manual `git commit` actions start `commit` and are
@@ -660,7 +660,7 @@ implements these obligations:
   `TestE2EMultiRepoWorkspaceTargetingTwoSiblingRepos`.
 - **Opt-out and privacy notice (implemented):** capture-time filtering excludes
   non-human/child-orchestrator records; the local per-clone
-  `promptreceipts.excludeConversation` key remains the transport-side drop for
+  `promptpacket.excludeConversation` key remains the transport-side drop for
   conversations already spooled; the privacy warning that attached prompts are
   published into repo history and readable by anyone with repo access remains
   in README/transport docs.
@@ -686,7 +686,7 @@ implements these obligations:
   safety net.
 - **Incremental capture watermark (issue #27, implemented):** the per-clone
   uncommitted watermark lives at
-  `<common-git-dir>/promptreceipts/capture-watermark.json` (beside org caches,
+  `<common-git-dir>/promptpacket/capture-watermark.json` (beside org caches,
   never committed) and records per `(source, conversation.id)` the last
   captured entry id/sequence/timestamp plus opaque provider-owned cursor JSON,
   and per provider an opaque identity JSON under `providers.<source>` (for
@@ -720,7 +720,7 @@ through validation, defensive redaction and dedupe.
 
 ## Branch attribution (schema v0.2, issue #25)
 
-Each log entry may carry two optional additive fields (`promptreceipts-log/0.2`):
+Each log entry may carry two optional additive fields (`promptpacket-log/0.2`):
 
 - `branch` — short branch name active when the prompt was typed (for example
   `main`, `feature/x`); omitted when unknown/absent, never `null`.
@@ -811,7 +811,7 @@ the pre-commit unborn-HEAD view. Entry fields and the note container are
 byte-identical and the trailer hash matches with no false mismatch warning.
 Entries that already carry an explicit valid `branchBasis` (for example a
 future capture-time `capture` stamp or an explicit `unknown`) are preserved;
-the writer stamps `promptreceipts-log/0.2` on every entry it writes.
+the writer stamps `promptpacket-log/0.2` on every entry it writes.
 
 **Deferred capture-time branch stamping:** capture currently runs at hook time
 with no prompt-time watcher/persistence, so stamping the branch when the prompt
@@ -822,8 +822,8 @@ reflog. No split, hold or drop of off-branch entries exists: all pending
 entries attach to the commit (never losing a prompt) and spanning/off-branch
 cases are warn-only.
 
-**Schema/reader compatibility:** the writer stamps `promptreceipts-log/0.2`;
-readers (extractor and review-table) accept legacy `promptreceipts-log/0.1`
+**Schema/reader compatibility:** the writer stamps `promptpacket-log/0.2`;
+readers (extractor and review-table) accept legacy `promptpacket-log/0.1`
 and `0.2` without warning. Old `0.1` logs parse unchanged and render no Branch
 column; unknown/newer versions still produce the visible warn-and-render
 warning.
@@ -835,10 +835,10 @@ automatically; fixtures and manual fallback write the same already-redacted
 container format to the per-worktree spool:
 
 ```text
-<git-dir>/promptreceipts/pending.json
+<git-dir>/promptpacket/pending.json
 ```
 
-- In a normal clone this is `.git/promptreceipts/pending.json`; a linked
+- In a normal clone this is `.git/promptpacket/pending.json`; a linked
   worktree keeps its own spool under its per-worktree git dir while sharing
   hooks and the notes ref with the common repository.
 - Format: the same JSON container as the note, `{"entries":[...]}`, with entries
@@ -846,8 +846,8 @@ container format to the per-worktree spool:
   are accepted and upgraded to v0.2 on attach). One or more
   whitespace-separated containers are accepted (append-friendly); a fixture can
   write a single container atomically.
-- Every entry must carry `schemaVersion: "promptreceipts-log/0.2"` (or legacy
-  `"promptreceipts-log/0.1"`). Before validation, transport applies the
+- Every entry must carry `schemaVersion: "promptpacket-log/0.2"` (or legacy
+  `"promptpacket-log/0.1"`). Before validation, transport applies the
   pollution filters (local conversation exclusions, default orchestrator
   exclusion, 30-day stale window) and drops matched entries intentionally; it
   then validates each remaining entry (including any `branch`/`branchBasis`
@@ -873,11 +873,11 @@ container format to the per-worktree spool:
 Both manual commands print value-free JSON when `--json` is passed; prompts
 and reasoning are never printed to stderr. Shapes are stable at version `0.1`:
 
-**`promptreceipts capture [--dry-run] --json`** (`promptreceipts-capture/0.1`):
+**`promptpacket capture [--dry-run] --json`** (`promptpacket-capture/0.1`):
 
 ```json
 {
-  "schemaVersion": "promptreceipts-capture/0.1",
+  "schemaVersion": "promptpacket-capture/0.1",
   "dryRun": false,
   "capturedEntries": 1,
   "pendingEntries": 2,
@@ -912,11 +912,11 @@ and reasoning are never printed to stderr. Shapes are stable at version `0.1`:
 - `--dry-run` performs read/redaction/mapping but writes neither pending spool
   nor watermark. Exit codes: 0 success, 1 capture/config error, 2 usage error.
 
-**`promptreceipts redact --json < prompt.txt`** (`promptreceipts-redact/0.1`):
+**`promptpacket redact --json < prompt.txt`** (`promptpacket-redact/0.1`):
 
 ```json
 {
-  "schemaVersion": "promptreceipts-redact/0.1",
+  "schemaVersion": "promptpacket-redact/0.1",
   "redacted": "Example with [REDACTED:api-key]",
   "placeholders": { "api-key": 1 },
   "totalPlaceholders": 1,
@@ -937,29 +937,29 @@ and reasoning are never printed to stderr. Shapes are stable at version `0.1`:
 Trailers are standard Git trailers at the end of the commit message:
 
 ```text
-Promptreceipts-Log: promptreceipts-log/0.2
-Promptreceipts-Count: 2
-Promptreceipts-Hash: sha256:<hex>
-Promptreceipts-Session: opencode/ses_abc
-Promptreceipts-Session: copilot/session-123
-Promptreceipts-Model: Claude Sonnet 4.5
-Promptreceipts-Model: copilot/auto
+PromptPacket-Log: promptpacket-log/0.2
+PromptPacket-Count: 2
+PromptPacket-Hash: sha256:<hex>
+PromptPacket-Session: opencode/ses_abc
+PromptPacket-Session: copilot/session-123
+PromptPacket-Model: Claude Sonnet 4.5
+PromptPacket-Model: copilot/auto
 ```
 
-- `Promptreceipts-Log` — log schema identifier and presence marker.
-- `Promptreceipts-Count` — number of entries attached by this hook run.
-- `Promptreceipts-Hash` — `sha256:` of the exact JSON note-container bytes
+- `PromptPacket-Log` — log schema identifier and presence marker.
+- `PromptPacket-Count` — number of entries attached by this hook run.
+- `PromptPacket-Hash` — `sha256:` of the exact JSON note-container bytes
   attached by this hook run (including the trailing newline stored by git
   notes). It anchors the note to the identifiers. When native notes
   concatenation leaves multiple containers in one note (amend/rebase/squash),
   the hash anchors the segment written by this hook run; consumers flatten and
   deduplicate entries from the note.
-- `Promptreceipts-Session` — repeated, one per distinct
+- `PromptPacket-Session` — repeated, one per distinct
   `<conversation.source>/<conversation.id>` in first-appearance order.
-- `Promptreceipts-Model` — repeated, one per distinct display model label
+- `PromptPacket-Model` — repeated, one per distinct display model label
   (`name` plus `version` when present; unresolved models show their raw id).
 
-`commit-msg` strips any existing `Promptreceipts-*` lines before adding fresh
+`commit-msg` strips any existing `PromptPacket-*` lines before adding fresh
 ones when new pending entries exist; with no pending entries it leaves the
 message untouched (so amend/rebase messages keep their old trailers while
 Git's notes rewrite copies the old note).
@@ -973,10 +973,10 @@ a stream of containers in one note. The reader (`internal/logschema`) parses
 one or more containers, flattens entries, deduplicates on the entry triple and
 (extractor) orders by conversation then sequence.
 
-`promptreceipts init` configures per-clone:
+`promptpacket init` configures per-clone:
 
 ```bash
-git config --local --add notes.rewriteRef refs/notes/promptreceipts
+git config --local --add notes.rewriteRef refs/notes/promptpacket
 git config --local --replace-all notes.rewriteMode concatenate
 ```
 
@@ -1018,7 +1018,7 @@ Verified native behaviour (real-git tests):
   [Retention decision and future options](#retention-decision-and-future-options-2026-12-28).
 
 Trade-off of the forced (`+`) fetch refspec: a fetch updates
-`refs/notes/promptreceipts` even after a rewritten remote notes ref, matching
+`refs/notes/promptpacket` even after a rewritten remote notes ref, matching
 the Pro Git notes pattern; a forced fetch can overwrite local unpushed notes.
 The `pre-push` helper pushes notes promptly on every branch push, which keeps
 that window small; the README manual push remains the fallback. The rejected
@@ -1034,7 +1034,7 @@ field-data study. They informed the notes-retention decision
 (2026-12-28; [below](#retention-decision-and-future-options-2026-12-28)):
 document-and-stop now, keep-forever default. No pruning, archive or fetch-side
 implementation ships in v1 (orphaned notes and rewritten history accumulate in
-`refs/notes/promptreceipts`); the reserved `notesRetentionDays` setting
+`refs/notes/promptpacket`); the reserved `notesRetentionDays` setting
 (default 0 = keep forever) is documented in
 [configuration.md](configuration.md).
 
@@ -1045,20 +1045,20 @@ implementation ships in v1 (orphaned notes and rewritten history accumulate in
   ~200 characters of redacted prompt text per prompt (varied synthetic prose
   and `[REDACTED:...]` placeholders; varied conversation ids, entry ids and
   timestamps; core schema fields with a resolved model and an unresolved
-  model). Every commit was attached through the real `promptreceipts hook
+  model). Every commit was attached through the real `promptpacket hook
   post-commit` path (which validates, encodes and writes the note with
   `git notes add`). Two sensitivity fixtures were measured the same way: 1
   prompt × 120 chars and 2 prompts × 800 chars.
-- **Note content bytes:** `git notes --ref refs/notes/promptreceipts list` and
+- **Note content bytes:** `git notes --ref refs/notes/promptpacket list` and
   `git cat-file --batch-check=%(objectsize) %(objecttype)` on the note blob
   object ids (container JSON + trailing newline).
 - **Git object bytes:** all objects reachable from
-  `refs/notes/promptreceipts` via `git rev-list --objects
-  refs/notes/promptreceipts` summed with `git cat-file
+  `refs/notes/promptpacket` via `git rev-list --objects
+  refs/notes/promptpacket` summed with `git cat-file
   --batch-check=%(objecttype) %(objectsize)` (note blobs, rewritten notes trees
   and notes commits).
 - **Compressed estimate:** `git pack-objects --stdout --revs` over
-  `refs/notes/promptreceipts` (notes-only pack size), using the varied-prose
+  `refs/notes/promptpacket` (notes-only pack size), using the varied-prose
   fixture so repeating filler does not over-compress. Real clone growth also
   depends on how the server packs notes with repository objects.
 
@@ -1100,7 +1100,7 @@ can be much longer (the 2 × 800-char fixture stores ~2.3× the note content of
 the typical fixture), optional fields increase entry size, and rewritten
 commits/amends/rebases retain copied or concatenated notes because no cleanup
 ships in v1 (keep-forever default). Notes are only fetched by clones when the
-notes fetch refspec is configured (`promptreceipts init` adds it), and the
+notes fetch refspec is configured (`promptpacket init` adds it), and the
 compressed figure assumes notes compress at the measured ratio.
 
 ### Retention decision and future options (2026-12-28)
@@ -1108,7 +1108,7 @@ compressed figure assumes notes compress at the measured ratio.
 Decision after the measurement above: **document-and-stop now, keep-forever
 default.** Growth is modest/moderate at plausible repository scales, so **no
 fetch-side notes fetching, archive or prune implementation ships in v1**;
-notes accumulate indefinitely in `refs/notes/promptreceipts` (including
+notes accumulate indefinitely in `refs/notes/promptpacket` (including
 orphaned notes and rewritten/concatenated history). The reserved
 `notesRetentionDays` setting (default **0 = keep notes forever**; range
 0..36500; positive values are validated/inspectable only) is documented in the
@@ -1155,7 +1155,7 @@ implemented now):
 - **Dry-run default.** Preview the notes that would be removed and change
   nothing unless an explicit apply/confirm flag is given.
 - **Diverged-ref refusal.** Refuse when the local
-  `refs/notes/promptreceipts` is behind or diverged from the remote notes ref;
+  `refs/notes/promptpacket` is behind or diverged from the remote notes ref;
   the force-push coordination is spelled out before applying.
 - **Resurrection risk documented.** State that a stale clone pushing notes
   (including through the `pre-push` helper) can resurrect deleted history, and
@@ -1170,22 +1170,22 @@ implemented now):
   setting (positive cut-off) with the same layered/policy validation; keep the
   keep-forever default.
 
-## `promptreceipts init` wiring
+## `promptpacket init` wiring
 
 Implemented by this transport work:
 
 - Notes fetch refspec on the selected remote (default: current branch's
   configured remote, else `origin`; override with `--remote <name>`), added
-  idempotently. A conflicting mapping that names `refs/notes/promptreceipts` on
+  idempotently. A conflicting mapping that names `refs/notes/promptpacket` on
   either side (for example an unforced mapping or a variant destination) is
   replaced with the canonical forced refspec, duplicate canonical refspecs are
   collapsed, and every other fetch refspec (including wildcard notes mappings
   such as `+refs/notes/*:refs/notes/*`) is preserved.
-- `notes.rewriteRef refs/notes/promptreceipts` (added if absent; existing other
+- `notes.rewriteRef refs/notes/promptpacket` (added if absent; existing other
   values preserved) and `notes.rewriteMode concatenate`.
 - Hook shims for `commit-msg`, `post-commit` and `pre-push` in the clone's
   hooks directory (respecting `core.hooksPath` and linked worktrees).
-  Pre-existing user hooks are moved aside to `<hook>.pre-promptreceipts` (or a
+  Pre-existing user hooks are moved aside to `<hook>.pre-promptpacket` (or a
   numbered name if that exists) and chained by the shim; a failing user hook
   never blocks the commit (non-zero exit status discarded; output streams
   through). Our shim is recognized structurally (exact `#!/bin/sh`, exact
@@ -1200,10 +1200,10 @@ Implemented by this transport work:
 
 Still unimplemented and reported as such by `init`:
 
-- wrapper / version pin installation (`promptreceipts` npm dev dependency, pip
+- wrapper / version pin installation (`promptpacket` npm dev dependency, pip
   pin, or config pin + verified binary cache);
 - ecosystem detection and `--ecosystem` override;
-- the `version` / `ecosystem` / `harnesses` pin fields in `.promptreceipts.json`
+- the `version` / `ecosystem` / `harnesses` pin fields in `.promptpacket.json`
   (`reviewSkill` and review-skill installation are implemented; see
   [review.md](review.md)).
 
@@ -1211,7 +1211,7 @@ The remaining `init` flag from [init-design.md](init-design.md) (`--ecosystem`)
 is deliberately rejected with a "not implemented yet" message rather than
 silently ignored.
 
-## Extractor: `promptreceipts extract <range>`
+## Extractor: `promptpacket extract <range>`
 
 The deterministic extractor reads notes directly from git; it never scrapes a
 PR description.
@@ -1234,7 +1234,7 @@ PR description.
 ```
 
 - `state` explicitly distinguishes a missing log from an empty one:
-  - `"missing"` — no commit in the range has a `refs/notes/promptreceipts` note
+  - `"missing"` — no commit in the range has a `refs/notes/promptpacket` note
     (the "no prompt log attached" finding); `notesFound` is 0.
   - `"empty"` — at least one note exists, but all entries flatten to zero;
     `notesFound` > 0 and `entries` is `[]`.
@@ -1246,7 +1246,7 @@ PR description.
   chronological commit/container order wins), then ordered by conversation
   `(source, id)`, `sequence`, then `entryId` (schema §5.3).
 - Entries with a `schemaVersion` other than the supported
-  `promptreceipts-log/0.1` or `promptreceipts-log/0.2` are still rendered with
+  `promptpacket-log/0.1` or `promptpacket-log/0.2` are still rendered with
   recognised fields and surfaced in `warnings` and on stderr (reader rule: do
   not drop silently, do not crash). Legacy `0.1` entries render without a
   warning and carry no branch fields/Branch column.
@@ -1257,22 +1257,22 @@ PR description.
 - Exit status 0 on `missing` keeps pipelines non-blocking: prompt review is
   advisory, and the missing log is reported through `state`/`notesFound`.
 
-`promptreceipts extract` output feeds `promptreceipts review-table <range>`,
+`promptpacket extract` output feeds `promptpacket review-table <range>`,
 which renders the prompt/model table and explicit log/criteria/verdict states
 deterministically from the same extractor data; see [review.md](review.md).
 
 ## Hook entry point
 
-Installed shims call internal `promptreceipts hook` subcommands:
+Installed shims call internal `promptpacket hook` subcommands:
 
 ```bash
-promptreceipts hook commit-msg <message-file>
-promptreceipts hook post-commit
-promptreceipts hook pre-push <remote> [remote-url]
+promptpacket hook commit-msg <message-file>
+promptpacket hook post-commit
+promptpacket hook pre-push <remote> [remote-url]
 ```
 
 These always exit 0 for the real hook invocations; warnings go to stderr.
-Normal use is through `promptreceipts init`; invoking `hook` manually is for
+Normal use is through `promptpacket init`; invoking `hook` manually is for
 testing/scripts.
 
 ## Testing and CI

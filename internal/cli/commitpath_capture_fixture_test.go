@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Spoonsk/promptreceipts/internal/capture"
+	"github.com/Spoonsk/promptpacket/internal/capture"
 )
 
 // commitPathCaptureFixture wires real OpenCode SQLite and Copilot workspace

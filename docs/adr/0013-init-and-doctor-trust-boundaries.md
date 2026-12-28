@@ -31,7 +31,7 @@ Details live in [init-design.md](../init-design.md), [doctor.md](../doctor.md),
   fetch/cache actions and skill writes without applying anything (validates
   local committed config/rules/pointers and respects the public-repo gate).
 - It preserves existing user hooks by moving them aside to
-  `<hook>.pre-promptreceipts` (numbered if needed) and chaining them from a
+  `<hook>.pre-promptpacket` (numbered if needed) and chaining them from a
   managed shim. Managed shims are recognized structurally (exact shebang,
   sentinel, invocation markers) so reruns update only their own shim. A
   pre-existing hook's non-zero exit status is intentionally discarded by the
@@ -85,7 +85,7 @@ Details live in [init-design.md](../init-design.md), [doctor.md](../doctor.md),
 - Statuses per check are `ok`, `warn`, `broken` and `deferred`; exit codes are
   scripting-stable: `0` healthy (deferred checks do not degrade), `1` degraded
   warning-only, `2` CLI usage error, `3` broken (a link prevents attach or
-  committed config is invalid). `--json` emits `promptreceipts-doctor/0.1` with
+  committed config is invalid). `--json` emits `promptpacket-doctor/0.1` with
   stable check order, status, exitCode, checks/details/fixes and deferred list.
 - Doctor's visibility check is the same best-effort forge query as `init`,
   bounded by `visibilityCheckTimeoutSeconds`; offline/timeout/missing token/

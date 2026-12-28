@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Spoonsk/promptreceipts/internal/gitutil"
-	"github.com/Spoonsk/promptreceipts/internal/logschema"
-	"github.com/Spoonsk/promptreceipts/internal/redaction"
+	"github.com/Spoonsk/promptpacket/internal/gitutil"
+	"github.com/Spoonsk/promptpacket/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/redaction"
 )
 
 func newCaptureRepo(t *testing.T) (gitutil.Repo, string, string) {
@@ -28,7 +28,7 @@ func newCaptureRepo(t *testing.T) (gitutil.Repo, string, string) {
 		t.Fatalf("git init: %v\n%s", err, out)
 	}
 	common := filepath.Join(dir, ".git")
-	pending := filepath.Join(common, "promptreceipts", "pending.json")
+	pending := filepath.Join(common, "promptpacket", "pending.json")
 	return gitutil.Repo{Root: dir, GitDir: common}, common, pending
 }
 

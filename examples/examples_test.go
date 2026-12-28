@@ -17,7 +17,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/Spoonsk/promptreceipts/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/logschema"
 )
 
 var exampleBinary string
@@ -33,13 +33,13 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "examples: locate repository root: %v\n", err)
 		os.Exit(1)
 	}
-	tmp, err := os.MkdirTemp("", "promptreceipts-examples-bin-*")
+	tmp, err := os.MkdirTemp("", "promptpacket-examples-bin-*")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "examples: temp dir: %v\n", err)
 		os.Exit(1)
 	}
 	defer os.RemoveAll(tmp)
-	binName := "promptreceipts"
+	binName := "promptpacket"
 	if runtime.GOOS == "windows" {
 		binName += ".exe"
 	}
@@ -54,7 +54,7 @@ func TestMain(m *testing.M) {
 		}
 		goBin = candidate
 	}
-	build := exec.Command(goBin, "build", "-o", exampleBinary, "./cmd/promptreceipts")
+	build := exec.Command(goBin, "build", "-o", exampleBinary, "./cmd/promptpacket")
 	build.Dir = root
 	if out, berr := build.CombinedOutput(); berr != nil {
 		fmt.Fprintf(os.Stderr, "examples: go build failed: %v\n%s\n", berr, out)
@@ -227,7 +227,7 @@ func isolatedGitEnv(t *testing.T) []string {
 		if strings.HasPrefix(upper, "GIT_") ||
 			strings.HasPrefix(upper, "GITHUB_") ||
 			strings.HasPrefix(upper, "SYSTEM_") ||
-			strings.HasPrefix(upper, "PROMPTRECEIPTS_") ||
+			strings.HasPrefix(upper, "PROMPTPACKET_") ||
 			upper == "PR_NUMBER" || upper == "PR_RANGE" ||
 			upper == "BUILD_REPOSITORY_ID" {
 			continue
@@ -287,8 +287,8 @@ func commitFile(t *testing.T, dir string, env []string, message, name, content s
 }
 
 func TestExampleFilesAndStructure(t *testing.T) {
-	ghYAML := readRepoText(t, "examples/github-actions/promptreceipts-pr-comment.yml")
-	adoYAML := readRepoText(t, "examples/azure-devops/promptreceipts-pr-comment.yml")
+	ghYAML := readRepoText(t, "examples/github-actions/promptpacket-pr-comment.yml")
+	adoYAML := readRepoText(t, "examples/azure-devops/promptpacket-pr-comment.yml")
 	ghHelper := readRepoText(t, "examples/github-actions/upsert-pr-comment.py")
 	adoHelper := readRepoText(t, "examples/azure-devops/upsert-pr-comment.py")
 	examplesReadme := readRepoText(t, "examples/README.md")
@@ -308,9 +308,9 @@ func TestExampleFilesAndStructure(t *testing.T) {
 		"contents: read",
 		"pull-requests: write",
 		"fetch-depth: 0",
-		"refs/notes/promptreceipts",
-		"git ls-remote --exit-code origin refs/notes/promptreceipts",
-		`git fetch --no-tags --force origin "+refs/notes/promptreceipts:refs/notes/promptreceipts"`,
+		"refs/notes/promptpacket",
+		"git ls-remote --exit-code origin refs/notes/promptpacket",
+		`git fetch --no-tags --force origin "+refs/notes/promptpacket:refs/notes/promptpacket"`,
 		"PR_BASE_SHA",
 		"PR_HEAD_SHA",
 		"git merge-base",
@@ -337,9 +337,9 @@ func TestExampleFilesAndStructure(t *testing.T) {
 		"checkout: self",
 		"fetchDepth: 0",
 		"persistCredentials: true",
-		"refs/notes/promptreceipts",
-		"git ls-remote --exit-code origin refs/notes/promptreceipts",
-		`git fetch --no-tags --force origin "+refs/notes/promptreceipts:refs/notes/promptreceipts"`,
+		"refs/notes/promptpacket",
+		"git ls-remote --exit-code origin refs/notes/promptpacket",
+		`git fetch --no-tags --force origin "+refs/notes/promptpacket:refs/notes/promptpacket"`,
 		"PR_SOURCE_COMMIT_ID",
 		"PR_SOURCE_BRANCH",
 		"PR_TARGET_BRANCH",
@@ -365,7 +365,7 @@ func TestExampleFilesAndStructure(t *testing.T) {
 		"curl ",
 		"${{ secrets.",
 		"\n      - name:",
-		"  PROMPTRECEIPTS_BIN: promptreceipts",
+		"  PROMPTPACKET_BIN: promptpacket",
 	})
 	for _, line := range strings.Split(adoYAML, "\n") {
 		trimmed := strings.TrimSpace(line)
@@ -379,10 +379,10 @@ func TestExampleFilesAndStructure(t *testing.T) {
 		"Azure DevOps helper": adoHelper,
 	} {
 		containsAll(t, label, helper, []string{
-			"<!-- promptreceipts-pr-comment -->",
+			"<!-- promptpacket-pr-comment -->",
 			"No prompt log attached",
 			"No prompt entries attached",
-			"refs/notes/promptreceipts",
+			"refs/notes/promptpacket",
 			"--extract-json",
 			"--body-file",
 			"Authorization",
@@ -401,14 +401,14 @@ func TestExampleFilesAndStructure(t *testing.T) {
 		"Checking for example updates",
 		"git diff <recorded-upstream-commit>..origin/main -- examples/",
 		"No prompt log attached",
-		"refs/notes/promptreceipts",
+		"refs/notes/promptpacket",
 		"pull-requests: write",
 		"System.AccessToken",
 		"Build validation",
 		"Manual test checklist",
 		"exercised",
 		"self-hosted agent",
-		"promptreceipts binary",
+		"PromptPacket binary",
 	})
 	mainNorm := squashSpace(mainReadme)
 	containsAll(t, "README.md", mainNorm, []string{
@@ -417,7 +417,7 @@ func TestExampleFilesAndStructure(t *testing.T) {
 		"does not install, write or manage pipeline files",
 		"Checking for example updates",
 		"git diff <recorded-upstream-commit>..origin/main -- examples/",
-		"<!-- promptreceipts-pr-comment -->",
+		"<!-- promptpacket-pr-comment -->",
 		"No prompt log attached",
 		"examples/README.md",
 	})
@@ -428,8 +428,8 @@ func TestYAMLParsesWithPyYAML(t *testing.T) {
 	if res := runProcess(python, "", nil, "-c", "import yaml"); res.code != 0 {
 		t.Skip("PyYAML not available; structural YAML checks still ran")
 	}
-	gh := filepath.Join(repoRoot(t), "examples", "github-actions", "promptreceipts-pr-comment.yml")
-	ado := filepath.Join(repoRoot(t), "examples", "azure-devops", "promptreceipts-pr-comment.yml")
+	gh := filepath.Join(repoRoot(t), "examples", "github-actions", "promptpacket-pr-comment.yml")
+	ado := filepath.Join(repoRoot(t), "examples", "azure-devops", "promptpacket-pr-comment.yml")
 	script := `import sys
 import yaml
 
@@ -576,8 +576,8 @@ func TestInlineShellSyntax(t *testing.T) {
 		rel    string
 		expect int
 	}{
-		{"GitHub Actions", "examples/github-actions/promptreceipts-pr-comment.yml", 5},
-		{"Azure DevOps", "examples/azure-devops/promptreceipts-pr-comment.yml", 5},
+		{"GitHub Actions", "examples/github-actions/promptpacket-pr-comment.yml", 5},
+		{"Azure DevOps", "examples/azure-devops/promptpacket-pr-comment.yml", 5},
 	}
 	for _, tc := range cases {
 		blocks := extractAllShellBlocks(readRepoText(t, tc.rel))
@@ -747,9 +747,9 @@ func TestGitHubHelperUpsertIdempotencyAndMissingNotice(t *testing.T) {
 	missingJSON := extractJSONFile(t, dir, "missing")
 	presentJSON := extractJSONFile(t, dir, "present")
 	emptyJSON := extractJSONFile(t, dir, "empty")
-	bodyMissing := writeFile(t, dir, "body-missing.md", "# promptreceipts review table\n\nNo prompt/model table: missing prompt log.\n")
-	bodyTable := writeFile(t, dir, "body-table.md", "# promptreceipts review table\n\n| Conversation (short) | Prompt (redacted, quoted data) | Model |\n| --- | --- | --- |\n| opencode/ses_example_… | \"synthetic example\" | Claude Sonnet 4.5 |\n")
-	bodyEmpty := writeFile(t, dir, "body-empty.md", "# promptreceipts review table\n\nNo prompt/model table: the prompt log is empty.\n")
+	bodyMissing := writeFile(t, dir, "body-missing.md", "# promptpacket review table\n\nNo prompt/model table: missing prompt log.\n")
+	bodyTable := writeFile(t, dir, "body-table.md", "# promptpacket review table\n\n| Conversation (short) | Prompt (redacted, quoted data) | Model |\n| --- | --- | --- |\n| opencode/ses_example_… | \"synthetic example\" | Claude Sonnet 4.5 |\n")
+	bodyEmpty := writeFile(t, dir, "body-empty.md", "# promptpacket review table\n\nNo prompt/model table: the prompt log is empty.\n")
 
 	first := runHelper(t, python, helper, missingJSON, bodyMissing, env)
 	comments, posts, patches, badAuth := mock.snapshot()
@@ -766,15 +766,15 @@ func TestGitHubHelperUpsertIdempotencyAndMissingNotice(t *testing.T) {
 		t.Errorf("unrelated comment was modified: %q", comments[0].Body)
 	}
 	firstBody := comments[1].Body
-	if !strings.HasPrefix(firstBody, "<!-- promptreceipts-pr-comment -->") {
+	if !strings.HasPrefix(firstBody, "<!-- promptpacket-pr-comment -->") {
 		t.Errorf("created comment missing marker prefix: %q", firstBody)
 	}
 	containsAll(t, "first GitHub comment", firstBody, []string{
-		"<!-- promptreceipts-pr-comment -->",
+		"<!-- promptpacket-pr-comment -->",
 		"**No prompt log attached**",
-		"refs/notes/promptreceipts",
+		"refs/notes/promptpacket",
 		"advisory finding",
-		"promptreceipts review table",
+		"promptpacket review table",
 		"No prompt/model table: missing prompt log.",
 		"advisory only",
 	})
@@ -798,9 +798,9 @@ func TestGitHubHelperUpsertIdempotencyAndMissingNotice(t *testing.T) {
 	}
 	secondBody := comments[1].Body
 	containsAll(t, "second GitHub comment", secondBody, []string{
-		"<!-- promptreceipts-pr-comment -->",
+		"<!-- promptpacket-pr-comment -->",
 		"| opencode/ses_example_… | \"synthetic example\" | Claude Sonnet 4.5 |",
-		"promptreceipts review table",
+		"promptpacket review table",
 	})
 	if strings.Contains(secondBody, "No prompt log attached") {
 		t.Errorf("present-log comment still has missing notice:\n%s", secondBody)
@@ -819,7 +819,7 @@ func TestGitHubHelperUpsertIdempotencyAndMissingNotice(t *testing.T) {
 	}
 	thirdBody := comments[1].Body
 	containsAll(t, "third GitHub comment", thirdBody, []string{
-		"<!-- promptreceipts-pr-comment -->",
+		"<!-- promptpacket-pr-comment -->",
 		"**No prompt entries attached**",
 		"empty prompt log",
 	})
@@ -838,7 +838,7 @@ func TestGitHubHelperFindsMarkerOnLaterPage(t *testing.T) {
 	for i := 1; i <= 100; i++ {
 		mock.comments = append(mock.comments, mockComment{ID: i, Body: fmt.Sprintf("unrelated comment %d", i)})
 	}
-	mock.comments = append(mock.comments, mockComment{ID: 101, Body: "<!-- promptreceipts-pr-comment -->\nold body"})
+	mock.comments = append(mock.comments, mockComment{ID: 101, Body: "<!-- promptpacket-pr-comment -->\nold body"})
 	server := httptest.NewServer(mock)
 	defer server.Close()
 
@@ -850,7 +850,7 @@ func TestGitHubHelperFindsMarkerOnLaterPage(t *testing.T) {
 		"GITHUB_API_URL":    server.URL,
 	})
 	presentJSON := extractJSONFile(t, dir, "present")
-	body := writeFile(t, dir, "body.md", "# promptreceipts review table\n\nnew table body\n")
+	body := writeFile(t, dir, "body.md", "# promptpacket review table\n\nnew table body\n")
 	res := runHelper(t, python, helper, presentJSON, body, env)
 	comments, posts, patches, _ := mock.snapshot()
 	if posts != 0 || patches != 1 {
@@ -1036,9 +1036,9 @@ func TestAzureDevOpsHelperUpsertIdempotencyAndMissingNotice(t *testing.T) {
 	missingJSON := extractJSONFile(t, dir, "missing")
 	presentJSON := extractJSONFile(t, dir, "present")
 	emptyJSON := extractJSONFile(t, dir, "empty")
-	bodyMissing := writeFile(t, dir, "body-missing.md", "# promptreceipts review table\n\nNo prompt/model table: missing prompt log.\n")
-	bodyTable := writeFile(t, dir, "body-table.md", "# promptreceipts review table\n\n| Conversation (short) | Prompt (redacted, quoted data) | Model |\n| --- | --- | --- |\n| opencode/ses_example_… | \"synthetic example\" | Claude Sonnet 4.5 |\n")
-	bodyEmpty := writeFile(t, dir, "body-empty.md", "# promptreceipts review table\n\nNo prompt/model table: the prompt log is empty.\n")
+	bodyMissing := writeFile(t, dir, "body-missing.md", "# promptpacket review table\n\nNo prompt/model table: missing prompt log.\n")
+	bodyTable := writeFile(t, dir, "body-table.md", "# promptpacket review table\n\n| Conversation (short) | Prompt (redacted, quoted data) | Model |\n| --- | --- | --- |\n| opencode/ses_example_… | \"synthetic example\" | Claude Sonnet 4.5 |\n")
+	bodyEmpty := writeFile(t, dir, "body-empty.md", "# promptpacket review table\n\nNo prompt/model table: the prompt log is empty.\n")
 
 	first := runHelper(t, python, helper, missingJSON, bodyMissing, env)
 	threads, posts, patches, badAuth := mock.snapshot()
@@ -1055,15 +1055,15 @@ func TestAzureDevOpsHelperUpsertIdempotencyAndMissingNotice(t *testing.T) {
 		t.Errorf("unrelated comment was modified: %q", threads[0].Comments[0].Body)
 	}
 	firstBody := threads[1].Comments[0].Body
-	if !strings.HasPrefix(firstBody, "<!-- promptreceipts-pr-comment -->") {
+	if !strings.HasPrefix(firstBody, "<!-- promptpacket-pr-comment -->") {
 		t.Errorf("created comment missing marker prefix: %q", firstBody)
 	}
 	containsAll(t, "first ADO comment", firstBody, []string{
-		"<!-- promptreceipts-pr-comment -->",
+		"<!-- promptpacket-pr-comment -->",
 		"**No prompt log attached**",
-		"refs/notes/promptreceipts",
+		"refs/notes/promptpacket",
 		"advisory finding",
-		"promptreceipts review table",
+		"promptpacket review table",
 		"No prompt/model table: missing prompt log.",
 		"advisory only",
 	})
@@ -1087,9 +1087,9 @@ func TestAzureDevOpsHelperUpsertIdempotencyAndMissingNotice(t *testing.T) {
 	}
 	secondBody := threads[1].Comments[0].Body
 	containsAll(t, "second ADO comment", secondBody, []string{
-		"<!-- promptreceipts-pr-comment -->",
+		"<!-- promptpacket-pr-comment -->",
 		"| opencode/ses_example_… | \"synthetic example\" | Claude Sonnet 4.5 |",
-		"promptreceipts review table",
+		"promptpacket review table",
 	})
 	if strings.Contains(secondBody, "No prompt log attached") {
 		t.Errorf("present-log comment still has missing notice:\n%s", secondBody)
@@ -1108,7 +1108,7 @@ func TestAzureDevOpsHelperUpsertIdempotencyAndMissingNotice(t *testing.T) {
 	}
 	thirdBody := threads[1].Comments[0].Body
 	containsAll(t, "third ADO comment", thirdBody, []string{
-		"<!-- promptreceipts-pr-comment -->",
+		"<!-- promptpacket-pr-comment -->",
 		"**No prompt entries attached**",
 		"empty prompt log",
 	})
@@ -1126,14 +1126,14 @@ func TestAzureDevOpsHelperFollowsContinuationToken(t *testing.T) {
 	mock := &adoMock{nextThreadID: 20, nextCommentID: 80, paginateThreads: true}
 	mock.threads = append(mock.threads,
 		mockThread{ID: 1, Comments: []mockComment{{ID: 1, Body: "unrelated comment"}}},
-		mockThread{ID: 2, Comments: []mockComment{{ID: 2, Body: "<!-- promptreceipts-pr-comment -->\nold body"}}},
+		mockThread{ID: 2, Comments: []mockComment{{ID: 2, Body: "<!-- promptpacket-pr-comment -->\nold body"}}},
 	)
 	server := httptest.NewServer(mock)
 	defer server.Close()
 
 	dir := t.TempDir()
 	presentJSON := extractJSONFile(t, dir, "present")
-	body := writeFile(t, dir, "body.md", "# promptreceipts review table\n\nnew table body\n")
+	body := writeFile(t, dir, "body.md", "# promptpacket review table\n\nnew table body\n")
 	res := runHelper(t, python, helper, presentJSON, body, adoEnv(t, server.URL))
 	threads, posts, patches, _ := mock.snapshot()
 	if posts != 0 || patches != 1 {
@@ -1168,7 +1168,7 @@ func TestExamplePipelineRenderingWithRealLog(t *testing.T) {
 		t.Fatal(err)
 	}
 	notePath := writeFile(t, repo, "note.json", string(noteBody))
-	gitOK(t, repo, env, "notes", "--ref", "refs/notes/promptreceipts", "add", "-F", notePath, feature)
+	gitOK(t, repo, env, "notes", "--ref", "refs/notes/promptpacket", "add", "-F", notePath, feature)
 
 	rangeSpec := base + ".." + feature
 	extractRes := runProcess(exampleBinary, repo, env, "extract", rangeSpec)
@@ -1227,7 +1227,7 @@ func TestExamplePipelineRenderingWithRealLog(t *testing.T) {
 	}
 	posted := comments[0].Body
 	containsAll(t, "posted present comment", posted, []string{
-		"<!-- promptreceipts-pr-comment -->",
+		"<!-- promptpacket-pr-comment -->",
 		"| opencode/ses_example_… |",
 		"| Claude Sonnet 4.5 |",
 		"Acceptance criteria: **missing**",
@@ -1270,7 +1270,7 @@ func TestExamplePipelineRenderingWithRealLog(t *testing.T) {
 	}
 	missingPosted := comments[0].Body
 	containsAll(t, "posted missing-log comment", missingPosted, []string{
-		"<!-- promptreceipts-pr-comment -->",
+		"<!-- promptpacket-pr-comment -->",
 		"**No prompt log attached**",
 		"Log state: **missing**",
 		"No prompt/model table: missing prompt log",
@@ -1278,7 +1278,7 @@ func TestExamplePipelineRenderingWithRealLog(t *testing.T) {
 
 	// Empty-log range: distinct explicit notice, same comment updated in place.
 	emptyCommit := commitFile(t, repo, env, "Empty note commit", "empty.txt", "empty\n")
-	gitOK(t, repo, env, "notes", "--ref", "refs/notes/promptreceipts", "add", "-m", `{"entries":[]}`, emptyCommit)
+	gitOK(t, repo, env, "notes", "--ref", "refs/notes/promptpacket", "add", "-m", `{"entries":[]}`, emptyCommit)
 	emptyExtract := runProcess(exampleBinary, repo, env, "extract", emptyCommit)
 	if emptyExtract.code != 0 {
 		t.Fatalf("extract empty failed (exit %d): %s", emptyExtract.code, emptyExtract.stderr)
@@ -1300,7 +1300,7 @@ func TestExamplePipelineRenderingWithRealLog(t *testing.T) {
 	}
 	emptyPosted := comments[0].Body
 	containsAll(t, "posted empty-log comment", emptyPosted, []string{
-		"<!-- promptreceipts-pr-comment -->",
+		"<!-- promptpacket-pr-comment -->",
 		"**No prompt entries attached**",
 		"empty prompt log",
 		"Log state: **empty**",
@@ -1315,14 +1315,14 @@ func TestExampleFetchNotesStepAgainstRealRemote(t *testing.T) {
 	if bash == "" {
 		t.Skip("bash not available; skipping shell step execution tests")
 	}
-	ghYAML := readRepoText(t, "examples/github-actions/promptreceipts-pr-comment.yml")
-	adoYAML := readRepoText(t, "examples/azure-devops/promptreceipts-pr-comment.yml")
+	ghYAML := readRepoText(t, "examples/github-actions/promptpacket-pr-comment.yml")
+	adoYAML := readRepoText(t, "examples/azure-devops/promptpacket-pr-comment.yml")
 	blocks := []struct {
 		name   string
 		script string
 	}{
-		{"GitHub Actions", extractStepBlock(t, ghYAML, "Fetch promptreceipts notes ref explicitly", "run")},
-		{"Azure DevOps", extractStepBlock(t, adoYAML, "Fetch promptreceipts notes ref explicitly", "bash")},
+		{"GitHub Actions", extractStepBlock(t, ghYAML, "Fetch promptpacket notes ref explicitly", "run")},
+		{"Azure DevOps", extractStepBlock(t, adoYAML, "Fetch promptpacket notes ref explicitly", "bash")},
 	}
 
 	env := isolatedGitEnv(t)
@@ -1330,14 +1330,14 @@ func TestExampleFetchNotesStepAgainstRealRemote(t *testing.T) {
 	source := newGitRepo(t, env)
 	base := commitFile(t, source, env, "Base commit", "base.txt", "base\n")
 	head := commitFile(t, source, env, "Feature commit", "feature.txt", "feature\n")
-	noteBody := `{"entries":[{"schemaVersion":"promptreceipts-log/0.1"}]}`
+	noteBody := `{"entries":[{"schemaVersion":"promptpacket-log/0.1"}]}`
 	notePath := writeFile(t, source, "note.json", noteBody)
-	gitOK(t, source, env, "notes", "--ref", "refs/notes/promptreceipts", "add", "-F", notePath, head)
+	gitOK(t, source, env, "notes", "--ref", "refs/notes/promptpacket", "add", "-F", notePath, head)
 
 	bareWithNotes := filepath.Join(work, "remote-with-notes.git")
 	gitOK(t, work, env, "init", "-q", "--bare", bareWithNotes)
 	gitOK(t, source, env, "push", "-q", bareWithNotes, "main")
-	gitOK(t, source, env, "push", "-q", bareWithNotes, "refs/notes/promptreceipts:refs/notes/promptreceipts")
+	gitOK(t, source, env, "push", "-q", bareWithNotes, "refs/notes/promptpacket:refs/notes/promptpacket")
 
 	bareNoNotes := filepath.Join(work, "remote-no-notes.git")
 	gitOK(t, work, env, "init", "-q", "--bare", bareNoNotes)
@@ -1354,20 +1354,20 @@ func TestExampleFetchNotesStepAgainstRealRemote(t *testing.T) {
 	for _, b := range blocks {
 		t.Run(b.name+" fetches existing notes ref", func(t *testing.T) {
 			repo := clone("clone-with-notes-"+strings.ReplaceAll(b.name, " ", "-"), bareWithNotes)
-			if res := gitResult(t, repo, env, "rev-parse", "--verify", "refs/notes/promptreceipts"); res.code == 0 {
+			if res := gitResult(t, repo, env, "rev-parse", "--verify", "refs/notes/promptpacket"); res.code == 0 {
 				t.Fatalf("fresh clone unexpectedly has notes ref before explicit fetch")
 			}
 			res := runProcess(bash, repo, env, "-c", b.script)
 			if res.code != 0 {
 				t.Fatalf("fetch step failed (exit %d):\nstdout: %s\nstderr: %s\n--- script ---\n%s", res.code, res.stdout, res.stderr, b.script)
 			}
-			if !strings.Contains(res.stdout, "Fetched refs/notes/promptreceipts") {
+			if !strings.Contains(res.stdout, "Fetched refs/notes/promptpacket") {
 				t.Errorf("fetch step output missing fetched notice: %q", res.stdout)
 			}
-			if out := gitOK(t, repo, env, "rev-parse", "--verify", "refs/notes/promptreceipts"); strings.TrimSpace(out) == "" {
+			if out := gitOK(t, repo, env, "rev-parse", "--verify", "refs/notes/promptpacket"); strings.TrimSpace(out) == "" {
 				t.Errorf("notes ref missing after fetch step")
 			}
-			if out := gitOK(t, repo, env, "notes", "--ref", "refs/notes/promptreceipts", "show", head); !strings.Contains(out, "promptreceipts-log/0.1") {
+			if out := gitOK(t, repo, env, "notes", "--ref", "refs/notes/promptpacket", "show", head); !strings.Contains(out, "promptpacket-log/0.1") {
 				t.Errorf("note for head not fetched: %q", out)
 			}
 			extract := runProcess(exampleBinary, repo, env, "extract", base+".."+head)
@@ -1381,7 +1381,7 @@ func TestExampleFetchNotesStepAgainstRealRemote(t *testing.T) {
 			if res.code != 0 {
 				t.Fatalf("fetch step failed with no remote notes ref (exit %d):\nstdout: %s\nstderr: %s", res.code, res.stdout, res.stderr)
 			}
-			if !strings.Contains(res.stdout, "No refs/notes/promptreceipts ref on origin yet") {
+			if !strings.Contains(res.stdout, "No refs/notes/promptpacket ref on origin yet") {
 				t.Errorf("absent-notes output missing notice: %q", res.stdout)
 			}
 			extract := runProcess(exampleBinary, repo, env, "extract", base+".."+head)
@@ -1397,8 +1397,8 @@ func TestExampleRangeStepsAreDeterministic(t *testing.T) {
 	if bash == "" {
 		t.Skip("bash not available; skipping shell step execution tests")
 	}
-	ghYAML := readRepoText(t, "examples/github-actions/promptreceipts-pr-comment.yml")
-	adoYAML := readRepoText(t, "examples/azure-devops/promptreceipts-pr-comment.yml")
+	ghYAML := readRepoText(t, "examples/github-actions/promptpacket-pr-comment.yml")
+	adoYAML := readRepoText(t, "examples/azure-devops/promptpacket-pr-comment.yml")
 	ghBlock := extractStepBlock(t, ghYAML, "Compute PR commit range deterministically", "run")
 	adoBlock := extractStepBlock(t, adoYAML, "Compute PR commit range deterministically", "bash")
 
@@ -1456,7 +1456,7 @@ func TestExampleRangeStepsAreDeterministic(t *testing.T) {
 		if !strings.Contains(res.stdout, "PR commit range: "+wantRange) {
 			t.Errorf("stdout missing range notice: %q", res.stdout)
 		}
-		wantVar := "##vso[task.setvariable variable=PROMPTRECEIPTS_PR_RANGE]" + wantRange
+		wantVar := "##vso[task.setvariable variable=PROMPTPACKET_PR_RANGE]" + wantRange
 		if !strings.Contains(res.stdout, wantVar) {
 			t.Errorf("stdout missing task variable line %q: %q", wantVar, res.stdout)
 		}
@@ -1487,9 +1487,9 @@ func TestInitDoesNotInstallPipelines(t *testing.T) {
 		t.Fatalf("init failed (exit %d): %s", res.code, res.stderr)
 	}
 	for _, rel := range []string{
-		".github/workflows/promptreceipts-pr-comment.yml",
-		".github/promptreceipts/upsert-pr-comment.py",
-		"azure-pipelines/promptreceipts-pr-comment.yml",
+		".github/workflows/promptpacket-pr-comment.yml",
+		".github/promptpacket/upsert-pr-comment.py",
+		"azure-pipelines/promptpacket-pr-comment.yml",
 		"azure-pipelines/upsert-pr-comment.py",
 	} {
 		if _, err := os.Stat(filepath.Join(repo, filepath.FromSlash(rel))); err == nil {
@@ -1499,11 +1499,11 @@ func TestInitDoesNotInstallPipelines(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(repo, ".github", "workflows")); err == nil {
 		t.Errorf("init created .github/workflows")
 	}
-	cfg, err := os.ReadFile(filepath.Join(repo, ".promptreceipts.json"))
+	cfg, err := os.ReadFile(filepath.Join(repo, ".promptpacket.json"))
 	if err != nil {
-		t.Fatalf("init did not write .promptreceipts.json: %v", err)
+		t.Fatalf("init did not write .promptpacket.json: %v", err)
 	}
 	if !strings.Contains(string(cfg), `"reviewSkill": false`) {
-		t.Errorf(".promptreceipts.json = %s, want reviewSkill false", cfg)
+		t.Errorf(".promptpacket.json = %s, want reviewSkill false", cfg)
 	}
 }

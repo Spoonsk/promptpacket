@@ -25,12 +25,12 @@ in PR #37.
 - Any behavior setting that is time-bound or otherwise conditionally changes
   behavior is documented with its default in one canonical settings table,
   overridable by repo/machine/org policy, and inspectable with
-  `promptreceipts config [--json]`, which shows the effective value, its source
+  `promptpacket config [--json]`, which shows the effective value, its source
   layer and any policy constraint.
 - Settings resolve in this order:
   1. **built-in default** compiled into the binary (immutable redaction floor
      sits below every layer);
-  2. **committed repo config** in `.promptreceipts.json` `settings` (visible in
+  2. **committed repo config** in `.promptpacket.json` `settings` (visible in
      PR review, identical for everyone using the repo);
   3. **per-machine user config** at the OS user config path
      (`config.json`), local and not committed;
@@ -67,21 +67,21 @@ in PR #37.
 
 ### Pinned org policy
 
-- Committed `.promptreceipts.json` may carry an optional `orgPolicy` pointer:
+- Committed `.promptpacket.json` may carry an optional `orgPolicy` pointer:
   `source`, repo-relative `path`, full 40-character lowercase hex `commit`, and
   `sha256:<64 lowercase hex>` of the exact policy file bytes. Pointer hardening
   rejects embedded credentials/userinfo, query strings/fragments, remote-helper
   specs, leading dashes, absolute/backslash/`:` paths, unknown fields and
   duplicate JSON keys (including case-fold-equal variants).
 - The policy file is strict JSON (at most 1 MiB, no duplicate keys/unknown
-  keys, schema version `promptreceipts-policy/0.1`, required `settings`
+  keys, schema version `promptpacket-policy/0.1`, required `settings`
   object); limitations are expressed per setting as bounds/locks and cannot
   touch the redaction floor.
 - `init` fetches/verifies the pointer using the local `git` executable and the
   developer's existing credentials (no shell, `GIT_TERMINAL_PROMPT=0`, bounded
   timeout from `orgRulesFetchTimeoutSeconds` or effective config), verifies the
   pinned commit, exact file sha256 and policy validation, and atomically writes
-  `<git-common-dir>/promptreceipts/org-policy.json` plus metadata (`0o600`) into
+  `<git-common-dir>/promptpacket/org-policy.json` plus metadata (`0o600`) into
   the per-clone common git dir (shared by linked worktrees, not committed).
   `--dry-run` plans the fetch/cache without fetching or writing. An already
   valid matching cache makes rerun a no-op.
@@ -127,10 +127,10 @@ in PR #37.
   (redact-then-truncate with a bounded raw reasoning suffix for positive
   lengths); `localLogRetentionDays` remains reserved because no local log store
   ships (capture writes only the redacted pending spool and per-clone watermark).
-- The local per-clone git config key `promptreceipts.copilotideUserDataDir`
+- The local per-clone git config key `promptpacket.copilotideUserDataDir`
   (multivalue, never committed) overrides VS Code Copilot user-data discovery
   for Remote-SSH/dev-container mounts. It is machine topology configuration like
-  `promptreceipts.excludeConversation`, not a documented behavior setting: no
+  `promptpacket.excludeConversation`, not a documented behavior setting: no
   env override layer, no org-policy bounds. Missing configured overrides warn
   loudly as a missing log.
 - Evidence: issue #50; [configuration.md](../configuration.md); `internal/config`,

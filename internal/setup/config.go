@@ -10,12 +10,12 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Spoonsk/promptreceipts/internal/rulelayers"
-	"github.com/Spoonsk/promptreceipts/internal/strictjson"
+	"github.com/Spoonsk/promptpacket/internal/rulelayers"
+	"github.com/Spoonsk/promptpacket/internal/strictjson"
 )
 
 const (
-	repoConfigFile              = ".promptreceipts.json"
+	repoConfigFile              = ".promptpacket.json"
 	publicRepoAckField          = "publicRepoAcknowledgment"
 	publicRepoAcknowledgmentDoc = publicRepoAckField + " must be a JSON object with acknowledged: true, repository and risk strings"
 )

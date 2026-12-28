@@ -4,7 +4,7 @@ Status: Accepted (2026-12-28)
 
 ## Context
 
-Every commit adds a note to `refs/notes/promptreceipts`. Issue #31 asked
+Every commit adds a note to `refs/notes/promptpacket`. Issue #31 asked
 whether old notes (for example >90 days) should be cleaned up to keep clones
 fast, and constrained any cleanup to be opt-in only and never a silent history
 rewrite. The maintainer also recognised prompt logs as employee data, so an
@@ -39,7 +39,7 @@ Gentlest first:
 
 - **Ship no cleanup now; notes are kept forever by default.** No fetch-side
   notes fetching, archive or prune implementation ships in v1. Orphaned notes
-  and rewritten history accumulate in `refs/notes/promptreceipts` by design
+  and rewritten history accumulate in `refs/notes/promptpacket` by design
   until real field data justifies a follow-up.
 - Reserve `notesRetentionDays` in the canonical config table: default `0` =
   keep forever, range `0..36500` (positive values would mean days); the setting

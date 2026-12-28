@@ -1,30 +1,30 @@
 ---
-name: promptreceipts-review
-description: Review the redacted prompt and model receipts behind a commit range against externally supplied acceptance criteria and produce an advisory triage verdict. Use when asked to review prompt receipts, render the prompt/model table for a PR or commit range, or evaluate whether the prompts behind a change match the acceptance criteria.
+name: promptpacket-review
+description: Review the redacted prompt and model entries behind a commit range against externally supplied acceptance criteria and produce an advisory triage verdict. Use when asked to review PromptPacket logs, render the prompt/model table for a PR or commit range, or evaluate whether the prompts behind a change match the acceptance criteria.
 ---
 
-# promptreceipts review
+# PromptPacket review
 
 Review the prompts and models behind a change. This review is **advisory**: it
 never blocks a pull request and never replaces code review. It answers one
 question: does this change warrant a follow-up code review, or a suggestion to
 rework the prompts?
 
-The installed copy of this skill is stamped with the promptreceipts binary
+The installed copy of this skill is stamped with the PromptPacket binary
 version. If the binary version reports a different version, re-run
-`promptreceipts init` to update the skill rather than editing it by hand.
+`promptpacket init` to update the skill rather than editing it by hand.
 
 ## Deterministic inputs (never scrape the PR description)
 
 Read the log only through the deterministic tooling:
 
 ```bash
-promptreceipts extract <range>
-promptreceipts review-table <range> [--criteria <text> | --criteria-file <path>] [--verdict <value>] [--json]
+promptpacket extract <range>
+promptpacket review-table <range> [--criteria <text> | --criteria-file <path>] [--verdict <value>] [--json]
 ```
 
 - `<range>` is a Git commit range such as `origin/main..HEAD` or a single
-  commit such as `HEAD`. Pipelines must fetch `refs/notes/promptreceipts`
+  commit such as `HEAD`. Pipelines must fetch `refs/notes/promptpacket`
   explicitly before running either command.
 - `extract` returns JSON whose `state` is `present`, `empty` or `missing`.
   Never reconstruct the log by scraping a PR description, commit message or

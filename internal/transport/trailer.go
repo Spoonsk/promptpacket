@@ -5,19 +5,19 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Spoonsk/promptreceipts/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/logschema"
 )
 
 // Commit-message trailer keys. The trailer carries identifiers only; the full
 // redacted transcript lives in the git note.
 const (
-	TrailerLog     = "Promptreceipts-Log"
-	TrailerCount   = "Promptreceipts-Count"
-	TrailerHash    = "Promptreceipts-Hash"
-	TrailerSession = "Promptreceipts-Session"
-	TrailerModel   = "Promptreceipts-Model"
+	TrailerLog     = "PromptPacket-Log"
+	TrailerCount   = "PromptPacket-Count"
+	TrailerHash    = "PromptPacket-Hash"
+	TrailerSession = "PromptPacket-Session"
+	TrailerModel   = "PromptPacket-Model"
 
-	trailerKeyPrefix = "Promptreceipts-"
+	trailerKeyPrefix = "PromptPacket-"
 )
 
 // BuildTrailerLines renders the trailer block for the entries attached in this
@@ -81,7 +81,7 @@ func isTrailerLine(line string) (key, value string, ok bool) {
 	return key, strings.TrimSpace(line[idx+1:]), true
 }
 
-// ParseTrailers extracts Promptreceipts-* trailer key/value pairs from a
+// ParseTrailers extracts PromptPacket-* trailer key/value pairs from a
 // commit message. Repeated keys (Session, Model) are preserved in order.
 func ParseTrailers(message string) map[string][]string {
 	out := map[string][]string{}
@@ -96,9 +96,9 @@ func ParseTrailers(message string) map[string][]string {
 	return out
 }
 
-// HasPromptreceiptsTrailer reports whether the message carries any
-// Promptreceipts-* trailer.
-func HasPromptreceiptsTrailer(message string) bool {
+// HasPromptPacketTrailer reports whether the message carries any
+// PromptPacket-* trailer.
+func HasPromptPacketTrailer(message string) bool {
 	for _, raw := range strings.Split(message, "\n") {
 		if _, _, ok := isTrailerLine(strings.TrimSuffix(raw, "\r")); ok {
 			return true
@@ -107,10 +107,10 @@ func HasPromptreceiptsTrailer(message string) bool {
 	return false
 }
 
-// StripPromptreceiptsTrailers removes existing Promptreceipts-* trailer lines
+// StripPromptPacketTrailers removes existing PromptPacket-* trailer lines
 // before fresh identifiers are appended on an amend. The returned message
 // keeps a single trailing newline when non-empty.
-func StripPromptreceiptsTrailers(message string) string {
+func StripPromptPacketTrailers(message string) string {
 	var b strings.Builder
 	for _, raw := range strings.SplitAfter(message, "\n") {
 		line := strings.TrimSuffix(raw, "\n")

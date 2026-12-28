@@ -4,7 +4,7 @@ Status: Accepted (2026-12-28)
 
 ## Context
 
-promptreceipts handles redaction rules, organization policy pointers,
+PromptPacket handles redaction rules, organization policy pointers,
 configuration, git notes, prompts and secrets. Inputs such as committed config,
 org rules/policy files, cache metadata and pointers are security-relevant:
 silently ignored typos can disable a rule or leave a policy unapplied, and
@@ -23,17 +23,17 @@ throughout [configuration.md](../configuration.md),
 
 ### Strict input parsing and bounded validation
 
-- Committed `.promptreceipts.json`, rules files, org policy files, org
+- Committed `.promptpacket.json`, rules files, org policy files, org
   rules/policy pointers and cache metadata are parsed with strict JSON:
   duplicate object keys at any nesting level (including case-fold-equal
   variants such as `pattern` + `Pattern`) rejected, unknown fields rejected,
   non-object roots rejected, trailing data rejected, and depth/size limits
   enforced.
-- Rules files (`promptreceipts-rules/0.1`) additionally enforce bounded file
+- Rules files (`promptpacket-rules/0.1`) additionally enforce bounded file
   size (1 MiB), rule count (≤512), id/pattern length limits, Go RE2 pattern
   validity, non-empty-match requirement, controlled placeholder type vocabulary,
   and deterministic benign validation probes (match-everything rejected;
-  match-nothing advisory). Policy files (`promptreceipts-policy/0.1`) are ≤1 MiB,
+  match-nothing advisory). Policy files (`promptpacket-policy/0.1`) are ≤1 MiB,
   require a `settings` object and validate setting names/types/ranges/bounds.
 - Pointer validation is strict: required non-empty strings (source/path/full
   40-hex commit/sha256), hardened source rules (no embedded credentials/userinfo,
@@ -53,7 +53,7 @@ throughout [configuration.md](../configuration.md),
   applied, `config` still prints the effective config with policy not in force
   (exit 0), and `init` fetches/verifies on a normal run (warn-only on fetch
   failure). `config` does not check the org-rules cache.
-- Unrelated unknown top-level fields in committed `.promptreceipts.json` are
+- Unrelated unknown top-level fields in committed `.promptpacket.json` are
   preserved for additive forward compatibility; known-section unknown keys are
   validation errors. Schema validation (ADR 0004) validates core entry fields,
   timestamps, enums and branch shape strictly.

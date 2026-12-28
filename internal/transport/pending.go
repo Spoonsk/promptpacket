@@ -8,18 +8,18 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/Spoonsk/promptreceipts/internal/gitutil"
-	"github.com/Spoonsk/promptreceipts/internal/logschema"
-	"github.com/Spoonsk/promptreceipts/internal/redaction"
+	"github.com/Spoonsk/promptpacket/internal/gitutil"
+	"github.com/Spoonsk/promptpacket/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/redaction"
 )
 
 // PendingPath is the per-worktree pending spool file. Capture integrations or
 // fixtures write already-redacted log containers here; the commit hooks drain
 // it after a note is attached successfully. In a normal clone it resolves to
-// .git/promptreceipts/pending.json; linked worktrees keep their own spool
+// .git/promptpacket/pending.json; linked worktrees keep their own spool
 // under their per-worktree git dir.
 func PendingPath(r gitutil.Repo) string {
-	return filepath.Join(r.GitDir, "promptreceipts", "pending.json")
+	return filepath.Join(r.GitDir, "promptpacket", "pending.json")
 }
 
 // ReadPending reads the pending spool. It accepts one container or several
@@ -52,7 +52,7 @@ func ReadPendingContext(ctx context.Context, r gitutil.Repo) (entries []logschem
 	}
 	entries, err = logschema.ParseStream(data)
 	if err != nil {
-		return nil, true, fmt.Errorf("pending spool is not a valid promptreceipts container: %w", err)
+		return nil, true, fmt.Errorf("pending spool is not a valid promptpacket container: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, true, err

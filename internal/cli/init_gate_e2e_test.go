@@ -7,13 +7,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Spoonsk/promptreceipts/internal/setup"
-	"github.com/Spoonsk/promptreceipts/internal/skill"
+	"github.com/Spoonsk/promptpacket/internal/setup"
+	"github.com/Spoonsk/promptpacket/internal/skill"
 )
 
 func assertNoE2EInitWrites(t *testing.T, r *testRepo) {
 	t.Helper()
-	if _, err := os.Stat(filepath.Join(r.dir, ".promptreceipts.json")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(r.dir, ".promptpacket.json")); !os.IsNotExist(err) {
 		t.Errorf("config was written before gate accepted (err=%v)", err)
 	}
 	hooksDir := r.hooksDir()
@@ -33,7 +33,7 @@ func assertNoE2EInitWrites(t *testing.T, r *testRepo) {
 	if out := r.gitRes("config", "--local", "--get-all", "notes.rewriteRef"); out.code == 0 && strings.TrimSpace(out.stdout) != "" {
 		t.Errorf("notes.rewriteRef applied before gate accepted: %q", out.stdout)
 	}
-	if out := r.gitRes("config", "--local", "--get-all", "remote.origin.fetch"); out.code == 0 && strings.Contains(out.stdout, "refs/notes/promptreceipts") {
+	if out := r.gitRes("config", "--local", "--get-all", "remote.origin.fetch"); out.code == 0 && strings.Contains(out.stdout, "refs/notes/promptpacket") {
 		t.Errorf("notes fetch refspec applied before gate accepted: %q", out.stdout)
 	}
 }
@@ -107,7 +107,7 @@ func TestE2EInitPublicRepoAcknowledgmentGate(t *testing.T) {
 	if !strings.Contains(live.stdout, "public-repo acknowledgment accepted") {
 		t.Errorf("live status missing acknowledgment accepted:\n%s", live.stdout)
 	}
-	cfgPath := filepath.Join(r.dir, ".promptreceipts.json")
+	cfgPath := filepath.Join(r.dir, ".promptpacket.json")
 	cfgBytes, err := os.ReadFile(cfgPath)
 	if err != nil {
 		t.Fatalf("config not written: %v", err)

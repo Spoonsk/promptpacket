@@ -21,19 +21,19 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Spoonsk/promptreceipts/internal/redaction"
-	"github.com/Spoonsk/promptreceipts/internal/strictjson"
+	"github.com/Spoonsk/promptpacket/internal/redaction"
+	"github.com/Spoonsk/promptpacket/internal/strictjson"
 )
 
 const (
 	// OrgRulesCacheRulesName is the cached org rules file under the common
-	// git dir's promptreceipts/ directory. Never committed or tracked.
+	// git dir's promptpacket/ directory. Never committed or tracked.
 	OrgRulesCacheRulesName = "org-rules.json"
 	// OrgRulesCacheMetaName is the cache metadata file recording the pinned
 	// pointer (source, path, commit, sha256) the cached rules came from.
 	OrgRulesCacheMetaName = "org-rules.meta.json"
 	// OrgPolicyCachePolicyName is the cached org policy file under the common
-	// git dir's promptreceipts/ directory (shared by worktrees, not committed).
+	// git dir's promptpacket/ directory (shared by worktrees, not committed).
 	OrgPolicyCachePolicyName = "org-policy.json"
 	// OrgPolicyCacheMetaName records the pinned orgPolicy pointer the cached
 	// policy came from.
@@ -50,7 +50,7 @@ var (
 )
 
 // OrgRulesPointer is the committed include pointer under the top-level
-// orgRules field of .promptreceipts.json.
+// orgRules field of .promptpacket.json.
 type OrgRulesPointer struct {
 	Source string `json:"source"`
 	Path   string `json:"path"`
@@ -59,7 +59,7 @@ type OrgRulesPointer struct {
 }
 
 // OrgPolicyPointer is the committed include pointer under the top-level
-// orgPolicy field of .promptreceipts.json. It has the same pinned shape and
+// orgPolicy field of .promptpacket.json. It has the same pinned shape and
 // validation rules as orgRules (no embedded credentials/userinfo, query or
 // fragment).
 type OrgPolicyPointer struct {
@@ -256,23 +256,23 @@ func validateOrgPath(field, p string) error {
 // CachePaths returns the deterministic per-clone org rules cache paths under
 // the repository common git dir so linked worktrees share the cache.
 func CachePaths(commonGitDir string) (rulesPath, metaPath string) {
-	dir := filepath.Join(commonGitDir, "promptreceipts")
+	dir := filepath.Join(commonGitDir, "promptpacket")
 	return filepath.Join(dir, OrgRulesCacheRulesName), filepath.Join(dir, OrgRulesCacheMetaName)
 }
 
 // Cache reason categories (value-free, safe to print in warnings).
 const (
-	OrgCacheReasonMissing      = "cached org rules are missing (run promptreceipts init)"
-	OrgCacheReasonMetaInvalid  = "cached org rules metadata is invalid (run promptreceipts init)"
-	OrgCacheReasonStale        = "cached org rules do not match the committed orgRules pointer (stale pin; run promptreceipts init)"
-	OrgCacheReasonDigest       = "cached org rules content digest does not match the pinned sha256 (run promptreceipts init)"
-	OrgCacheReasonInvalidRules = "cached org rules file is not a valid rules file (run promptreceipts init)"
+	OrgCacheReasonMissing      = "cached org rules are missing (run promptpacket init)"
+	OrgCacheReasonMetaInvalid  = "cached org rules metadata is invalid (run promptpacket init)"
+	OrgCacheReasonStale        = "cached org rules do not match the committed orgRules pointer (stale pin; run promptpacket init)"
+	OrgCacheReasonDigest       = "cached org rules content digest does not match the pinned sha256 (run promptpacket init)"
+	OrgCacheReasonInvalidRules = "cached org rules file is not a valid rules file (run promptpacket init)"
 )
 
 // OrgCacheWriteReason is the fixed, value-free reason category reported for
 // any org rules cache filesystem write failure. Raw OS/path error text is
 // never included in warnings or init output.
-const OrgCacheWriteReason = "could not write org rules cache (filesystem error; check permissions and re-run promptreceipts init)"
+const OrgCacheWriteReason = "could not write org rules cache (filesystem error; check permissions and re-run promptpacket init)"
 
 // ErrOrgCacheWrite normalizes all cache-write filesystem failures.
 var ErrOrgCacheWrite = errors.New(OrgCacheWriteReason)
@@ -287,14 +287,14 @@ func OrgNotInForce(pointer OrgRulesPointer, reason string) string {
 // OrgPointerNotInForce renders the banner when the committed orgRules pointer
 // itself is malformed (the error is value-free).
 func OrgPointerNotInForce(err error) string {
-	return fmt.Sprintf("ORG REDACTION RULES ARE NOT IN FORCE: .promptreceipts.json orgRules pointer is malformed (%v); fix the committed config and re-run promptreceipts init", err)
+	return fmt.Sprintf("ORG REDACTION RULES ARE NOT IN FORCE: .promptpacket.json orgRules pointer is malformed (%v); fix the committed config and re-run promptpacket init", err)
 }
 
-// OrgConfigUnreadableNotInForce renders the banner when .promptreceipts.json
+// OrgConfigUnreadableNotInForce renders the banner when .promptpacket.json
 // exists but cannot be read or parsed, so the org layer configuration is
 // unknown.
 func OrgConfigUnreadableNotInForce() string {
-	return "ORG REDACTION RULES ARE NOT IN FORCE: .promptreceipts.json could not be read or parsed as JSON, so the org rules configuration is unknown"
+	return "ORG REDACTION RULES ARE NOT IN FORCE: .promptpacket.json could not be read or parsed as JSON, so the org rules configuration is unknown"
 }
 
 // CheckOrgCache reads and validates the cached org rules against the pointer.
@@ -401,21 +401,21 @@ func RemoveOrgCache(commonGitDir string) {
 // under the common git dir, beside the org-rules cache (shared by worktrees,
 // never committed or tracked).
 func PolicyCachePaths(commonGitDir string) (policyPath, metaPath string) {
-	dir := filepath.Join(commonGitDir, "promptreceipts")
+	dir := filepath.Join(commonGitDir, "promptpacket")
 	return filepath.Join(dir, OrgPolicyCachePolicyName), filepath.Join(dir, OrgPolicyCacheMetaName)
 }
 
 // Org policy cache reason categories (value-free, safe to print in warnings).
 const (
-	OrgPolicyCacheReasonMissing     = "cached org policy is missing (run promptreceipts init)"
-	OrgPolicyCacheReasonMetaInvalid = "cached org policy metadata is invalid (run promptreceipts init)"
-	OrgPolicyCacheReasonStale       = "cached org policy does not match the committed orgPolicy pointer (stale pin; run promptreceipts init)"
-	OrgPolicyCacheReasonDigest      = "cached org policy content digest does not match the pinned sha256 (run promptreceipts init)"
+	OrgPolicyCacheReasonMissing     = "cached org policy is missing (run promptpacket init)"
+	OrgPolicyCacheReasonMetaInvalid = "cached org policy metadata is invalid (run promptpacket init)"
+	OrgPolicyCacheReasonStale       = "cached org policy does not match the committed orgPolicy pointer (stale pin; run promptpacket init)"
+	OrgPolicyCacheReasonDigest      = "cached org policy content digest does not match the pinned sha256 (run promptpacket init)"
 )
 
 // OrgPolicyWriteReason is the fixed value-free reason category for any org
 // policy cache filesystem write failure.
-const OrgPolicyWriteReason = "could not write org policy cache (filesystem error; check permissions and re-run promptreceipts init)"
+const OrgPolicyWriteReason = "could not write org policy cache (filesystem error; check permissions and re-run promptpacket init)"
 
 // ErrOrgPolicyWrite normalizes all policy cache-write filesystem failures.
 var ErrOrgPolicyWrite = errors.New(OrgPolicyWriteReason)
@@ -429,7 +429,7 @@ func OrgPolicyNotInForce(pointer OrgPolicyPointer, reason string) string {
 // OrgPolicyPointerNotInForce renders the banner when the committed orgPolicy
 // pointer itself is malformed (the error is value-free).
 func OrgPolicyPointerNotInForce(err error) string {
-	return fmt.Sprintf("ORG POLICY IS NOT IN FORCE: .promptreceipts.json orgPolicy pointer is malformed (%v); fix the committed config and re-run promptreceipts init", err)
+	return fmt.Sprintf("ORG POLICY IS NOT IN FORCE: .promptpacket.json orgPolicy pointer is malformed (%v); fix the committed config and re-run promptpacket init", err)
 }
 
 // CheckOrgPolicyCache reads and verifies the cached org policy bytes against
@@ -522,7 +522,7 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return ErrOrgCacheWrite
 	}
-	tmp, err := os.CreateTemp(dir, ".promptreceipts-org-rules-*")
+	tmp, err := os.CreateTemp(dir, ".promptpacket-org-rules-*")
 	if err != nil {
 		return ErrOrgCacheWrite
 	}
@@ -589,7 +589,7 @@ func fetchPinnedOrgBlob(kind, fileLabel, source, path, commit, sha string, timeo
 	if effectiveTimeout <= 0 {
 		effectiveTimeout = orgFetchTimeout
 	}
-	tmp, err := os.MkdirTemp("", "promptreceipts-org-fetch-*")
+	tmp, err := os.MkdirTemp("", "promptpacket-org-fetch-*")
 	if err != nil {
 		return nil, &OrgFetchError{Reason: fmt.Sprintf("could not create a temporary directory for the %s fetch", kind)}
 	}

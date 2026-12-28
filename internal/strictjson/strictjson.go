@@ -1,5 +1,5 @@
 // Package strictjson provides strict, value-free JSON decoding helpers for the
-// security-sensitive documents promptreceipts parses (custom rules files, the
+// security-sensitive documents promptpacket parses (custom rules files, the
 // orgRules pointer, cache metadata and committed config). It rejects duplicate
 // JSON object keys at every nesting level, unknown struct fields, non-object
 // roots and trailing data, and deliberately sanitizes errors so untrusted JSON

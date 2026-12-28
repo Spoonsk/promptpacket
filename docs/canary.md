@@ -15,22 +15,22 @@ The PR gate is layers 1–3; see
 [`canary/canary.py`](../canary/canary.py) is Python 3 standard library only and
 env-driven — no maintainer values are baked in. Both forges share one script:
 
-- **GitHub** (`PROMPTRECEIPTS_CANARY_FORGE=github`): against the dedicated
-  public test repo `Spoonsk/promptreceipts-canary` (synthetic fixtures only; its
-  copy of the #7 GitHub Actions example pipeline and `bin/promptreceipts` live
+- **GitHub** (`PROMPTPACKET_CANARY_FORGE=github`): against the dedicated
+  public test repo `Spoonsk/promptpacket-canary` (synthetic fixtures only; its
+  copy of the #7 GitHub Actions example pipeline and `bin/promptpacket` live
   there). The canary clones the base branch, creates a throwaway
   `canary/github/<timestamp-rand>` branch with a synthetic note fixture, pushes
-  the branch and `refs/notes/promptreceipts`, opens a PR, polls issue comments
-  for the marker, asserts the promptreceipts review table, then closes the PR
+  the branch and `refs/notes/promptpacket`, opens a PR, polls issue comments
+  for the marker, asserts the PromptPacket review table, then closes the PR
   and deletes the branch/note.
-- **Azure DevOps** (`PROMPTRECEIPTS_CANARY_FORGE=azuredevops`): the same flow
+- **Azure DevOps** (`PROMPTPACKET_CANARY_FORGE=azuredevops`): the same flow
   against a test organization/project/repo with the #7 Azure DevOps example
   pipeline configured. It posts a PR via the REST API, polls PR threads
   (following `continuationToken` pagination), asserts the comment and abandons
   the PR during cleanup.
 - **Org-rules scenario** (when org-rules env is configured; runs by default in
   the GitHub job and optionally in the Azure DevOps job): uses the private
-  synthetic canary repo `Spoonsk/promptreceipts-canary-org-rules` to exercise
+  synthetic canary repo `Spoonsk/promptpacket-canary-org-rules` to exercise
   the authenticated org rules fetch, pin verification, cache and hook
   redaction end to end, plus a stale-pin loud-warning check.
 
@@ -47,9 +47,9 @@ never printed, logged, placed in git argv/URLs or written into repo config.
 | `2` | Usage/config error: invalid forge, missing/malformed required value, credential-bearing URL, bad poll timeout/interval | `canary: error: ...` |
 | `3` | Forge credential invalid/expired (Azure DevOps PAT or GitHub token) | `canary: CREDENTIAL ERROR: ...`, distinct loud message stating it is not a tool regression |
 
-Skip-clean rules: if `PROMPTRECEIPTS_CANARY_FORGE` is unset, prints
+Skip-clean rules: if `PROMPTPACKET_CANARY_FORGE` is unset, prints
 `CANARY SKIPPED: ...` and exits 0. If forge is `github` and
-`PROMPTRECEIPTS_CANARY_GITHUB_REPOSITORY` or `_TOKEN` is missing, or forge is
+`PROMPTPACKET_CANARY_GITHUB_REPOSITORY` or `_TOKEN` is missing, or forge is
 `azuredevops` and any of `_ORGANIZATION`, `_PROJECT`, `_REPOSITORY`, `_PAT` is
 missing, likewise skip with exit 0; missing names are listed, never values.
 An unrecognised forge value is a usage error (exit 2).
@@ -61,7 +61,7 @@ an authenticated preflight API call. HTTP `401`/`203` or an ADO sign-in/HTML
 response (redirect to a login page) fails with exit code 3 and a message like:
 
 ```text
-canary: CREDENTIAL ERROR: Azure DevOps PAT is expired or invalid (HTTP 401); this is a credential problem, not a tool regression. Rotate the PAT secret (PROMPTRECEIPTS_CANARY_ADO_PAT) and re-run.
+canary: CREDENTIAL ERROR: Azure DevOps PAT is expired or invalid (HTTP 401); this is a credential problem, not a tool regression. Rotate the PAT secret (PROMPTPACKET_CANARY_ADO_PAT) and re-run.
 ```
 
 GitHub preflight HTTP `401`/`203` similarly fails loudly with exit code 3 and a
@@ -74,48 +74,48 @@ regression.
 
 | Variable | Required | Default | Meaning |
 | --- | --- | --- | --- |
-| `PROMPTRECEIPTS_BIN` | no | `promptreceipts` | Built `promptreceipts` binary (used by the org-rules scenario). The workflow builds `dist/promptreceipts` and points here. |
-| `PROMPTRECEIPTS_CANARY_FORGE` | for live run | unset → skip | `github` or `azuredevops`. |
-| `PROMPTRECEIPTS_CANARY_POLL_TIMEOUT` | no | `300` | Seconds to wait for the PR comment marker. |
-| `PROMPTRECEIPTS_CANARY_POLL_INTERVAL` | no | `5` | Seconds between comment/thread polls. |
+| `PROMPTPACKET_BIN` | no | `promptpacket` | Built `promptpacket` binary (used by the org-rules scenario). The workflow builds `dist/promptpacket` and points here. |
+| `PROMPTPACKET_CANARY_FORGE` | for live run | unset → skip | `github` or `azuredevops`. |
+| `PROMPTPACKET_CANARY_POLL_TIMEOUT` | no | `300` | Seconds to wait for the PR comment marker. |
+| `PROMPTPACKET_CANARY_POLL_INTERVAL` | no | `5` | Seconds between comment/thread polls. |
 
 ### GitHub canary
 
 | Variable | Required | Default | Meaning |
 | --- | --- | --- | --- |
-| `PROMPTRECEIPTS_CANARY_GITHUB_REPOSITORY` | yes (live skip if missing) | — | Target canary repo `owner/repo`; workflow default `Spoonsk/promptreceipts-canary`. |
-| `PROMPTRECEIPTS_CANARY_GITHUB_TOKEN` | yes (live skip if missing) | — | Token for the canary target repo and org-rules repo. **Not** the main repository's `GITHUB_TOKEN` (cannot cross repositories; token-created PRs do not trigger workflows). |
-| `PROMPTRECEIPTS_CANARY_GITHUB_API_URL` | no | `https://api.github.com` | API base URL (mock tests override). |
-| `PROMPTRECEIPTS_CANARY_GITHUB_GIT_URL` | no | `https://github.com/{repository}.git` | Git remote (mock/local bare repo tests override). |
-| `PROMPTRECEIPTS_CANARY_GITHUB_BASE_BRANCH` | no | `main` | PR base branch. |
+| `PROMPTPACKET_CANARY_GITHUB_REPOSITORY` | yes (live skip if missing) | — | Target canary repo `owner/repo`; workflow default `Spoonsk/promptpacket-canary`. |
+| `PROMPTPACKET_CANARY_GITHUB_TOKEN` | yes (live skip if missing) | — | Token for the canary target repo and org-rules repo. **Not** the main repository's `GITHUB_TOKEN` (cannot cross repositories; token-created PRs do not trigger workflows). |
+| `PROMPTPACKET_CANARY_GITHUB_API_URL` | no | `https://api.github.com` | API base URL (mock tests override). |
+| `PROMPTPACKET_CANARY_GITHUB_GIT_URL` | no | `https://github.com/{repository}.git` | Git remote (mock/local bare repo tests override). |
+| `PROMPTPACKET_CANARY_GITHUB_BASE_BRANCH` | no | `main` | PR base branch. |
 
 ### Azure DevOps canary
 
 | Variable | Required | Default | Meaning |
 | --- | --- | --- | --- |
-| `PROMPTRECEIPTS_CANARY_ADO_ORGANIZATION` | yes (live skip if missing) | — | Azure DevOps organization. |
-| `PROMPTRECEIPTS_CANARY_ADO_PROJECT` | yes (live skip if missing) | — | Test project. |
-| `PROMPTRECEIPTS_CANARY_ADO_REPOSITORY` | yes (live skip if missing) | — | Test repository. |
-| `PROMPTRECEIPTS_CANARY_ADO_PAT` | yes (live skip if missing) | — | Personal access token scoped to the test project only (see [PAT scopes](#pat-scopes)). |
-| `PROMPTRECEIPTS_CANARY_ADO_COLLECTION_URI` | no | `https://dev.azure.com/{organization}` | Collection URL. |
-| `PROMPTRECEIPTS_CANARY_ADO_GIT_URL` | no | `https://dev.azure.com/{org}/{project}/_git/{repository}` | Git remote (local bare repo tests override). |
-| `PROMPTRECEIPTS_CANARY_ADO_BASE_BRANCH` | no | `main` | PR target branch. |
+| `PROMPTPACKET_CANARY_ADO_ORGANIZATION` | yes (live skip if missing) | — | Azure DevOps organization. |
+| `PROMPTPACKET_CANARY_ADO_PROJECT` | yes (live skip if missing) | — | Test project. |
+| `PROMPTPACKET_CANARY_ADO_REPOSITORY` | yes (live skip if missing) | — | Test repository. |
+| `PROMPTPACKET_CANARY_ADO_PAT` | yes (live skip if missing) | — | Personal access token scoped to the test project only (see [PAT scopes](#pat-scopes)). |
+| `PROMPTPACKET_CANARY_ADO_COLLECTION_URI` | no | `https://dev.azure.com/{organization}` | Collection URL. |
+| `PROMPTPACKET_CANARY_ADO_GIT_URL` | no | `https://dev.azure.com/{org}/{project}/_git/{repository}` | Git remote (local bare repo tests override). |
+| `PROMPTPACKET_CANARY_ADO_BASE_BRANCH` | no | `main` | PR target branch. |
 
 ### Org-rules canary scenario
 
 | Variable | Required | Default | Meaning |
 | --- | --- | --- | --- |
-| `PROMPTRECEIPTS_CANARY_ORG_RULES_REPOSITORY` | for org scenario | unset → org scenario skipped, basic PR canary runs | Private rules repo `owner/repo`; workflow value `Spoonsk/promptreceipts-canary-org-rules`. |
-| `PROMPTRECEIPTS_CANARY_ORG_RULES_TOKEN` | when live org repo uses HTTPS | falls back to `PROMPTRECEIPTS_CANARY_GITHUB_TOKEN` | Read credential for the private rules repo. Workflow passes the same GitHub canary secret. |
-| `PROMPTRECEIPTS_CANARY_ORG_RULES_PATH` | no | `rules.json` | Repository-relative rules file path. |
-| `PROMPTRECEIPTS_CANARY_ORG_RULES_SOURCE` | local/test override | derived from repository as `https://github.com/{repository}.git` | Local bare/path or URL source override for local testing. Credential-bearing URLs/userinfo are rejected. |
-| `PROMPTRECEIPTS_CANARY_ORG_RULES_COMMIT` | only with source override | resolved from source `HEAD` | Full 40-character lowercase commit pin override (local tests). |
-| `PROMPTRECEIPTS_CANARY_ORG_RULES_SHA256` | only with source override | computed from file bytes at pin | `sha256:<64 lowercase hex>` digest override (local tests; must match bytes at the pinned commit). |
+| `PROMPTPACKET_CANARY_ORG_RULES_REPOSITORY` | for org scenario | unset → org scenario skipped, basic PR canary runs | Private rules repo `owner/repo`; workflow value `Spoonsk/promptpacket-canary-org-rules`. |
+| `PROMPTPACKET_CANARY_ORG_RULES_TOKEN` | when live org repo uses HTTPS | falls back to `PROMPTPACKET_CANARY_GITHUB_TOKEN` | Read credential for the private rules repo. Workflow passes the same GitHub canary secret. |
+| `PROMPTPACKET_CANARY_ORG_RULES_PATH` | no | `rules.json` | Repository-relative rules file path. |
+| `PROMPTPACKET_CANARY_ORG_RULES_SOURCE` | local/test override | derived from repository as `https://github.com/{repository}.git` | Local bare/path or URL source override for local testing. Credential-bearing URLs/userinfo are rejected. |
+| `PROMPTPACKET_CANARY_ORG_RULES_COMMIT` | only with source override | resolved from source `HEAD` | Full 40-character lowercase commit pin override (local tests). |
+| `PROMPTPACKET_CANARY_ORG_RULES_SHA256` | only with source override | computed from file bytes at pin | `sha256:<64 lowercase hex>` digest override (local tests; must match bytes at the pinned commit). |
 
 For live org rules the script clones/fetches the source with the token,
 resolves `HEAD` commit and the rules file bytes, computes the sha256 digest,
 and writes a committed pointer pinned to that exact commit/digest into the
-throwaway branch's `.promptreceipts.json` (preserving existing fields). The
+throwaway branch's `.promptpacket.json` (preserving existing fields). The
 source is validated to refuse embedded credentials/userinfo, query strings,
 fragments and git remote-helper syntax before it can be written or printed.
 When org-rules env is absent the script runs the basic PR-comment canary with a
@@ -137,21 +137,21 @@ direct synthetic note fixture and logs
   git HTTP auth uses the PAT through an environment-only credential helper.
 - Expiry: Azure DevOps PATs expire (max ~1 year). The preflight call turns
   `401`/`203`/HTML sign-in responses into the loud exit-code-3 failure above.
-  Rotate the secret and re-run; never treat that failure as a promptreceipts
+  Rotate the secret and re-run; never treat that failure as a PromptPacket
   regression.
 
 ### GitHub token
 
 - Create a dedicated fine-grained PAT (or GitHub App installation token)
   limited to the canary targets, stored as the repository secret
-  `PROMPTRECEIPTS_CANARY_GITHUB_TOKEN`:
-  - `Spoonsk/promptreceipts-canary`: **Contents: read/write** (clone, push
+  `PROMPTPACKET_CANARY_GITHUB_TOKEN`:
+  - `Spoonsk/promptpacket-canary`: **Contents: read/write** (clone, push
     branch, push notes ref, delete branch), **Pull requests: read/write**
     (open/close PR, read issue comments), **Actions/Workflows: read** (inspect
     canary pipeline runs/status).
-  - `Spoonsk/promptreceipts-canary-org-rules` (private): **Contents: read**
+  - `Spoonsk/promptpacket-canary-org-rules` (private): **Contents: read**
     (authenticated org rules fetch).
-  - `Spoonsk/promptreceipts` itself: no write scope needed.
+  - `Spoonsk/promptpacket` itself: no write scope needed.
 - **Not the main repository `GITHUB_TOKEN`.** The built-in `GITHUB_TOKEN`
   cannot cross repositories and PRs opened with it do not trigger other
   workflows (GitHub anti-recursion), so the target repo's #7 pipeline would
@@ -176,19 +176,19 @@ tokens (and their Basic encodings) with `[REDACTED]`.
 
 These are **not** added by this change; the workflow skips cleanly until the
 maintainer adds them under Settings → Secrets and variables → Actions for
-`Spoonsk/promptreceipts`:
+`Spoonsk/promptpacket`:
 
 | Kind | Name | Used by | Purpose |
 | --- | --- | --- | --- |
-| Secret | `PROMPTRECEIPTS_CANARY_GITHUB_TOKEN` | `github-canary`, `azure-devops-canary` (org rules token) | GitHub canary target + private org-rules read token (see scopes above). |
-| Secret | `PROMPTRECEIPTS_CANARY_ADO_PAT` | `azure-devops-canary` | Azure DevOps PAT scoped to Code read/write + PR threads on the test project only. |
-| Variable | `PROMPTRECEIPTS_CANARY_ADO_ORGANIZATION` | `azure-devops-canary` | Azure DevOps test organization. |
-| Variable | `PROMPTRECEIPTS_CANARY_ADO_PROJECT` | `azure-devops-canary` | Azure DevOps test project. |
-| Variable | `PROMPTRECEIPTS_CANARY_ADO_REPOSITORY` | `azure-devops-canary` | Azure DevOps test repository. |
+| Secret | `PROMPTPACKET_CANARY_GITHUB_TOKEN` | `github-canary`, `azure-devops-canary` (org rules token) | GitHub canary target + private org-rules read token (see scopes above). |
+| Secret | `PROMPTPACKET_CANARY_ADO_PAT` | `azure-devops-canary` | Azure DevOps PAT scoped to Code read/write + PR threads on the test project only. |
+| Variable | `PROMPTPACKET_CANARY_ADO_ORGANIZATION` | `azure-devops-canary` | Azure DevOps test organization. |
+| Variable | `PROMPTPACKET_CANARY_ADO_PROJECT` | `azure-devops-canary` | Azure DevOps test project. |
+| Variable | `PROMPTPACKET_CANARY_ADO_REPOSITORY` | `azure-devops-canary` | Azure DevOps test repository. |
 
 The GitHub canary job also hardcodes the synthetic target repo defaults
-(`PROMPTRECEIPTS_CANARY_GITHUB_REPOSITORY=Spoonsk/promptreceipts-canary`,
-`PROMPTRECEIPTS_CANARY_ORG_RULES_REPOSITORY=Spoonsk/promptreceipts-canary-org-rules`,
+(`PROMPTPACKET_CANARY_GITHUB_REPOSITORY=Spoonsk/promptpacket-canary`,
+`PROMPTPACKET_CANARY_ORG_RULES_REPOSITORY=Spoonsk/promptpacket-canary-org-rules`,
 `_PATH=rules.json`) as workflow env defaults; secrets/variables are referenced
 only in `env:`, never in `if:` expressions.
 
@@ -198,10 +198,10 @@ only in `env:`, never in `if:` expressions.
 
 - triggers: `schedule` (nightly UTC) + `workflow_dispatch` **only** — no pull
   request event trigger, no `pull_request_target`;
-- same-repo guard on each job: `if: github.repository == 'Spoonsk/promptreceipts'`;
+- same-repo guard on each job: `if: github.repository == 'Spoonsk/promptpacket'`;
 - main-repository permissions read-only: `contents: read`;
 - `concurrency` serialises canary runs; job/step timeouts bound runs;
-- builds `dist/promptreceipts` and runs `python3 canary/canary.py`;
+- builds `dist/promptpacket` and runs `python3 canary/canary.py`;
 - is **not a required PR check**; fork PRs never receive these secrets. Layers
   1–3 (`go test ./...` etc.) are the required gate on every PR including forks.
 
@@ -213,7 +213,7 @@ repo's adapted #7 pipeline copy.
 
 ## Org-rules canary repo
 
-- Private repository: `Spoonsk/promptreceipts-canary-org-rules` (synthetic
+- Private repository: `Spoonsk/promptpacket-canary-org-rules` (synthetic
   rules only; holds `rules.json` + README; no Actions needed).
 - Pinned contents (main root commit):
   `81d2311cf14a91633007a177d078d7c0e7437387`, `rules.json` size 184 bytes,
@@ -221,15 +221,15 @@ repo's adapted #7 pipeline copy.
   Rule: `canary-org-only-token`, pattern `ORGONLY_[A-Za-z0-9]{12,}`, type
   `token`.
 - Success scenario on the throwaway branch:
-  1. write `.promptreceipts.json` preserving existing fields with the pinned
+  1. write `.promptpacket.json` preserving existing fields with the pinned
      `orgRules` pointer;
-  2. run built `promptreceipts init --no-review-skill --accept-public-repo <display>`
+  2. run built `promptpacket init --no-review-skill --accept-public-repo <display>`
      in the clone with safe git auth for the private rules fetch; assert exit
      0, no `NOT IN FORCE` warning, cache files installed and matching digest;
   3. write a synthetic pending entry whose prompt contains the documented
      `ORGONLY_FAKE1234567890` marker and a low-entropy org-only marker
      `ORGONLY_FAKEAAAAAAAA`; commit via the installed hooks;
-  4. assert the note under `refs/notes/promptreceipts` contains
+  4. assert the note under `refs/notes/promptpacket` contains
      `[REDACTED:token]`, contains no raw org markers, and the PR comment shows
      the redacted token placeholder (`[REDACTED:token]`, rendered in escaped
      markdown table cells as `\[REDACTED:token\]`; the assertion accepts the
@@ -254,7 +254,7 @@ Requirements: Python 3 (standard library), `git`, and a built binary (for the
 org-rules scenario):
 
 ```bash
-go build -o dist/promptreceipts ./cmd/promptreceipts
+go build -o dist/promptpacket ./cmd/promptpacket
 ```
 
 Use a **dedicated test repo** with synthetic fixtures only and a throwaway
@@ -263,33 +263,33 @@ through a secret/env source. Point the script at your own values:
 
 ```bash
 # GitHub example (bash)
-export PROMPTRECEIPTS_BIN="$PWD/dist/promptreceipts"
-export PROMPTRECEIPTS_CANARY_FORGE=github
-export PROMPTRECEIPTS_CANARY_GITHUB_REPOSITORY="<owner>/<your-canary-repo>"
-export PROMPTRECEIPTS_CANARY_GITHUB_TOKEN="$YOUR_CANARY_TOKEN"   # from a secret manager/env; never commit/echo
+export PROMPTPACKET_BIN="$PWD/dist/promptpacket"
+export PROMPTPACKET_CANARY_FORGE=github
+export PROMPTPACKET_CANARY_GITHUB_REPOSITORY="<owner>/<your-canary-repo>"
+export PROMPTPACKET_CANARY_GITHUB_TOKEN="$YOUR_CANARY_TOKEN"   # from a secret manager/env; never commit/echo
 # optional org rules repo (omit to run the basic note fixture and log skipped org-rules sub-scenario):
-export PROMPTRECEIPTS_CANARY_ORG_RULES_REPOSITORY="<owner>/<your-private-rules-repo>"
-export PROMPTRECEIPTS_CANARY_ORG_RULES_PATH="rules.json"
+export PROMPTPACKET_CANARY_ORG_RULES_REPOSITORY="<owner>/<your-private-rules-repo>"
+export PROMPTPACKET_CANARY_ORG_RULES_PATH="rules.json"
 python3 canary/canary.py
 ```
 
 ```bash
 # Azure DevOps example (bash)
-export PROMPTRECEIPTS_BIN="$PWD/dist/promptreceipts"
-export PROMPTRECEIPTS_CANARY_FORGE=azuredevops
-export PROMPTRECEIPTS_CANARY_ADO_ORGANIZATION="<your-org>"
-export PROMPTRECEIPTS_CANARY_ADO_PROJECT="<your-project>"
-export PROMPTRECEIPTS_CANARY_ADO_REPOSITORY="<your-test-repo>"
-export PROMPTRECEIPTS_CANARY_ADO_PAT="$YOUR_TEST_PROJECT_PAT"  # from a secret manager/env; never commit/echo
+export PROMPTPACKET_BIN="$PWD/dist/promptpacket"
+export PROMPTPACKET_CANARY_FORGE=azuredevops
+export PROMPTPACKET_CANARY_ADO_ORGANIZATION="<your-org>"
+export PROMPTPACKET_CANARY_ADO_PROJECT="<your-project>"
+export PROMPTPACKET_CANARY_ADO_REPOSITORY="<your-test-repo>"
+export PROMPTPACKET_CANARY_ADO_PAT="$YOUR_TEST_PROJECT_PAT"  # from a secret manager/env; never commit/echo
 python3 canary/canary.py
 ```
 
 The target repo must already contain the copied #7 example pipeline (and for
-GitHub, the pinned `bin/promptreceipts` the example expects; for ADO, a
+GitHub, the pinned `bin/promptpacket` the example expects; for ADO, a
 pipeline with an automatic Build validation branch policy on the target
 branch), because the canary asserts the comment that pipeline posts. Local
-tests override `PROMPTRECEIPTS_CANARY_GITHUB_GIT_URL` /
-`PROMPTRECEIPTS_CANARY_ADO_GIT_URL` and API URLs to use local bare repos and
+tests override `PROMPTPACKET_CANARY_GITHUB_GIT_URL` /
+`PROMPTPACKET_CANARY_ADO_GIT_URL` and API URLs to use local bare repos and
 mock HTTP servers; a developer debugging locally can also override those URLs
 and the org-rules source/commit/sha256 envs.
 
@@ -302,8 +302,8 @@ failure (exit 1). Steps:
 
 1. Close the PR (GitHub `PATCH /repos/{repo}/pulls/{n}` state `closed`) or
    abandon it (Azure DevOps `PATCH .../pullRequests/{id}` status `abandoned`).
-2. Fetch `refs/notes/promptreceipts` from the target remote first, remove only
-   the canary commit's note(s) with `git notes --ref=refs/notes/promptreceipts
+2. Fetch `refs/notes/promptpacket` from the target remote first, remove only
+   the canary commit's note(s) with `git notes --ref=refs/notes/promptpacket
    remove`, then push the updated notes ref if other notes remain; if no notes
    remain, delete the remote notes ref. Unrelated notes are preserved.
 3. Delete the throwaway remote branch (`refs/heads/canary/...`).
@@ -317,8 +317,8 @@ otherwise the run fails if any cleanup step failed.
 ## Prerequisites and limitations
 
 - **GitHub target repo:** public synthetic canary repo
-  `Spoonsk/promptreceipts-canary` with the copied #7 GitHub Actions example
-  workflow and `bin/promptreceipts`. Public keeps Actions minutes free; keep
+  `Spoonsk/promptpacket-canary` with the copied #7 GitHub Actions example
+  workflow and `bin/promptpacket`. Public keeps Actions minutes free; keep
   interaction limits on. The token must be a dedicated cross-repo PAT/App
   token, not `GITHUB_TOKEN`. Token-created PRs must be able to trigger the
   target workflow (anti-recursion does not apply to PAT/App tokens).
@@ -334,7 +334,7 @@ otherwise the run fails if any cleanup step failed.
   parallelism, adapt `pool` in your copy to a self-hosted pool and provision a
   binary for that agent's OS. Authorize the pipeline for the agent-pool queue
   when using a non-default queue.
-- **Private org-rules repo:** `Spoonsk/promptreceipts-canary-org-rules` exists
+- **Private org-rules repo:** `Spoonsk/promptpacket-canary-org-rules` exists
   with the synthetic rules fixture; the live workflow secret needs read access
   to it. Auth over HTTPS relies on the credential helper; SSH sources would
   rely on the runner's SSH agent/keys (documented but not the default).

@@ -1,4 +1,4 @@
-# Live promptreceipts canary — nightly + manual only.
+# Live promptpacket canary — nightly + manual only.
 #
 # This workflow is NOT a required PR check. Layers 1-3 (fixture/golden,
 # ephemeral git, stubbed forge API) are the required PR gate in ci.yml.
@@ -17,23 +17,23 @@ permissions:
   contents: read
 
 concurrency:
-  group: promptreceipts-canary
+  group: promptpacket-canary
   cancel-in-progress: false
 
 jobs:
   github-canary:
     name: GitHub canary (skip cleanly without secrets)
-    if: github.repository == 'Spoonsk/promptreceipts'
+    if: github.repository == 'Spoonsk/promptpacket'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      PROMPTRECEIPTS_BIN: dist/promptreceipts
-      PROMPTRECEIPTS_CANARY_FORGE: github
-      PROMPTRECEIPTS_CANARY_GITHUB_REPOSITORY: Spoonsk/promptreceipts-canary
-      PROMPTRECEIPTS_CANARY_GITHUB_TOKEN: ${{ secrets.PROMPTRECEIPTS_CANARY_GITHUB_TOKEN }}
-      PROMPTRECEIPTS_CANARY_ORG_RULES_REPOSITORY: Spoonsk/promptreceipts-canary-org-rules
-      PROMPTRECEIPTS_CANARY_ORG_RULES_TOKEN: ${{ secrets.PROMPTRECEIPTS_CANARY_GITHUB_TOKEN }}
-      PROMPTRECEIPTS_CANARY_ORG_RULES_PATH: rules.json
+      PROMPTPACKET_BIN: dist/promptpacket
+      PROMPTPACKET_CANARY_FORGE: github
+      PROMPTPACKET_CANARY_GITHUB_REPOSITORY: Spoonsk/promptpacket-canary
+      PROMPTPACKET_CANARY_GITHUB_TOKEN: ${{ secrets.PROMPTPACKET_CANARY_GITHUB_TOKEN }}
+      PROMPTPACKET_CANARY_ORG_RULES_REPOSITORY: Spoonsk/promptpacket-canary-org-rules
+      PROMPTPACKET_CANARY_ORG_RULES_TOKEN: ${{ secrets.PROMPTPACKET_CANARY_GITHUB_TOKEN }}
+      PROMPTPACKET_CANARY_ORG_RULES_PATH: rules.json
     steps:
       - uses: actions/checkout@v7
 
@@ -43,12 +43,12 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Build promptreceipts binary
+      - name: Build promptpacket binary
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p dist
-          go build -trimpath -o dist/promptreceipts ./cmd/promptreceipts
+          go build -trimpath -o dist/promptpacket ./cmd/promptpacket
 
       - name: Run GitHub canary
         timeout-minutes: 20
@@ -58,19 +58,19 @@ jobs:
 
   azure-devops-canary:
     name: Azure DevOps canary (skip cleanly without secrets)
-    if: github.repository == 'Spoonsk/promptreceipts'
+    if: github.repository == 'Spoonsk/promptpacket'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      PROMPTRECEIPTS_BIN: dist/promptreceipts
-      PROMPTRECEIPTS_CANARY_FORGE: azuredevops
-      PROMPTRECEIPTS_CANARY_ADO_ORGANIZATION: ${{ vars.PROMPTRECEIPTS_CANARY_ADO_ORGANIZATION }}
-      PROMPTRECEIPTS_CANARY_ADO_PROJECT: ${{ vars.PROMPTRECEIPTS_CANARY_ADO_PROJECT }}
-      PROMPTRECEIPTS_CANARY_ADO_REPOSITORY: ${{ vars.PROMPTRECEIPTS_CANARY_ADO_REPOSITORY }}
-      PROMPTRECEIPTS_CANARY_ADO_PAT: ${{ secrets.PROMPTRECEIPTS_CANARY_ADO_PAT }}
-      PROMPTRECEIPTS_CANARY_ORG_RULES_REPOSITORY: Spoonsk/promptreceipts-canary-org-rules
-      PROMPTRECEIPTS_CANARY_ORG_RULES_TOKEN: ${{ secrets.PROMPTRECEIPTS_CANARY_GITHUB_TOKEN }}
-      PROMPTRECEIPTS_CANARY_ORG_RULES_PATH: rules.json
+      PROMPTPACKET_BIN: dist/promptpacket
+      PROMPTPACKET_CANARY_FORGE: azuredevops
+      PROMPTPACKET_CANARY_ADO_ORGANIZATION: ${{ vars.PROMPTPACKET_CANARY_ADO_ORGANIZATION }}
+      PROMPTPACKET_CANARY_ADO_PROJECT: ${{ vars.PROMPTPACKET_CANARY_ADO_PROJECT }}
+      PROMPTPACKET_CANARY_ADO_REPOSITORY: ${{ vars.PROMPTPACKET_CANARY_ADO_REPOSITORY }}
+      PROMPTPACKET_CANARY_ADO_PAT: ${{ secrets.PROMPTPACKET_CANARY_ADO_PAT }}
+      PROMPTPACKET_CANARY_ORG_RULES_REPOSITORY: Spoonsk/promptpacket-canary-org-rules
+      PROMPTPACKET_CANARY_ORG_RULES_TOKEN: ${{ secrets.PROMPTPACKET_CANARY_GITHUB_TOKEN }}
+      PROMPTPACKET_CANARY_ORG_RULES_PATH: rules.json
     steps:
       - uses: actions/checkout@v7
 
@@ -80,12 +80,12 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Build promptreceipts binary
+      - name: Build promptpacket binary
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p dist
-          go build -trimpath -o dist/promptreceipts ./cmd/promptreceipts
+          go build -trimpath -o dist/promptpacket ./cmd/promptpacket
 
       - name: Run Azure DevOps canary
         timeout-minutes: 20

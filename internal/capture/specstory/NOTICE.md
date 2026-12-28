@@ -37,7 +37,7 @@ Upstream files used as the basis (read and adapted at the pinned commit):
   chatSessions listing).
 - `specstory-cli/pkg/spi/schema/types.go` — normalized model/usage type shapes
   and provider-info concepts (our mapping targets `internal/logschema`
-  `promptreceipts-log/0.2`).
+  `promptpacket-log/0.2`).
 - `specstory-cli/pkg/spi/path_utils.go` and `fence.go` — URI/path decoding,
   filename helpers and shell/path hint utilities (only the small helpers our
   mappers need are reimplemented without `net/url`).
@@ -59,8 +59,8 @@ The vendored subset is trimmed and adapted rather than a full provider import:
 - Adapted the OpenCode reader to merge assistant content parts from the
   `session_part` table when present (live OpenCode 2.4.3 stores reasoning/text/
   tool parts there), while retaining the upstream `session_message.data.content`
-  shape for older databases, and to map directly to the promptreceipts
-  `promptreceipts-log/0.2` schema with our capture-time redaction.
+  shape for older databases, and to map directly to the PromptPacket
+  `promptpacket-log/0.2` schema with our capture-time redaction.
 - Replaced `net/url`-based URI decoding with a small local percent decoder so
   the commit-path internal import closure stays network-package free.
 - Copilot `result.metadata.promptTokens`/`outputTokens` fields were added from
@@ -73,5 +73,5 @@ commit hash and file list in this notice. If upstream later exposes a clean
 analytics-free provider package under a valid Go module version, it can replace
 the vendored subset behind the same `internal/capture` interface.
 
-The upstream project is not affiliated with promptreceipts and does not endorse
+The upstream project is not affiliated with PromptPacket and does not endorse
 this product; the SpecStory name is used only for attribution.

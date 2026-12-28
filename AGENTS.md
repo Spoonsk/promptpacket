@@ -1,4 +1,4 @@
-# AGENTS.md — promptreceipts
+# AGENTS.md — PromptPacket
 
 Capture, redact, and review the prompts behind AI-assisted code. Read
 `docs/architecture.md` first; decisions live in `docs/adr/`.

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Spoonsk/promptreceipts/internal/gitutil"
-	"github.com/Spoonsk/promptreceipts/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/gitutil"
+	"github.com/Spoonsk/promptpacket/internal/logschema"
 )
 
 // Branch attribution (schema v0.2) correlates each pending entry's timestamp

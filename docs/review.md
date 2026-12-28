@@ -2,7 +2,7 @@
 
 *Status: implemented. The review skill ships in this repository embedded in the
 binary, `init` installs it version-pinned (opt-out), and
-`promptreceipts review-table` deterministically renders the prompt/model table
+`promptpacket review-table` deterministically renders the prompt/model table
 and explicit review states from the extractor output. Prompt review remains
 advisory: it never blocks a PR and never replaces code review. Recorded in
 [ADR 0006](adr/0006-advisory-review-model-and-skill-pipeline-split.md).*
@@ -13,19 +13,19 @@ Review reads the log from git notes through the deterministic extractor, never
 by scraping a PR description:
 
 ```bash
-promptreceipts extract <range>
-promptreceipts review-table <range> [--criteria <text> | --criteria-file <path>] [--verdict <value>] [--json]
+promptpacket extract <range>
+promptpacket review-table <range> [--criteria <text> | --criteria-file <path>] [--verdict <value>] [--json]
 ```
 
 `<range>` is a Git range containing `..` (resolved with `git rev-list --reverse`)
 or a single commit-ish such as `HEAD`. Pipelines must fetch
-`refs/notes/promptreceipts` explicitly first; shallow CI clones otherwise show
+`refs/notes/promptpacket` explicitly first; shallow CI clones otherwise show
 no log (the [copy-and-own example pipelines](../examples/README.md) do this and
 render the table into one PR comment).
 
 `extract` reports `state` as `present`, `empty` or `missing` (see
-[transport.md](transport.md)). Log schema versions `promptreceipts-log/0.1`
-(legacy) and `promptreceipts-log/0.2` (current, optional branch attribution)
+[transport.md](transport.md)). Log schema versions `promptpacket-log/0.1`
+(legacy) and `promptpacket-log/0.2` (current, optional branch attribution)
 are both accepted without warning; unknown/newer entry versions warn and
 render recognised fields. `review-table` consumes the same extractor output
 and renders the table and states below.
@@ -114,14 +114,14 @@ renderer treats every entry as data:
 ## Review skill
 
 The skill payload lives at
-[`internal/skill/promptreceipts-review/SKILL.md`](../internal/skill/promptreceipts-review/SKILL.md)
+[`internal/skill/promptpacket-review/SKILL.md`](../internal/skill/promptpacket-review/SKILL.md)
 and is embedded into the binary with `go:embed`. `init` renders it with two
 managed stamp lines after the frontmatter:
 
 ```html
-<!-- promptreceipts-skill: installed by `promptreceipts init`; managed. Do not edit. -->
-<!-- promptreceipts-skill-version: <product version> -->
-<!-- promptreceipts-skill-body-sha256: <hash of unmodified content> -->
+<!-- promptpacket-skill: installed by `promptpacket init`; managed. Do not edit. -->
+<!-- promptpacket-skill-version: <product version> -->
+<!-- promptpacket-skill-body-sha256: <hash of unmodified content> -->
 ```
 
 The body hash covers frontmatter and body (excluding the stamp lines), so
@@ -132,7 +132,7 @@ version.
 
 The skill defines:
 
-- **Table** — use `promptreceipts extract`/`review-table`, never scrape a PR
+- **Table** — use `promptpacket extract`/`review-table`, never scrape a PR
   description; short conversation id, optional Branch column when known or
   explicitly unknown (`(unknown)` marker), redacted prompt quoted/delimited as
   data, model display name + version/unresolved marker with optional effort in
@@ -160,22 +160,22 @@ Supported harness skill paths (installed and committed by `init`):
 
 | Harness | Path |
 | --- | --- |
-| OpenCode | `.opencode/skills/promptreceipts-review/SKILL.md` |
-| Claude Code | `.claude/skills/promptreceipts-review/SKILL.md` |
-| VS Code / Copilot | `.github/skills/promptreceipts-review/SKILL.md` |
+| OpenCode | `.opencode/skills/promptpacket-review/SKILL.md` |
+| Claude Code | `.claude/skills/promptpacket-review/SKILL.md` |
+| VS Code / Copilot | `.github/skills/promptpacket-review/SKILL.md` |
 
-- `promptreceipts init` installs/updates the skill at all supported harness
+- `promptpacket init` installs/updates the skill at all supported harness
   paths, stamped with the binary version.
-- `promptreceipts init --no-review-skill` opts out: records
-  `"reviewSkill": false` in `.promptreceipts.json` and skips installing or
+- `promptpacket init --no-review-skill` opts out: records
+  `"reviewSkill": false` in `.promptpacket.json` and skips installing or
   updating the skill, leaving any existing skill files untouched.
-- `promptreceipts init --review-skill` re-enables and installs the skill,
+- `promptpacket init --review-skill` re-enables and installs the skill,
   overriding a committed opt-out and recording `"reviewSkill": true`.
 - With no flags, `init` respects committed `"reviewSkill": false`; default is
-  `true`. `.promptreceipts.json` updates preserve other fields; unrelated
+  `true`. `.promptpacket.json` updates preserve other fields; unrelated
   fields are left for wrapper/pin work.
 - `--dry-run` plans config and skill writes without applying them.
-- Existing files that are not promptreceipts-managed review skills, and
+- Existing files that are not promptpacket-managed review skills, and
   locally modified managed skills, are preserved with a warning rather than
   overwritten.
 

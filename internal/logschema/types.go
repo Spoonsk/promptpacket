@@ -1,10 +1,10 @@
-// Package logschema defines the promptreceipts log schema (v0.2), validation
+// Package logschema defines the promptpacket log schema (v0.2), validation
 // and the note-container encoding shared by the transport hooks and the
 // extractor.
 //
 // The schema is documented in docs/schema-proposal.md. Each entry carries its
-// own schemaVersion (`promptreceipts-log/0.2`); readers and the validator also
-// accept legacy `promptreceipts-log/0.1` entries without warning. A note is a
+// own schemaVersion (`promptpacket-log/0.2`); readers and the validator also
+// accept legacy `promptpacket-log/0.1` entries without warning. A note is a
 // JSON container `{"entries":[...]}`. Native git-notes concatenation can leave
 // several containers in one note separated by whitespace, so the reader
 // accepts a stream of containers and flattens them.
@@ -20,12 +20,12 @@ import (
 // SchemaVersion is the current entry schema identifier stamped by writers.
 // It advances additively with the optional `branch`/`branchBasis` fields
 // (issue #25); files produced by older writers keep their own version forever.
-const SchemaVersion = "promptreceipts-log/0.2"
+const SchemaVersion = "promptpacket-log/0.2"
 
 // LegacySchemaVersion is the previous entry schema identifier. Readers and
 // validation accept it without warning so old notes and pending entries keep
 // working; old entries omit the branch fields entirely.
-const LegacySchemaVersion = "promptreceipts-log/0.1"
+const LegacySchemaVersion = "promptpacket-log/0.1"
 
 // Branch attribution basis values for the optional branch/branchBasis entry
 // fields (schema v0.2). `reflog` means correlated from this worktree's HEAD
@@ -46,8 +46,8 @@ func IsSupportedSchemaVersion(v string) bool {
 	return v == SchemaVersion || v == LegacySchemaVersion
 }
 
-// NoteRef is the git notes ref used for promptreceipts logs.
-const NoteRef = "refs/notes/promptreceipts"
+// NoteRef is the git notes ref used for promptpacket logs.
+const NoteRef = "refs/notes/promptpacket"
 
 // Container is the minimal JSON note document: `{"entries":[...]}`. The
 // per-entry schemaVersion is the compatibility unit; there is no envelope

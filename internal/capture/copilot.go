@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Spoonsk/promptreceipts/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/logschema"
 )
 
 // captureCopilot adapts the SpecStory VS Code Copilot (copilotide) provider's

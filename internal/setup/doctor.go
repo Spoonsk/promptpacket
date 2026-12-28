@@ -15,17 +15,17 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Spoonsk/promptreceipts/internal/capture"
-	"github.com/Spoonsk/promptreceipts/internal/config"
-	"github.com/Spoonsk/promptreceipts/internal/gitutil"
-	"github.com/Spoonsk/promptreceipts/internal/logschema"
-	"github.com/Spoonsk/promptreceipts/internal/redaction"
-	"github.com/Spoonsk/promptreceipts/internal/rulelayers"
-	"github.com/Spoonsk/promptreceipts/internal/strictjson"
-	"github.com/Spoonsk/promptreceipts/internal/transport"
+	"github.com/Spoonsk/promptpacket/internal/capture"
+	"github.com/Spoonsk/promptpacket/internal/config"
+	"github.com/Spoonsk/promptpacket/internal/gitutil"
+	"github.com/Spoonsk/promptpacket/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/redaction"
+	"github.com/Spoonsk/promptpacket/internal/rulelayers"
+	"github.com/Spoonsk/promptpacket/internal/strictjson"
+	"github.com/Spoonsk/promptpacket/internal/transport"
 )
 
-const doctorSchemaVersion = "promptreceipts-doctor/0.1"
+const doctorSchemaVersion = "promptpacket-doctor/0.1"
 
 // Doctor exit codes. Healthy is 0, degraded (warnings only) is 1, CLI usage
 // errors keep the conventional exit code 2, and broken (a link that prevents
@@ -493,10 +493,10 @@ func defaultDoctorBinaryProbe(timeout time.Duration) func(path string) (string, 
 		if idx := strings.IndexAny(line, "\r\n"); idx >= 0 {
 			line = strings.TrimSpace(line[:idx])
 		}
-		if !strings.HasPrefix(line, "promptreceipts ") {
+		if !strings.HasPrefix(line, "promptpacket ") {
 			return "", errors.New("unexpected version output")
 		}
-		version := strings.TrimSpace(strings.TrimPrefix(line, "promptreceipts "))
+		version := strings.TrimSpace(strings.TrimPrefix(line, "promptpacket "))
 		if version == "" {
 			version = "unknown"
 		}
@@ -548,7 +548,7 @@ func parseManagedHookPaths(content []byte) (hookPath, binPath string, ok bool) {
 
 func hasManagedChain(content []byte) bool {
 	normalized := strings.ReplaceAll(string(content), "\r\n", "\n")
-	return strings.Contains(normalized, `for prev in "$hook_path.pre-promptreceipts" "$hook_path".pre-promptreceipts.*; do`) &&
+	return strings.Contains(normalized, `for prev in "$hook_path.pre-promptpacket" "$hook_path".pre-promptpacket.*; do`) &&
 		strings.Contains(normalized, `"$prev" "$@" || true`)
 }
 
@@ -557,7 +557,7 @@ func hookBackupPaths(hooksDir, hookName string) []string {
 	if err != nil {
 		return nil
 	}
-	base := hookName + ".pre-promptreceipts"
+	base := hookName + ".pre-promptpacket"
 	var out []string
 	for _, e := range entries {
 		if e.IsDir() {
@@ -593,7 +593,7 @@ func doctorHooksCheck(r gitutil.Repo, base doctorBase, opts DoctorOptions) (Doct
 	if err != nil {
 		chk.Status = DoctorStatusBroken
 		chk.Summary = "Could not locate the git hooks directory."
-		chk.Fix = "Check the git configuration (core.hooksPath) and run `promptreceipts init`."
+		chk.Fix = "Check the git configuration (core.hooksPath) and run `promptpacket init`."
 		return chk, nil
 	}
 	hooksPathLabel := hooksDir
@@ -640,18 +640,18 @@ func doctorHooksCheck(r gitutil.Repo, base doctorBase, opts DoctorOptions) (Doct
 			if len(backups) > 0 {
 				issues = append(issues, fmt.Sprintf("%s hook is missing; the pre-existing hook preserved as %s is not running", spec.name, filepath.Base(backups[0])))
 			} else {
-				issues = append(issues, fmt.Sprintf("%s hook is missing (promptreceipts hooks are not installed)", spec.name))
+				issues = append(issues, fmt.Sprintf("%s hook is missing (promptpacket hooks are not installed)", spec.name))
 			}
 			chk.Details = append(chk.Details, spec.name+": missing"+backupNote)
 			continue
 		}
 		if !isManagedHook(content) {
-			issue := fmt.Sprintf("%s hook is not the promptreceipts managed hook (a user hook is installed or the managed hook was replaced)", spec.name)
+			issue := fmt.Sprintf("%s hook is not the promptpacket managed hook (a user hook is installed or the managed hook was replaced)", spec.name)
 			if len(backups) > 0 {
 				issue += fmt.Sprintf("; the preserved hook %s is not chained", filepath.Base(backups[0]))
 			}
 			issues = append(issues, issue)
-			chk.Details = append(chk.Details, spec.name+": not a managed promptreceipts hook"+backupNote)
+			chk.Details = append(chk.Details, spec.name+": not a managed promptpacket hook"+backupNote)
 			continue
 		}
 
@@ -670,7 +670,7 @@ func doctorHooksCheck(r gitutil.Repo, base doctorBase, opts DoctorOptions) (Doct
 			if strings.TrimSpace(versionText) == "" {
 				versionText = "unknown"
 			}
-			parts = append(parts, fmt.Sprintf("binary %s runs (promptreceipts %s)", shimBin, doctorSafeLabel(versionText)))
+			parts = append(parts, fmt.Sprintf("binary %s runs (promptpacket %s)", shimBin, doctorSafeLabel(versionText)))
 		}
 
 		if info, statErr := os.Stat(hookPath); statErr == nil && !hookModeExecutable(info) {
@@ -715,7 +715,7 @@ func doctorHooksCheck(r gitutil.Repo, base doctorBase, opts DoctorOptions) (Doct
 	case len(issues) > 0:
 		chk.Status = DoctorStatusBroken
 		chk.Summary = strings.Join(issues, "; ")
-		fixParts := []string{"Reinstall the managed git hooks with `promptreceipts doctor --fix` (safe, reversible; existing user hooks are preserved as <hook>.pre-promptreceipts and chained) or `promptreceipts init`"}
+		fixParts := []string{"Reinstall the managed git hooks with `promptpacket doctor --fix` (safe, reversible; existing user hooks are preserved as <hook>.pre-promptpacket and chained) or `promptpacket init`"}
 		if len(warns) > 0 {
 			fixParts = append(fixParts, "make preserved pre-existing hooks executable where they are skipped")
 		}
@@ -732,7 +732,7 @@ func doctorHooksCheck(r gitutil.Repo, base doctorBase, opts DoctorOptions) (Doct
 	case len(warns) > 0:
 		chk.Status = DoctorStatusWarn
 		chk.Summary = strings.Join(warns, "; ")
-		chk.Fix = "Make the preserved pre-existing hook executable (for example `chmod +x <hook>.pre-promptreceipts`); the managed hook chain skips non-executable hooks."
+		chk.Fix = "Make the preserved pre-existing hook executable (for example `chmod +x <hook>.pre-promptpacket`); the managed hook chain skips non-executable hooks."
 		chk.Details = append(chk.Details, warns...)
 	default:
 		chk.Status = DoctorStatusOK
@@ -749,7 +749,7 @@ func doctorNotesConfigCheck(r gitutil.Repo, base doctorBase) (DoctorCheck, []doc
 
 	remote := base.remote
 	if remote == "" {
-		warns = append(warns, "no git remote is configured: the notes fetch refspec cannot be checked or wired, so a fresh clone will not fetch refs/notes/promptreceipts")
+		warns = append(warns, "no git remote is configured: the notes fetch refspec cannot be checked or wired, so a fresh clone will not fetch refs/notes/promptpacket")
 		chk.Details = append(chk.Details, "notes fetch refspec: skipped (no git remote configured)")
 	} else {
 		fetchAction, needFetch, ferr := planFetchRefspec(r, remote)
@@ -769,7 +769,7 @@ func doctorNotesConfigCheck(r gitutil.Repo, base doctorBase) (DoctorCheck, []doc
 				}
 			}
 			if !hasCanonical && !hasConflict {
-				issues = append(issues, fmt.Sprintf("missing notes fetch refspec on remote %s (fresh clones will not fetch refs/notes/promptreceipts)", remote))
+				issues = append(issues, fmt.Sprintf("missing notes fetch refspec on remote %s (fresh clones will not fetch refs/notes/promptpacket)", remote))
 				chk.Details = append(chk.Details, fmt.Sprintf("notes fetch refspec: missing on remote %s (expected %s)", remote, notesFetchRefspec))
 			} else {
 				issues = append(issues, fmt.Sprintf("notes fetch refspec on remote %s is conflicting or duplicated (expected exactly %s)", remote, notesFetchRefspec))
@@ -794,10 +794,10 @@ func doctorNotesConfigCheck(r gitutil.Repo, base doctorBase) (DoctorCheck, []doc
 			}
 		}
 		if !hasRef {
-			issues = append(issues, "notes.rewriteRef does not include refs/notes/promptreceipts (amends and rebases will not copy prompt notes)")
-			chk.Details = append(chk.Details, "notes.rewriteRef: missing refs/notes/promptreceipts")
+			issues = append(issues, "notes.rewriteRef does not include refs/notes/promptpacket (amends and rebases will not copy prompt notes)")
+			chk.Details = append(chk.Details, "notes.rewriteRef: missing refs/notes/promptpacket")
 		} else {
-			chk.Details = append(chk.Details, "notes.rewriteRef: includes refs/notes/promptreceipts (ok)")
+			chk.Details = append(chk.Details, "notes.rewriteRef: includes refs/notes/promptpacket (ok)")
 		}
 	}
 
@@ -826,19 +826,19 @@ func doctorNotesConfigCheck(r gitutil.Repo, base doctorBase) (DoctorCheck, []doc
 		fixParts := []string{}
 		if len(planned) > 0 {
 			chk.AutoFixable = true
-			fixParts = append(fixParts, "Rewire the per-clone git notes configuration with `promptreceipts doctor --fix` (safe, reversible local git config; no network) or `promptreceipts init`")
+			fixParts = append(fixParts, "Rewire the per-clone git notes configuration with `promptpacket doctor --fix` (safe, reversible local git config; no network) or `promptpacket init`")
 		} else {
-			fixParts = append(fixParts, "Check the local git configuration and run `promptreceipts init`")
+			fixParts = append(fixParts, "Check the local git configuration and run `promptpacket init`")
 		}
 		if len(warns) > 0 {
-			fixParts = append(fixParts, "add a git remote (for example `git remote add origin <url>`) and run `promptreceipts init`")
+			fixParts = append(fixParts, "add a git remote (for example `git remote add origin <url>`) and run `promptpacket init`")
 		}
 		chk.Fix = strings.Join(fixParts, "; ") + "."
 		chk.Details = append(chk.Details, warns...)
 	case len(warns) > 0:
 		chk.Status = DoctorStatusWarn
 		chk.Summary = strings.Join(warns, "; ")
-		chk.Fix = "Add a git remote (for example `git remote add origin <url>`) and run `promptreceipts init`."
+		chk.Fix = "Add a git remote (for example `git remote add origin <url>`) and run `promptpacket init`."
 		chk.Details = append(chk.Details, warns...)
 	default:
 		chk.Status = DoctorStatusOK
@@ -898,7 +898,7 @@ func doctorCaptureCheck(r gitutil.Repo, base doctorBase, opts DoctorOptions) Doc
 	fixParts := append([]string(nil), inspect.Fixes...)
 	switch {
 	case spool.parseErr:
-		chk.Details = append(chk.Details, "pending spool: present but not a valid promptreceipts container")
+		chk.Details = append(chk.Details, "pending spool: present but not a valid promptpacket container")
 	case spool.exists && spool.invalidCount > 0:
 		chk.Details = append(chk.Details, fmt.Sprintf("pending spool: present, %d valid, %d invalid entries", spool.validCount, spool.invalidCount))
 		if spool.firstEntryErr != "" {
@@ -927,18 +927,18 @@ func doctorCaptureCheck(r gitutil.Repo, base doctorBase, opts DoctorOptions) Doc
 	case spool.parseErr:
 		chk.Status = DoctorStatusBroken
 		chk.Summary = "The pending prompt spool is present but is invalid or unreadable, so the commit hooks cannot attach a prompt log from it."
-		chk.Fix = fmt.Sprintf("Fix or remove the pending spool file at %s; it must be one or more JSON containers of already-redacted entries (see docs/transport.md). `promptreceipts doctor --fix` does not change prompt data.", spool.path)
+		chk.Fix = fmt.Sprintf("Fix or remove the pending spool file at %s; it must be one or more JSON containers of already-redacted entries (see docs/transport.md). `promptpacket doctor --fix` does not change prompt data.", spool.path)
 	case spool.exists && spool.invalidCount > 0:
 		chk.Status = DoctorStatusBroken
 		chk.Summary = fmt.Sprintf("The pending prompt spool is present (%d entries) but %d entry(ies) are invalid, so the hooks reject the prompt log and attach nothing.", spool.total, spool.invalidCount)
-		chk.Fix = fmt.Sprintf("Fix or remove the invalid entries in the pending spool at %s (see docs/transport.md for the entry schema). `promptreceipts doctor --fix` does not change prompt data.", spool.path)
+		chk.Fix = fmt.Sprintf("Fix or remove the invalid entries in the pending spool at %s (see docs/transport.md for the entry schema). `promptpacket doctor --fix` does not change prompt data.", spool.path)
 	case len(issues) > 0:
 		chk.Status = DoctorStatusWarn
 		chk.Summary = "Prompt capture needs attention: " + strings.Join(issues, "; ") + "."
 		if len(fixParts) > 0 {
 			chk.Fix = strings.Join(fixParts, "; ") + "."
 		} else {
-			chk.Fix = "Review the capture warning(s) above and fix the named harness session path or capture state, then retry `promptreceipts doctor`."
+			chk.Fix = "Review the capture warning(s) above and fix the named harness session path or capture state, then retry `promptpacket doctor`."
 		}
 	default:
 		chk.Status = DoctorStatusOK
@@ -986,7 +986,7 @@ func doctorRedactionCheck(r gitutil.Repo, base doctorBase) DoctorCheck {
 	if res, err := redaction.Redact(probe); err != nil || res.Total() == 0 || strings.Contains(res.Text, "CORPUSfakekey") || !strings.Contains(res.Text, "[REDACTED:") {
 		issues = append(issues, "built-in redaction self-check failed")
 		chk.Details = append(chk.Details, "built-in redaction: self-check FAILED on a synthetic probe")
-		fixParts = append(fixParts, "Do not store prompts with this build; reinstall the pinned promptreceipts binary")
+		fixParts = append(fixParts, "Do not store prompts with this build; reinstall the pinned promptpacket binary")
 	} else {
 		chk.Details = append(chk.Details, "built-in redaction: active (synthetic self-check passed; immutable floor)")
 	}
@@ -996,7 +996,7 @@ func doctorRedactionCheck(r gitutil.Repo, base doctorBase) DoctorCheck {
 	case repoErr != nil:
 		issues = append(issues, "committed repo redaction rules are invalid and NOT in force")
 		chk.Details = append(chk.Details, fmt.Sprintf("REPO REDACTION RULES ARE NOT IN FORCE: committed %s could not be loaded: %v", rulelayers.RepoRulesFile, repoErr))
-		fixParts = append(fixParts, "Fix or remove the committed .promptreceipts-rules.json (validate with `promptreceipts rules test <rules-file> <samples-file>`)")
+		fixParts = append(fixParts, "Fix or remove the committed .promptpacket-rules.json (validate with `promptpacket rules test <rules-file> <samples-file>`)")
 	case repoFound && repoSet != nil:
 		chk.Details = append(chk.Details, fmt.Sprintf("repo redaction rules: committed %s valid (%d rule(s))", rulelayers.RepoRulesFile, repoSet.RuleCount()))
 		for _, w := range repoSet.Warnings {
@@ -1004,7 +1004,7 @@ func doctorRedactionCheck(r gitutil.Repo, base doctorBase) DoctorCheck {
 			chk.Details = append(chk.Details, "REPO REDACTION RULES ADVISORY: "+w)
 		}
 		if len(repoSet.Warnings) > 0 {
-			fixParts = append(fixParts, "Verify the named match-nothing rule with `promptreceipts rules test <rules-file> <samples-file>`")
+			fixParts = append(fixParts, "Verify the named match-nothing rule with `promptpacket rules test <rules-file> <samples-file>`")
 		}
 	default:
 		chk.Details = append(chk.Details, fmt.Sprintf("repo redaction rules: no committed %s (optional; built-in rules always run)", rulelayers.RepoRulesFile))
@@ -1013,13 +1013,13 @@ func doctorRedactionCheck(r gitutil.Repo, base doctorBase) DoctorCheck {
 	org := readDoctorOrgRulesState(r.Root, base.commonGitDir)
 	switch {
 	case org.configUnreadable:
-		issues = append(issues, "org redaction rules state cannot be determined because .promptreceipts.json is not valid JSON")
+		issues = append(issues, "org redaction rules state cannot be determined because .promptpacket.json is not valid JSON")
 		chk.Details = append(chk.Details, rulelayers.OrgConfigUnreadableNotInForce())
-		fixParts = append(fixParts, "Fix the committed .promptreceipts.json (see the configuration check) and re-run `promptreceipts init`")
+		fixParts = append(fixParts, "Fix the committed .promptpacket.json (see the configuration check) and re-run `promptpacket init`")
 	case org.pointerErr != nil:
 		issues = append(issues, "committed orgRules pointer is malformed, so org redaction rules are NOT in force")
 		chk.Details = append(chk.Details, rulelayers.OrgPointerNotInForce(org.pointerErr))
-		fixParts = append(fixParts, "Fix the committed orgRules pointer in .promptreceipts.json and re-run `promptreceipts init`")
+		fixParts = append(fixParts, "Fix the committed orgRules pointer in .promptpacket.json and re-run `promptpacket init`")
 	case org.configured && org.inForce:
 		chk.Details = append(chk.Details, fmt.Sprintf("org redaction rules: in force (%d rule(s) from the pinned per-clone cache)", org.ruleCount))
 		for _, w := range org.advisories {
@@ -1027,33 +1027,33 @@ func doctorRedactionCheck(r gitutil.Repo, base doctorBase) DoctorCheck {
 			chk.Details = append(chk.Details, "ORG REDACTION RULES ADVISORY: "+w)
 		}
 		if len(org.advisories) > 0 {
-			fixParts = append(fixParts, "Verify the named match-nothing rule with `promptreceipts rules test <rules-file> <samples-file>`")
+			fixParts = append(fixParts, "Verify the named match-nothing rule with `promptpacket rules test <rules-file> <samples-file>`")
 		}
 	case org.configured:
 		warns = append(warns, "org redaction rules are configured but NOT in force")
 		chk.Details = append(chk.Details, rulelayers.OrgNotInForce(*org.pointer, org.cacheReason))
-		fixParts = append(fixParts, "Run `promptreceipts init` to fetch and pin the org rules into the per-clone cache (`promptreceipts doctor --fix` does not use the network); if the source is unreachable, fix access or credentials first")
+		fixParts = append(fixParts, "Run `promptpacket init` to fetch and pin the org rules into the per-clone cache (`promptpacket doctor --fix` does not use the network); if the source is unreachable, fix access or credentials first")
 	default:
-		chk.Details = append(chk.Details, "org redaction rules: not configured (.promptreceipts.json has no orgRules pointer)")
+		chk.Details = append(chk.Details, "org redaction rules: not configured (.promptpacket.json has no orgRules pointer)")
 	}
 
 	if envPath := os.Getenv(rulelayers.EnvRulesFile); envPath != "" {
 		if envSet, envErr := redaction.LoadRulesFile(envPath); envErr != nil {
-			warns = append(warns, "local PROMPTRECEIPTS_RULES_FILE debug override is set but could not be loaded (NOT in force)")
-			chk.Details = append(chk.Details, "LOCAL REDACTION RULES ARE NOT IN FORCE: PROMPTRECEIPTS_RULES_FILE could not be loaded (local debugging override only)")
-			fixParts = append(fixParts, "Fix or unset PROMPTRECEIPTS_RULES_FILE (local debugging-only additive layer; it never weakens built-in, repo or org rules)")
+			warns = append(warns, "local PROMPTPACKET_RULES_FILE debug override is set but could not be loaded (NOT in force)")
+			chk.Details = append(chk.Details, "LOCAL REDACTION RULES ARE NOT IN FORCE: PROMPTPACKET_RULES_FILE could not be loaded (local debugging override only)")
+			fixParts = append(fixParts, "Fix or unset PROMPTPACKET_RULES_FILE (local debugging-only additive layer; it never weakens built-in, repo or org rules)")
 		} else {
 			count := 0
 			if envSet != nil {
 				count = envSet.RuleCount()
 			}
-			chk.Details = append(chk.Details, fmt.Sprintf("local debug override: PROMPTRECEIPTS_RULES_FILE is set (%d rule(s); local debugging-only additive layer, not load-bearing)", count))
+			chk.Details = append(chk.Details, fmt.Sprintf("local debug override: PROMPTPACKET_RULES_FILE is set (%d rule(s); local debugging-only additive layer, not load-bearing)", count))
 			for _, w := range envSet.Warnings {
 				warns = append(warns, "local debug override has advisory warning: "+w)
 				chk.Details = append(chk.Details, "LOCAL REDACTION RULES ADVISORY: "+w)
 			}
 			if envSet != nil && len(envSet.Warnings) > 0 {
-				fixParts = append(fixParts, "Verify the local PROMPTRECEIPTS_RULES_FILE match-nothing rule with `promptreceipts rules test <rules-file> <samples-file>`")
+				fixParts = append(fixParts, "Verify the local PROMPTPACKET_RULES_FILE match-nothing rule with `promptpacket rules test <rules-file> <samples-file>`")
 			}
 		}
 	}
@@ -1111,7 +1111,7 @@ func doctorConfigCheck(base doctorBase) DoctorCheck {
 	}
 	switch {
 	case !eff.Policy.Configured:
-		chk.Details = append(chk.Details, "org policy: not configured (.promptreceipts.json has no orgPolicy pointer)")
+		chk.Details = append(chk.Details, "org policy: not configured (.promptpacket.json has no orgPolicy pointer)")
 	case eff.Policy.InForce:
 		paths := policyCachePathsForDoctor(eff.Policy)
 		if p := eff.Policy.Pointer; p != nil {
@@ -1137,11 +1137,11 @@ func doctorConfigCheck(base doctorBase) DoctorCheck {
 	case len(problems) > 0:
 		chk.Status = DoctorStatusBroken
 		chk.Summary = "Configuration is invalid: " + strings.Join(problems, "; ")
-		chk.Fix = "Fix the named setting or org-policy conflict in .promptreceipts.json or the machine config (run `promptreceipts config` for the same effective view). `promptreceipts doctor --fix` does not edit configuration, org policy or committed files."
+		chk.Fix = "Fix the named setting or org-policy conflict in .promptpacket.json or the machine config (run `promptpacket config` for the same effective view). `promptpacket doctor --fix` does not edit configuration, org policy or committed files."
 	case len(warnings) > 0:
 		chk.Status = DoctorStatusWarn
 		chk.Summary = "Configuration loads with warnings: " + strings.Join(warnings, "; ")
-		chk.Fix = "Run `promptreceipts init` to fetch and pin the org policy into the per-clone cache (`promptreceipts doctor --fix` does not use the network)."
+		chk.Fix = "Run `promptpacket init` to fetch and pin the org policy into the per-clone cache (`promptpacket doctor --fix` does not use the network)."
 	default:
 		chk.Status = DoctorStatusOK
 		chk.Summary = "Effective configuration is valid (defaults, repo, machine and org policy resolved)."
@@ -1262,56 +1262,56 @@ func doctorLastCommitCheck(r gitutil.Repo, base doctorBase, hooksStatus, notesSt
 		return chk
 	}
 	trailers := transport.ParseTrailers(message)
-	hasTrailer := transport.HasPromptreceiptsTrailer(message)
+	hasTrailer := transport.HasPromptPacketTrailer(message)
 	noteBody, noteExists, noteErr := r.ReadNote(logschema.NoteRef, head)
 	chk.Details = append(chk.Details, fmt.Sprintf("HEAD: %s", shortSHAForDoctor(head)))
 	chk.Details = append(chk.Details, spoolDetail())
 	if noteErr != nil {
 		chk.Status = DoctorStatusBroken
 		chk.Summary = "Could not read the prompt log note for HEAD (git notes read error)."
-		chk.Fix = "Check that the refs/notes/promptreceipts ref is readable and run `promptreceipts init`."
+		chk.Fix = "Check that the refs/notes/promptpacket ref is readable and run `promptpacket init`."
 		return chk
 	}
 
-	fixHook := "Reinstall the managed hooks with `promptreceipts doctor --fix` (or `promptreceipts init`) so future commits are consistent."
+	fixHook := "Reinstall the managed hooks with `promptpacket doctor --fix` (or `promptpacket init`) so future commits are consistent."
 	switch {
 	case noteExists && hasTrailer:
 		entries, parseErr := logschema.ParseStream(noteBody)
 		if parseErr != nil {
 			chk.Status = DoctorStatusBroken
-			chk.Summary = "HEAD has a prompt log note attached, but the note content is not a valid promptreceipts container (malformed note)."
+			chk.Summary = "HEAD has a prompt log note attached, but the note content is not a valid promptpacket container (malformed note)."
 			chk.Fix = "Authors may edit their own notes; repair or replace the note on HEAD (doctor never prints note content)."
-			chk.Details = append(chk.Details, "note: present but not a valid promptreceipts container")
+			chk.Details = append(chk.Details, "note: present but not a valid promptpacket container")
 			return chk
 		}
 		chk.Details = append(chk.Details, fmt.Sprintf("note: attached (%d entry(ies))", len(entries)))
 		chk.Details = append(chk.Details, "trailer: present")
 		if len(entries) == 0 {
 			chk.Status = DoctorStatusWarn
-			chk.Summary = "HEAD has a promptreceipts note attached but it contains 0 entries (empty prompt log)."
+			chk.Summary = "HEAD has a promptpacket note attached but it contains 0 entries (empty prompt log)."
 			chk.Fix = "If this was unexpected, check the hooks and pending spool; an empty note is a finding, not an error."
 			return chk
 		}
 		if !noteTrailerHashMatches(noteBody, trailers[transport.TrailerHash]) {
 			chk.Status = DoctorStatusWarn
-			chk.Summary = "HEAD has a prompt log note and a Promptreceipts trailer, but the trailer hash does not match the note body; the note may have been edited or the two hooks ran differently."
-			chk.Fix = "If the note was not manually edited, reinstall the managed hooks with `promptreceipts doctor --fix` (or `promptreceipts init`); author-edited notes are allowed (trust-based)."
+			chk.Summary = "HEAD has a prompt log note and a PromptPacket trailer, but the trailer hash does not match the note body; the note may have been edited or the two hooks ran differently."
+			chk.Fix = "If the note was not manually edited, reinstall the managed hooks with `promptpacket doctor --fix` (or `promptpacket init`); author-edited notes are allowed (trust-based)."
 			chk.Details = append(chk.Details, "trailer hash: does not match the note body")
 			return chk
 		}
 		chk.Status = DoctorStatusOK
-		chk.Summary = fmt.Sprintf("HEAD has a prompt log note attached and a matching Promptreceipts trailer (%d entry(ies)).", len(entries))
+		chk.Summary = fmt.Sprintf("HEAD has a prompt log note attached and a matching PromptPacket trailer (%d entry(ies)).", len(entries))
 		chk.Details = append(chk.Details, "trailer hash: matches the note body")
 		chk.Details = append(chk.Details, "note trailer: consistent")
 	case noteExists && !hasTrailer:
 		chk.Status = DoctorStatusBroken
-		chk.Summary = "HEAD has a prompt log note attached but the commit message has no Promptreceipts trailer; the commit-msg hook likely did not run when the commit was created, or the commit was rewritten/copied without the trailer."
+		chk.Summary = "HEAD has a prompt log note attached but the commit message has no PromptPacket trailer; the commit-msg hook likely did not run when the commit was created, or the commit was rewritten/copied without the trailer."
 		chk.Fix = fixHook + " This commit's note remains attached."
 		chk.Details = append(chk.Details, "note: attached")
 		chk.Details = append(chk.Details, "trailer: absent")
 	case !noteExists && hasTrailer:
 		chk.Status = DoctorStatusBroken
-		chk.Summary = "HEAD has a Promptreceipts trailer but no prompt log note attached; the post-commit hook likely did not run or the note write failed (or this commit was copied/rewritten without its note)."
+		chk.Summary = "HEAD has a PromptPacket trailer but no prompt log note attached; the post-commit hook likely did not run or the note write failed (or this commit was copied/rewritten without its note)."
 		chk.Fix = fixHook + " Doctor does not rewrite history to attach a missing note."
 		chk.Details = append(chk.Details, "note: absent")
 		chk.Details = append(chk.Details, "trailer: present")
@@ -1325,15 +1325,15 @@ func doctorLastCommitCheck(r gitutil.Repo, base doctorBase, hooksStatus, notesSt
 		case hooksStatus == DoctorStatusBroken || notesStatus == DoctorStatusBroken:
 			chk.Status = DoctorStatusBroken
 			chk.Summary = "HEAD has no prompt log attached (no note and no trailer). The likely broken link is the hook or git-notes configuration reported above, so the hooks did not attach a log."
-			chk.Fix = "Fix the broken link above with `promptreceipts doctor --fix` or `promptreceipts init`, then make a new commit."
+			chk.Fix = "Fix the broken link above with `promptpacket doctor --fix` or `promptpacket init`, then make a new commit."
 		case spool.parseErr:
 			chk.Status = DoctorStatusBroken
 			chk.Summary = "HEAD has no prompt log attached because the pending prompt spool was invalid or unreadable and the commit hook rejected it."
-			chk.Fix = "Fix or remove the invalid pending spool, then make a new commit; `promptreceipts doctor --fix` does not change prompt data."
+			chk.Fix = "Fix or remove the invalid pending spool, then make a new commit; `promptpacket doctor --fix` does not change prompt data."
 		case spool.exists && spool.invalidCount > 0:
 			chk.Status = DoctorStatusBroken
 			chk.Summary = "HEAD has no prompt log attached because the pending prompt spool contains invalid entries and the commit hook rejected them."
-			chk.Fix = "Fix or remove the invalid pending spool entries, then make a new commit; `promptreceipts doctor --fix` does not change prompt data."
+			chk.Fix = "Fix or remove the invalid pending spool entries, then make a new commit; `promptpacket doctor --fix` does not change prompt data."
 		case spool.exists && spool.total > 0 && isMerge:
 			chk.Status = DoctorStatusWarn
 			chk.Summary = fmt.Sprintf("HEAD is a merge commit; prompt logs are skipped on merge commits by design, and the %d pending entries stay in the spool for the next ordinary commit.", spool.total)
@@ -1349,11 +1349,11 @@ func doctorLastCommitCheck(r gitutil.Repo, base doctorBase, hooksStatus, notesSt
 		case spool.exists && spool.total > 0:
 			chk.Status = DoctorStatusBroken
 			chk.Summary = fmt.Sprintf("HEAD has no prompt log attached even though %d valid pending prompt entries are waiting in the spool; the hooks may not have run for this commit or the note write/attach failed (for example if the commit was created before the hooks were wired).", spool.total)
-			chk.Fix = "If the hooks and git-notes configuration are wired, make a new ordinary commit (pending entries stay for the next commit) or re-run with `promptreceipts doctor --fix` if a hook/config repair is listed above."
+			chk.Fix = "If the hooks and git-notes configuration are wired, make a new ordinary commit (pending entries stay for the next commit) or re-run with `promptpacket doctor --fix` if a hook/config repair is listed above."
 		default:
 			chk.Status = DoctorStatusWarn
 			chk.Summary = "HEAD has no prompt log attached (no note and no trailer). Hooks and git-notes configuration are not the named cause here: capture found no new human prompts in the readable harness session locations for this repository (or no harness session data is visible here), and there is nothing in the pending spool."
-			chk.Fix = "No configuration repair is needed for this cause: make the next commit after an OpenCode or Copilot prompt for this repository; see the capture check above for session locations, and configure promptreceipts.copilotideUserDataDir for a Remote-SSH/dev-container checkout if the VS Code user-data directory is not visible."
+			chk.Fix = "No configuration repair is needed for this cause: make the next commit after an OpenCode or Copilot prompt for this repository; see the capture check above for session locations, and configure promptpacket.copilotideUserDataDir for a Remote-SSH/dev-container checkout if the VS Code user-data directory is not visible."
 		}
 	}
 	return chk
@@ -1389,13 +1389,13 @@ func doctorVisibilityCheck(base doctorBase) DoctorCheck {
 	switch {
 	case ack.configErr:
 		chk.Status = DoctorStatusBroken
-		chk.Summary = "Could not determine the public-repo acknowledgment state because .promptreceipts.json is not valid JSON."
-		chk.Fix = "Fix the committed .promptreceipts.json (see the configuration check) and run `promptreceipts init` if the repository is public or visibility is unknown."
+		chk.Summary = "Could not determine the public-repo acknowledgment state because .promptpacket.json is not valid JSON."
+		chk.Fix = "Fix the committed .promptpacket.json (see the configuration check) and run `promptpacket init` if the repository is public or visibility is unknown."
 		return chk
 	case ack.parseErr != nil:
 		chk.Status = DoctorStatusBroken
 		chk.Summary = "The committed publicRepoAcknowledgment is malformed; the public-repository lock will refuse init on a public or unknown-visibility repository."
-		chk.Fix = fmt.Sprintf("Fix the publicRepoAcknowledgment object in .promptreceipts.json (acknowledged: true, repository, risk) or run `promptreceipts init --accept-public-repo %q` after removing it. `promptreceipts doctor --fix` never writes acknowledgment or committed config.", expected)
+		chk.Fix = fmt.Sprintf("Fix the publicRepoAcknowledgment object in .promptpacket.json (acknowledged: true, repository, risk) or run `promptpacket init --accept-public-repo %q` after removing it. `promptpacket doctor --fix` never writes acknowledgment or committed config.", expected)
 		return chk
 	}
 
@@ -1409,13 +1409,13 @@ func doctorVisibilityCheck(base doctorBase) DoctorCheck {
 		if ack.present && ack.ack != nil {
 			chk.Status = DoctorStatusBroken
 			chk.Summary = fmt.Sprintf("The committed public-repo acknowledgment names %q but this repository is %q, so it does not satisfy the public-repository lock (visibility %s).", ack.ack.Repository, expected, visLabel)
-			chk.Fix = fmt.Sprintf("Run `promptreceipts init --accept-public-repo %q` to record the acknowledgment for this repository. `promptreceipts doctor --fix` never writes acknowledgment or committed config.", expected)
+			chk.Fix = fmt.Sprintf("Run `promptpacket init --accept-public-repo %q` to record the acknowledgment for this repository. `promptpacket doctor --fix` never writes acknowledgment or committed config.", expected)
 			chk.Details = append(chk.Details, fmt.Sprintf("public-repo acknowledgment: present for %q, expected %q", ack.ack.Repository, expected))
 			return chk
 		}
 		chk.Status = DoctorStatusBroken
 		chk.Summary = fmt.Sprintf("This repository is %s (%q) and has no committed public-repo acknowledgment; the public-repository lock will refuse init until acknowledged. Anyone who can read the repository can read the redacted prompts stored in its git notes.", visLabel, expected)
-		chk.Fix = fmt.Sprintf("Run `promptreceipts init --accept-public-repo %q` to record the acknowledgment. `promptreceipts doctor --fix` never writes acknowledgment or committed config.", expected)
+		chk.Fix = fmt.Sprintf("Run `promptpacket init --accept-public-repo %q` to record the acknowledgment. `promptpacket doctor --fix` never writes acknowledgment or committed config.", expected)
 		chk.Details = append(chk.Details, "public-repo acknowledgment: not present")
 		chk.Details = append(chk.Details, "risk: "+PublicRepoRiskStatement)
 		return chk
@@ -1437,7 +1437,7 @@ func doctorVisibilityCheck(base doctorBase) DoctorCheck {
 		}
 		chk.Status = DoctorStatusWarn
 		chk.Summary = fmt.Sprintf("Detectable private repository (%s), but the committed public-repo acknowledgment names %q instead; no action is needed while private, but it will not satisfy the gate if the repository becomes public.", expected, oldName)
-		chk.Fix = fmt.Sprintf("Refresh it with `promptreceipts init --accept-public-repo %q` if the repository could become public. `promptreceipts doctor --fix` never writes acknowledgment or committed config.", expected)
+		chk.Fix = fmt.Sprintf("Refresh it with `promptpacket init --accept-public-repo %q` if the repository could become public. `promptpacket doctor --fix` never writes acknowledgment or committed config.", expected)
 		chk.Details = append(chk.Details, fmt.Sprintf("public-repo acknowledgment: present for %q, expected %q", oldName, expected))
 	}
 	return chk

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Spoonsk/promptreceipts/internal/gitutil"
+	"github.com/Spoonsk/promptpacket/internal/gitutil"
 )
 
 // DoctorInspectOptions controls read-only capture diagnostics for `doctor`.

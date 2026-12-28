@@ -1,10 +1,10 @@
-# Example promptreceipts PR comment pipeline for Azure DevOps (Azure Pipelines).
+# Example promptpacket PR comment pipeline for Azure DevOps (Azure Pipelines).
 #
-# Copy-and-own example; NOT installed or managed by `promptreceipts init`.
-# Copy this file to azure-pipelines/promptreceipts-pr-comment.yml and copy
+# Copy-and-own example; NOT installed or managed by `promptpacket init`.
+# Copy this file to azure-pipelines/promptpacket-pr-comment.yml and copy
 # upsert-pr-comment.py to azure-pipelines/upsert-pr-comment.py (or set
-# PROMPTRECEIPTS_COMMENT_SCRIPT / update the helper path in the last step).
-# Upstream source: promptreceipts examples/ (record the commit/tag you copied here: ____).
+# PROMPTPACKET_COMMENT_SCRIPT / update the helper path in the last step).
+# Upstream source: promptpacket examples/ (record the commit/tag you copied here: ____).
 # See examples/README.md for prerequisites, branch-policy setup, the
 # copy-and-own contract, checking for updates and manual test steps.
 
@@ -22,7 +22,7 @@ pool:
   vmImage: ubuntu-latest
 
 jobs:
-  - job: promptreceipts_comment
+  - job: promptpacket_comment
     condition: and(succeeded(), eq(variables['Build.Reason'], 'PullRequest'))
     steps:
       - checkout: self
@@ -31,36 +31,36 @@ jobs:
 
       - bash: |
           set -euo pipefail
-          bin="${PROMPTRECEIPTS_BIN:-promptreceipts}"
+          bin="${PROMPTPACKET_BIN:-promptpacket}"
           if [ -x "$bin" ] || command -v "$bin" >/dev/null 2>&1; then
-            echo "Using promptreceipts binary: $bin"
+            echo "Using promptpacket binary: $bin"
           else
-            echo "##vso[task.logissue type=error]promptreceipts binary '$bin' not found. Provision a pinned promptreceipts binary on PATH (build from source or install a pinned release) or set PROMPTRECEIPTS_BIN."
+            echo "##vso[task.logissue type=error]promptpacket binary '$bin' not found. Provision a pinned promptpacket binary on PATH (build from source or install a pinned release) or set PROMPTPACKET_BIN."
             exit 1
           fi
-        displayName: Locate promptreceipts binary
+        displayName: Locate promptpacket binary
 
       - bash: |
           set -euo pipefail
           export GIT_TERMINAL_PROMPT=0
 
           # Notes do not travel with normal branch fetches; CI clones would
-          # otherwise silently report "no log". Fetch refs/notes/promptreceipts
+          # otherwise silently report "no log". Fetch refs/notes/promptpacket
           # explicitly. ls-remote exit code 2 means the remote has no notes ref
           # yet: continue and let the review table show the missing-log notice.
           set +e
-          git ls-remote --exit-code origin refs/notes/promptreceipts >/dev/null 2>&1
+          git ls-remote --exit-code origin refs/notes/promptpacket >/dev/null 2>&1
           lookup=$?
           set -e
           if [ "$lookup" -eq 0 ]; then
-            git fetch --no-tags --force origin "+refs/notes/promptreceipts:refs/notes/promptreceipts"
-            echo "Fetched refs/notes/promptreceipts from origin."
+            git fetch --no-tags --force origin "+refs/notes/promptpacket:refs/notes/promptpacket"
+            echo "Fetched refs/notes/promptpacket from origin."
           elif [ "$lookup" -eq 2 ]; then
-            echo "No refs/notes/promptreceipts ref on origin yet; the review table will show the missing-log notice."
+            echo "No refs/notes/promptpacket ref on origin yet; the review table will show the missing-log notice."
           else
-            echo "##vso[task.logissue type=warning]git ls-remote for refs/notes/promptreceipts failed (exit $lookup); continuing without fetched notes."
+            echo "##vso[task.logissue type=warning]git ls-remote for refs/notes/promptpacket failed (exit $lookup); continuing without fetched notes."
           fi
-        displayName: Fetch promptreceipts notes ref explicitly
+        displayName: Fetch promptpacket notes ref explicitly
 
       - bash: |
           set -euo pipefail
@@ -91,7 +91,7 @@ jobs:
           base="$(git merge-base refs/remotes/origin/pr-target "$head_sha")"
           range="${base}..${head_sha}"
           echo "PR commit range: $range"
-          echo "##vso[task.setvariable variable=PROMPTRECEIPTS_PR_RANGE]${range}"
+          echo "##vso[task.setvariable variable=PROMPTPACKET_PR_RANGE]${range}"
         env:
           PR_SOURCE_COMMIT_ID: $(System.PullRequest.SourceCommitId)
           PR_SOURCE_BRANCH: $(System.PullRequest.SourceBranch)
@@ -100,8 +100,8 @@ jobs:
 
       - bash: |
           set -euo pipefail
-          bin="${PROMPTRECEIPTS_BIN:-promptreceipts}"
-          work="${WORK_DIR:-${Agent.TempDirectory:-/tmp}/promptreceipts-pr-comment}"
+          bin="${PROMPTPACKET_BIN:-promptpacket}"
+          work="${WORK_DIR:-${Agent.TempDirectory:-/tmp}/promptpacket-pr-comment}"
           mkdir -p "$work"
 
           # extract reports log state (present | empty | missing) as deterministic JSON.
@@ -111,17 +111,17 @@ jobs:
           # advisory only. Findings identify type/location and never quote secrets.
           "$bin" review-table "$PR_RANGE" > "$work/body.md"
         env:
-          PR_RANGE: $(PROMPTRECEIPTS_PR_RANGE)
-          WORK_DIR: $(Agent.TempDirectory)/promptreceipts-pr-comment
+          PR_RANGE: $(PROMPTPACKET_PR_RANGE)
+          WORK_DIR: $(Agent.TempDirectory)/promptpacket-pr-comment
         displayName: Render prompt/model review table
 
       - bash: |
           set -euo pipefail
-          python3 "${PROMPTRECEIPTS_COMMENT_SCRIPT:-$BUILD_SOURCESDIRECTORY/azure-pipelines/upsert-pr-comment.py}" \
+          python3 "${PROMPTPACKET_COMMENT_SCRIPT:-$BUILD_SOURCESDIRECTORY/azure-pipelines/upsert-pr-comment.py}" \
             --extract-json "$WORK_DIR/extract.json" \
             --body-file "$WORK_DIR/body.md"
         env:
-          WORK_DIR: $(Agent.TempDirectory)/promptreceipts-pr-comment
+          WORK_DIR: $(Agent.TempDirectory)/promptpacket-pr-comment
           SYSTEM_ACCESSTOKEN: $(System.AccessToken)
           SYSTEM_TEAMFOUNDATIONCOLLECTIONURI: $(System.TeamFoundationCollectionUri)
           SYSTEM_TEAMPROJECTID: $(System.TeamProjectId)

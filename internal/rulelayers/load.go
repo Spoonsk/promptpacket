@@ -8,20 +8,20 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/Spoonsk/promptreceipts/internal/gitutil"
-	"github.com/Spoonsk/promptreceipts/internal/redaction"
-	"github.com/Spoonsk/promptreceipts/internal/strictjson"
+	"github.com/Spoonsk/promptpacket/internal/gitutil"
+	"github.com/Spoonsk/promptpacket/internal/redaction"
+	"github.com/Spoonsk/promptpacket/internal/strictjson"
 )
 
 const (
 	// RepoRulesFile is the fixed committed repository rules file at the
 	// repository root (layer 1, travels with clones, visible in review).
-	RepoRulesFile = ".promptreceipts-rules.json"
+	RepoRulesFile = ".promptpacket-rules.json"
 	// EnvRulesFile is the local debugging-only env override naming an extra
 	// additive rules file (layer 3). Never the load-bearing mechanism.
-	EnvRulesFile = "PROMPTRECEIPTS_RULES_FILE"
+	EnvRulesFile = "PROMPTPACKET_RULES_FILE"
 	// repoConfigFile is the committed repository config carrying orgRules.
-	repoConfigFile = ".promptreceipts.json"
+	repoConfigFile = ".promptpacket.json"
 )
 
 // Loaded is the additive custom rule layers in force for a repository, plus
@@ -51,7 +51,7 @@ func LoadForRepoContext(ctx context.Context, r gitutil.Repo) Loaded {
 }
 
 // Load loads repo rules, then org rules (from the per-clone cache pointed to
-// by .promptreceipts.json), then the local env override, all additively. Built-
+// by .promptpacket.json), then the local env override, all additively. Built-
 // in rules are not part of this result and always run in the engine. Missing
 // repo rules and unset env are silent; configured-but-unavailable layers warn
 // loudly with value-free messages.
@@ -69,7 +69,7 @@ func Load(repoRoot, commonGitDir string) Loaded {
 		}
 	}
 
-	// Layer 2: org rules include from committed .promptreceipts.json.
+	// Layer 2: org rules include from committed .promptpacket.json.
 	if pointer, warn := loadOrgPointer(repoRoot); warn != "" {
 		out.Warnings = append(out.Warnings, warn)
 	} else if pointer != nil {

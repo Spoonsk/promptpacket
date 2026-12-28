@@ -1,4 +1,4 @@
-// Package cli implements the promptreceipts command-line interface.
+// Package cli implements the promptpacket command-line interface.
 //
 // init (git-notes wiring, hooks, public-repo lock, reviewSkill config and
 // review skill), config (effective settings/source layers), doctor (read-only
@@ -18,19 +18,19 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/Spoonsk/promptreceipts/internal/capture"
-	"github.com/Spoonsk/promptreceipts/internal/config"
-	"github.com/Spoonsk/promptreceipts/internal/extract"
-	"github.com/Spoonsk/promptreceipts/internal/gitutil"
-	"github.com/Spoonsk/promptreceipts/internal/redaction"
-	"github.com/Spoonsk/promptreceipts/internal/reviewtable"
-	"github.com/Spoonsk/promptreceipts/internal/rulelayers"
-	"github.com/Spoonsk/promptreceipts/internal/setup"
-	"github.com/Spoonsk/promptreceipts/internal/transport"
-	"github.com/Spoonsk/promptreceipts/internal/version"
+	"github.com/Spoonsk/promptpacket/internal/capture"
+	"github.com/Spoonsk/promptpacket/internal/config"
+	"github.com/Spoonsk/promptpacket/internal/extract"
+	"github.com/Spoonsk/promptpacket/internal/gitutil"
+	"github.com/Spoonsk/promptpacket/internal/redaction"
+	"github.com/Spoonsk/promptpacket/internal/reviewtable"
+	"github.com/Spoonsk/promptpacket/internal/rulelayers"
+	"github.com/Spoonsk/promptpacket/internal/setup"
+	"github.com/Spoonsk/promptpacket/internal/transport"
+	"github.com/Spoonsk/promptpacket/internal/version"
 )
 
-const binaryName = "promptreceipts"
+const binaryName = "promptpacket"
 
 // command describes one CLI subcommand and where its behaviour is documented.
 type command struct {
@@ -47,26 +47,26 @@ var commands = []command{
 		summary:     "Wire git hooks, git-notes config, public-repo lock, reviewSkill config and install the review skill",
 		docs:        "docs/init-design.md",
 		implemented: true,
-		help: `promptreceipts init — wire per-clone git hooks/git-notes config, check public-repo lock, validate redaction layers/org rules and install the review skill
+		help: `promptpacket init — wire per-clone git hooks/git-notes config, check public-repo lock, validate redaction layers/org rules and install the review skill
 
 Usage:
-  promptreceipts init [--dry-run] [--remote <name>] [--accept-public-repo <name>] [--no-review-skill | --review-skill]
+  promptpacket init [--dry-run] [--remote <name>] [--accept-public-repo <name>] [--no-review-skill | --review-skill]
 
 Wires per-clone git config (notes fetch refspec, notes.rewriteRef,
 notes.rewriteMode=concatenate) and installs warn-only commit-msg, post-commit
 and pre-push hook shims, preserving existing user hooks. Writes/updates
-.promptreceipts.json reviewSkill and installs the embedded review skill for
+.promptpacket.json reviewSkill and installs the embedded review skill for
 OpenCode, Claude Code and VS Code/Copilot stamped with the binary's version.
 Idempotent and safe to re-run.
 
 Custom redaction layers (docs/redaction-rules.md): validates committed repo
-rules in .promptreceipts-rules.json strictly before applying changes (an
+rules in .promptpacket-rules.json strictly before applying changes (an
 invalid file fails init with exit 1; match-nothing rules print a warning),
 validates the optional orgRules include (source, path, pinned full commit SHA,
 sha256 digest; credentials/userinfo and query/fragment tokens are rejected in
-source) in .promptreceipts.json, and fetches/pins the org rules file via
+source) in .promptpacket.json, and fetches/pins the org rules file via
 the local git executable and existing git credentials into the per-clone
-common git dir cache (promptreceipts/org-rules.json + org-rules.meta.json; not
+common git dir cache (promptpacket/org-rules.json + org-rules.meta.json; not
 committed). Org fetch/verify/validation failures print a loud
 "ORG REDACTION RULES ARE NOT IN FORCE" warning and init stays warn-only; they
 never silently weaken redaction. --dry-run plans the org fetch/cache action and
@@ -74,7 +74,7 @@ validates local rules without fetching or writing the cache. Built-in rules
 always run and cannot be disabled by any config. Repo rules are visible in
 review and travel with clones; rules files can reveal internal formats, so
 keep org rules in a private repository and treat patterns as sensitive.
-A local PROMPTRECEIPTS_RULES_FILE env override is applied additively for local
+A local PROMPTPACKET_RULES_FILE env override is applied additively for local
 debugging only (never the load-bearing mechanism; never disables built-ins).
 
 Public-repository lock: before applying any changes init best-effort checks the
@@ -85,7 +85,7 @@ public), init requires explicit typed acknowledgment (--accept-public-repo <name
 or --accept-public-repo=<name>) matching the displayed repository name (GitHub
 owner/repo, Azure DevOps project/repo, or the repository directory basename when
 no supported remote is present). A private repository proceeds without it. The
-acknowledgment is recorded in committed .promptreceipts.json; re-running init
+acknowledgment is recorded in committed .promptpacket.json; re-running init
 re-checks visibility so a private -> public flip is gated. Known gap: without
 re-running init there is no background or periodic visibility detection yet.
 
@@ -100,21 +100,21 @@ Flags:
   --dry-run                        Print planned git config changes, writes and hook installs without applying them
   --remote <name>                  Remote whose notes fetch refspec is wired (default: current branch remote, else origin)
   --accept-public-repo <name>      Explicit typed acknowledgment for a public/unknown-visibility repository; must match the displayed repository name
-  --no-review-skill                Do not install/update the review skill; records reviewSkill=false in .promptreceipts.json
+  --no-review-skill                Do not install/update the review skill; records reviewSkill=false in .promptpacket.json
   --review-skill                   Re-enable and install the review skill, overriding an existing opt-out
   -h, --help                       Show this help
 
-Behavior settings (docs/configuration.md): .promptreceipts.json may carry a
+Behavior settings (docs/configuration.md): .promptpacket.json may carry a
 settings object; per-machine user config lives at
-<UserConfigDir>/promptreceipts/config.json and an optional pinned orgPolicy
+<UserConfigDir>/promptpacket/config.json and an optional pinned orgPolicy
 {source, path, commit, sha256} is fetched/verified by init into the per-clone
-common git dir cache (promptreceipts/org-policy.json + org-policy.meta.json;
+common git dir cache (promptpacket/org-policy.json + org-policy.meta.json;
 not committed). Layers: defaults -> repo settings -> machine config -> org
 policy bounds/locks. Out-of-policy explicit values fail init loud naming the
 setting; unknown keys/bad types/out-of-range values fail loud naming the
 setting. Built-in redaction is immutable and cannot be disabled or weakened.
 Unavailable/stale/invalid org policy warns loudly ORG POLICY IS NOT IN FORCE
-and init stays warn-only. Use "promptreceipts config" to inspect effective
+and init stays warn-only. Use "promptpacket config" to inspect effective
 values and source layers.
 
 Review skill and table: docs/review.md
@@ -127,10 +127,10 @@ Transport details: docs/transport.md`,
 		summary:     "Show effective behavior settings with their source layer, org policy state and config paths",
 		docs:        "docs/configuration.md",
 		implemented: true,
-		help: `promptreceipts config — show effective configuration values and their source layers
+		help: `promptpacket config — show effective configuration values and their source layers
 
 Usage:
-  promptreceipts config [--json]
+  promptpacket config [--json]
 
 Prints every documented behavior setting with its effective value and source
 layer (default, repo, machine, org-policy), plus org policy bounds/lock/allowed
@@ -140,8 +140,8 @@ text, secrets or org credentials.
 
 Precedence (later layers constrain/influence the result):
   built-in default (immutable redaction floor)
-    -> committed repo config .promptreceipts.json settings (visible in review)
-    -> per-machine user config <UserConfigDir>/promptreceipts/config.json
+    -> committed repo config .promptpacket.json settings (visible in review)
+    -> per-machine user config <UserConfigDir>/promptpacket/config.json
     -> org policy bounds/locks from the pinned orgPolicy cache (applied last)
 Out-of-policy explicit repo/machine values fail loud naming the setting (never
 silently clamped). Unknown keys, wrong types, bad values and out-of-range
@@ -163,14 +163,14 @@ Configuration details and org policy JSON format: docs/configuration.md`,
 		summary:     "Diagnose why a prompt log was not attached (read-only; --fix for safe reversible repairs)",
 		docs:        "docs/doctor.md",
 		implemented: true,
-		help: `promptreceipts doctor — diagnose why no prompt log was attached
+		help: `promptpacket doctor — diagnose why no prompt log was attached
 
 Usage:
-  promptreceipts doctor [--json] [--fix]
+  promptpacket doctor [--json] [--fix]
 
 Read-only by default: checks each link in the chain from prompts to a commit
 note and names the broken link and the fix in plain language. --json prints a
-structured report (schemaVersion "promptreceipts-doctor/0.1", status, exitCode,
+structured report (schemaVersion "promptpacket-doctor/0.1", status, exitCode,
 repoRoot, repositoryName, visibility, checks, fixes, deferred). Never prints
 prompt content, entry content, secrets, credentials or org/rules patterns.
 
@@ -179,8 +179,8 @@ Checks (each has a status and a plain-language fix):
     existing user hooks preserved/chained, core.hooksPath respected, and the
     binary path stamped in each shim exists and runs (version reported).
   - Git notes configuration: notes fetch refspec on the selected remote
-    (+refs/notes/promptreceipts:refs/notes/promptreceipts), notes.rewriteRef
-    includes refs/notes/promptreceipts, notes.rewriteMode concatenate.
+    (+refs/notes/promptpacket:refs/notes/promptpacket), notes.rewriteRef
+    includes refs/notes/promptpacket, notes.rewriteMode concatenate.
   - Prompt capture: active hook-time capture (OpenCode 2.x SQLite read-only and
     VS Code/Copilot copilotide workspaceStorage): reports harness session
     locations, recent sessions visible, the per-clone capture watermark state
@@ -191,12 +191,12 @@ Checks (each has a status and a plain-language fix):
   - Redaction layers: built-in rules active (synthetic self-check), committed
     repo rules valid or invalid (loud REPO REDACTION RULES ARE NOT IN FORCE),
     org rules cache in force or loud ORG REDACTION RULES ARE NOT IN FORCE, and
-    the local PROMPTRECEIPTS_RULES_FILE debug override noted.
+    the local PROMPTPACKET_RULES_FILE debug override noted.
   - Configuration: effective settings with source layers (default/repo/machine/
     org-policy), org policy in force or not, invalid values/unknown keys/
     policy conflicts named (see docs/configuration.md).
   - Last commit: whether HEAD has a prompt log note attached, whether the
-    Promptreceipts trailer is present and its hash matches, and the pending
+    PromptPacket trailer is present and its hash matches, and the pending
     spool state; explains likely causes when no log is attached (hooks,
     config, no new visible harness prompts, merge/cherry-pick/rebase skip).
   - Repository visibility and public-repo acknowledgment: best-effort
@@ -207,7 +207,7 @@ Checks (each has a status and a plain-language fix):
 
 --fix applies only safe, reversible repairs, each announced and numbered:
 reinstall/repair managed hooks (preserving existing user hooks as
-<hook>.pre-promptreceipts and chaining them) and rewire per-clone git notes
+<hook>.pre-promptpacket and chaining them) and rewire per-clone git notes
 configuration (fetch refspec, notes.rewriteRef, notes.rewriteMode). The repair
 steps never use the network and never fetch org rules or org policy (the
 read-only visibility check described above still runs during diagnosis).
@@ -239,20 +239,20 @@ Details: docs/doctor.md`,
 		summary:     "Capture local OpenCode/Copilot session prompts into the redacted pending spool",
 		docs:        "docs/architecture.md",
 		implemented: true,
-		help: `promptreceipts capture — capture harness session prompts into the redacted prompt log
+		help: `promptpacket capture — capture harness session prompts into the redacted prompt log
 
 Usage:
-  promptreceipts capture [--dry-run] [--json]
+  promptpacket capture [--dry-run] [--json]
 
 Runs one hook-time capture sync for the current repository: reads persisted
 local OpenCode (2.x SQLite, read-only) and VS Code/Copilot (copilotide
 workspaceStorage chatSessions) session data, attributes human prompts to this
 repository from affected-file evidence in multi-repo workspaces, redacts
 prompt and reasoning text with the built-in + repo/org/local redaction layers
-before anything is stored, maps entries to promptreceipts-log/0.2, and durably
+before anything is stored, maps entries to promptpacket-log/0.2, and durably
 merges new redacted entries into the per-worktree pending spool
-(.git/promptreceipts/pending.json). The per-clone capture watermark under
-<common-git-dir>/promptreceipts/capture-watermark.json advances only after the
+(.git/promptpacket/pending.json). The per-clone capture watermark under
+<common-git-dir>/promptpacket/capture-watermark.json advances only after the
 pending write is durable, so only newly appended session data is read next time.
 Ordinary commits run this automatically inside the installed commit-msg hook;
 post-commit attaches the pending entries as the git note and trailer.
@@ -272,10 +272,10 @@ Details: docs/architecture.md, docs/transport.md, docs/configuration.md`,
 		summary:     "Apply the capture-time redaction engine to prompt text from stdin",
 		docs:        "docs/architecture.md",
 		implemented: true,
-		help: `promptreceipts redact — apply capture-time redaction rules to prompt text
+		help: `promptpacket redact — apply capture-time redaction rules to prompt text
 
 Usage:
-  promptreceipts redact [--json] < prompt.txt
+  promptpacket redact [--json] < prompt.txt
 
 Reads prompt text from stdin and writes only the redacted text to stdout using
 the always-on built-in redaction engine plus additive committed repo/org-cache/
@@ -294,21 +294,21 @@ Details: docs/architecture.md, docs/redaction-rules.md`,
 		summary:     "Extract prompt-log entries for a commit range",
 		docs:        "docs/architecture.md",
 		implemented: true,
-		help: `promptreceipts extract — extract prompt-log entries for a commit range
+		help: `promptpacket extract — extract prompt-log entries for a commit range
 
 Usage:
-  promptreceipts extract <range>
+  promptpacket extract <range>
 
 <range> is either a Git range containing ".." (resolved with
 git rev-list --reverse) or a single commit-ish such as HEAD. Output is
 deterministic JSON with fields: range, state ("present" | "empty" | "missing"),
 commits, commitsWithoutNotes, notesFound, warnings and entries.
 
-"missing" means no commit in the range has a refs/notes/promptreceipts note;
+"missing" means no commit in the range has a refs/notes/promptpacket note;
 "empty" means a note exists but carries an empty entries array. Entries are
 flattened, deduplicated on (conversation.source, conversation.id, entryId),
 grouped/ordered by conversation and sequence. Log schema versions
-promptreceipts-log/0.1 and promptreceipts-log/0.2 are accepted without
+promptpacket-log/0.1 and promptpacket-log/0.2 are accepted without
 warning; unknown/newer versions render recognised fields with a warning.
 
 Exit codes: 0 for a valid range (including missing/empty log), 1 for a Git or
@@ -321,10 +321,10 @@ Transport details: docs/transport.md`,
 		summary:     "Render the prompt/model review table and review states for a commit range",
 		docs:        "docs/review.md",
 		implemented: true,
-		help: `promptreceipts review-table — render the prompt/model review table for a commit range
+		help: `promptpacket review-table — render the prompt/model review table for a commit range
 
 Usage:
-  promptreceipts review-table <range> [--criteria <text> | --criteria-file <path>] [--verdict <value>] [--json]
+  promptpacket review-table <range> [--criteria <text> | --criteria-file <path>] [--verdict <value>] [--json]
 
 <range> is either a Git range containing ".." or a single commit-ish such as
 HEAD. Notes are read through the deterministic extractor (never by scraping a
@@ -358,20 +358,20 @@ Review details: docs/review.md`,
 		summary:     "Validate and test custom redaction rules files against sample prompts",
 		docs:        "docs/redaction-rules.md",
 		implemented: true,
-		help: `promptreceipts rules — validate and test custom redaction rules files
+		help: `promptpacket rules — validate and test custom redaction rules files
 
 Usage:
-  promptreceipts rules test <rules-file> <samples-file> [--json]
+  promptpacket rules test <rules-file> <samples-file> [--json]
 
 Custom redaction layers are additive on top of the always-on built-in rules
 (docs/redaction-rules.md). A rules file is strict JSON with schemaVersion
-"promptreceipts-rules/0.1" and a rules array of {id, pattern, type} objects
+"promptpacket-rules/0.1" and a rules array of {id, pattern, type} objects
 (JSON only, declarative regexps, no code execution). Rule ids are diagnostic
 only and never rendered into placeholders.
 
 "rules test" parses and validates the supplied rules file, then applies the
 built-in rules plus only that file (repo/org layers and the local
-PROMPTRECEIPTS_RULES_FILE override are not auto-loaded) to each sample prompt.
+PROMPTPACKET_RULES_FILE override are not auto-loaded) to each sample prompt.
 The samples file is one prompt per line (CR stripped, blank lines skipped).
 Output is value-free: per-sample placeholder type counts and per-rule matched
 ids/counts, plus flags for rules that matched every sample or no sample. Raw
@@ -396,12 +396,12 @@ Rules file format and layering: docs/redaction-rules.md`,
 		summary:     "Internal git hook entry point used by installed hook shims",
 		docs:        "docs/transport.md",
 		implemented: true,
-		help: `promptreceipts hook — internal git hook entry point used by hook shims
+		help: `promptpacket hook — internal git hook entry point used by hook shims
 
 Usage:
-  promptreceipts hook commit-msg <message-file>
-  promptreceipts hook post-commit
-  promptreceipts hook pre-push <remote> [remote-url]
+  promptpacket hook commit-msg <message-file>
+  promptpacket hook post-commit
+  promptpacket hook pre-push <remote> [remote-url]
 
 Installed hook shims call these during git commit and git push. They are
 warn-only: warnings go to stderr and the commands always exit 0 so commits and
@@ -414,7 +414,7 @@ from per-clone caches (init fetches/verifies them) and the pre-push notes push
 (network by design) is not on the commit path. Invalid settings or
 out-of-policy explicit overrides warn loudly naming the setting and use the
 documented safe fallback without blocking the commit. Normal use is through
-promptreceipts init, not by invoking this directly.
+promptpacket init, not by invoking this directly.
 
 Configuration: docs/configuration.md
 Transport details: docs/transport.md`,
@@ -625,7 +625,7 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if res.Remote != "" {
-		fmt.Fprintf(stdout, "Notes wiring: remote %s fetch refspec, notes.rewriteRef=refs/notes/promptreceipts, notes.rewriteMode=concatenate\n", res.Remote)
+		fmt.Fprintf(stdout, "Notes wiring: remote %s fetch refspec, notes.rewriteRef=refs/notes/promptpacket, notes.rewriteMode=concatenate\n", res.Remote)
 	} else {
 		fmt.Fprintf(stdout, "Notes wiring: no remote found (fetch refspec skipped); notes.rewriteRef and rewriteMode configured\n")
 	}
@@ -633,7 +633,7 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 	if res.ReviewSkillEnabled {
 		fmt.Fprintf(stdout, "Review skill: enabled (version %s) — target paths: %s\n", res.ReviewSkillVersion, strings.Join(res.ReviewSkillPaths, ", "))
 	} else {
-		fmt.Fprintf(stdout, "Review skill: opted out (.promptreceipts.json reviewSkill=false); existing skill files left untouched\n")
+		fmt.Fprintf(stdout, "Review skill: opted out (.promptpacket.json reviewSkill=false); existing skill files left untouched\n")
 	}
 	if res.RepoRulesPresent {
 		fmt.Fprintf(stdout, "Redaction rules: committed %s valid (%d rule(s))\n", rulelayers.RepoRulesFile, res.RepoRulesCount)
@@ -642,25 +642,25 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 	}
 	if res.OrgRulesConfigured {
 		if res.OrgRulesInForce {
-			fmt.Fprintf(stdout, "Org rules: in force (pinned orgRules cache present under git-common-dir promptreceipts/%s)\n", rulelayers.OrgRulesCacheRulesName)
+			fmt.Fprintf(stdout, "Org rules: in force (pinned orgRules cache present under git-common-dir promptpacket/%s)\n", rulelayers.OrgRulesCacheRulesName)
 		} else if opts.DryRun {
 			fmt.Fprintf(stdout, "Org rules: configured; cache fetch/pin planned (not in force until init writes the cache)\n")
 		} else {
-			fmt.Fprintf(stdout, "Org rules: configured but NOT IN FORCE (see warning above; run promptreceipts init after fixing)\n")
+			fmt.Fprintf(stdout, "Org rules: configured but NOT IN FORCE (see warning above; run promptpacket init after fixing)\n")
 		}
 	} else {
-		fmt.Fprintf(stdout, "Org rules: not configured (.promptreceipts.json has no orgRules include)\n")
+		fmt.Fprintf(stdout, "Org rules: not configured (.promptpacket.json has no orgRules include)\n")
 	}
 	if res.OrgPolicyConfigured {
 		if res.OrgPolicyInForce {
-			fmt.Fprintf(stdout, "Org policy: in force (pinned orgPolicy cache present under git-common-dir promptreceipts/%s)\n", rulelayers.OrgPolicyCachePolicyName)
+			fmt.Fprintf(stdout, "Org policy: in force (pinned orgPolicy cache present under git-common-dir promptpacket/%s)\n", rulelayers.OrgPolicyCachePolicyName)
 		} else if opts.DryRun {
 			fmt.Fprintf(stdout, "Org policy: configured; cache fetch/pin planned (not in force until init writes the cache)\n")
 		} else {
-			fmt.Fprintf(stdout, "Org policy: configured but NOT IN FORCE (see warning above; run promptreceipts init after fixing)\n")
+			fmt.Fprintf(stdout, "Org policy: configured but NOT IN FORCE (see warning above; run promptpacket init after fixing)\n")
 		}
 	} else {
-		fmt.Fprintf(stdout, "Org policy: not configured (.promptreceipts.json has no orgPolicy include)\n")
+		fmt.Fprintf(stdout, "Org policy: not configured (.promptpacket.json has no orgPolicy include)\n")
 	}
 	visibilityLabel := string(res.Visibility)
 	if res.Visibility == setup.VisibilityUnknown {
@@ -674,12 +674,12 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "Not implemented by this build of init (planned in docs/init-design.md):\n")
 	fmt.Fprintf(stdout, " - wrapper / version pin installation (npm dev dependency, pip pin, config pin + binary cache)\n")
 	fmt.Fprintf(stdout, " - --ecosystem override and ecosystem detection for wrapper pins\n")
-	fmt.Fprintf(stdout, "Repository config .promptreceipts.json currently records reviewSkill and preserves other fields; version/ecosystem/harnesses pin fields arrive with wrapper/pin installation.\n")
+	fmt.Fprintf(stdout, "Repository config .promptpacket.json currently records reviewSkill and preserves other fields; version/ecosystem/harnesses pin fields arrive with wrapper/pin installation.\n")
 	fmt.Fprintf(stdout, "Per-clone notes config and hooks are not committed; re-run init in every clone.\n")
 	return 0
 }
 
-const configSchemaVersion = "promptreceipts-config/0.1"
+const configSchemaVersion = "promptpacket-config/0.1"
 
 const redactionFloorNote = "Built-in redaction (known-format, context-keyword and entropy rules, thresholds and passes) is always on and immutable; no configuration layer can disable or weaken it, and custom rules are additive only."
 
@@ -788,7 +788,7 @@ func runConfig(args []string, stdout, stderr io.Writer) int {
 	}
 	switch {
 	case !eff.Policy.Configured:
-		fmt.Fprintf(stdout, "Org policy: not configured (.promptreceipts.json has no orgPolicy pointer)\n")
+		fmt.Fprintf(stdout, "Org policy: not configured (.promptpacket.json has no orgPolicy pointer)\n")
 	case eff.Policy.InForce:
 		paths := policyCachePathsText(eff.Policy)
 		p := eff.Policy.Pointer
@@ -931,7 +931,7 @@ func presenceLabel(present bool) string {
 	return "not present"
 }
 
-// captureReport is the value-free JSON shape of `promptreceipts capture --json`.
+// captureReport is the value-free JSON shape of `promptpacket capture --json`.
 type captureReport struct {
 	SchemaVersion    string                 `json:"schemaVersion"`
 	DryRun           bool                   `json:"dryRun"`
@@ -1003,7 +1003,7 @@ func runCapture(args []string, stdout, stderr io.Writer) int {
 	}
 	if jsonOutput {
 		rep := captureReport{
-			SchemaVersion:    "promptreceipts-capture/0.1",
+			SchemaVersion:    "promptpacket-capture/0.1",
 			DryRun:           dryRun,
 			CapturedEntries:  res.CapturedEntries,
 			PendingEntries:   res.PendingEntries,
@@ -1089,7 +1089,7 @@ func runRedact(args []string, stdout, stderr io.Writer) int {
 			placeholders[string(typ)] = n
 		}
 		rep := redactReport{
-			SchemaVersion: "promptreceipts-redact/0.1",
+			SchemaVersion: "promptpacket-redact/0.1",
 			Redacted:      res.Text,
 			Placeholders:  placeholders,
 			Total:         res.Total(),
@@ -1430,7 +1430,7 @@ func runRulesTest(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	report := rulesTestReport{
-		SchemaVersion:        "promptreceipts-rules-test/0.1",
+		SchemaVersion:        "promptpacket-rules-test/0.1",
 		Rules:                set.RuleCount(),
 		Samples:              len(samples),
 		Results:              results,
@@ -1538,7 +1538,7 @@ func runHook(args []string, stdout, stderr io.Writer) int {
 		switch hookName {
 		case "commit-msg":
 			if len(args) < 2 || strings.TrimSpace(args[1]) == "" {
-				fmt.Fprintf(stderr, "%s: warning: commit-msg hook was called without a message file; commit continues without promptreceipts trailers\n", binaryName)
+				fmt.Fprintf(stderr, "%s: warning: commit-msg hook was called without a message file; commit continues without promptpacket trailers\n", binaryName)
 				return nil
 			}
 			return transport.HookCommitMsg(repo, args[1], stderr)

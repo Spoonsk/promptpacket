@@ -7,7 +7,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/Spoonsk/promptreceipts/internal/redaction"
+	"github.com/Spoonsk/promptpacket/internal/redaction"
 )
 
 func TestEmbeddedCorpusCoversRequiredCategories(t *testing.T) {

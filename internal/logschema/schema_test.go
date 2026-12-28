@@ -128,7 +128,7 @@ func TestBranchAttributionEncodingNeverNullAndLegacyRoundTrips(t *testing.T) {
 		t.Errorf("known branch fields leaked into Extra: %+v", unknown.Extra)
 	}
 	// Legacy 0.1 entry without branch fields parses and round-trips unchanged.
-	legacyRaw := `{"schemaVersion":"promptreceipts-log/0.1","entryId":"legacy-1","conversation":{"source":"opencode","id":"ses_legacy"},"sequence":1,"timestamp":"2026-12-26T00:00:00Z","prompt":"legacy synthetic prompt","model":{"name":"GPT-4o","rawId":"gpt-4o"}}`
+	legacyRaw := `{"schemaVersion":"promptpacket-log/0.1","entryId":"legacy-1","conversation":{"source":"opencode","id":"ses_legacy"},"sequence":1,"timestamp":"2026-12-26T00:00:00Z","prompt":"legacy synthetic prompt","model":{"name":"GPT-4o","rawId":"gpt-4o"}}`
 	var legacy Entry
 	if err := json.Unmarshal([]byte(legacyRaw), &legacy); err != nil {
 		t.Fatalf("legacy 0.1 raw entry: %v", err)
@@ -149,16 +149,16 @@ func TestBranchAttributionEncodingNeverNullAndLegacyRoundTrips(t *testing.T) {
 }
 
 func TestSchemaVersionCompatibility(t *testing.T) {
-	if SchemaVersion != "promptreceipts-log/0.2" {
-		t.Errorf("SchemaVersion = %q, want promptreceipts-log/0.2", SchemaVersion)
+	if SchemaVersion != "promptpacket-log/0.2" {
+		t.Errorf("SchemaVersion = %q, want promptpacket-log/0.2", SchemaVersion)
 	}
-	if LegacySchemaVersion != "promptreceipts-log/0.1" {
-		t.Errorf("LegacySchemaVersion = %q, want promptreceipts-log/0.1", LegacySchemaVersion)
+	if LegacySchemaVersion != "promptpacket-log/0.1" {
+		t.Errorf("LegacySchemaVersion = %q, want promptpacket-log/0.1", LegacySchemaVersion)
 	}
 	if !IsSupportedSchemaVersion(SchemaVersion) || !IsSupportedSchemaVersion(LegacySchemaVersion) {
 		t.Errorf("supported schema versions rejected")
 	}
-	for _, bad := range []string{"", "promptreceipts-log/0.3", "promptreceipts-log/9.9", "other/0.1"} {
+	for _, bad := range []string{"", "promptpacket-log/0.3", "promptpacket-log/9.9", "other/0.1"} {
 		if IsSupportedSchemaVersion(bad) {
 			t.Errorf("unsupported schema version %q accepted", bad)
 		}
@@ -179,7 +179,7 @@ func TestValidateEntryRejectsInvalidEntriesWithoutQuotingPrompt(t *testing.T) {
 		name   string
 		mutate func(*Entry)
 	}{
-		{"schema-version", func(e *Entry) { e.SchemaVersion = "promptreceipts-log/9.9" }},
+		{"schema-version", func(e *Entry) { e.SchemaVersion = "promptpacket-log/9.9" }},
 		{"entry-id", func(e *Entry) { e.EntryID = "" }},
 		{"conversation-source", func(e *Entry) { e.Conversation.Source = "" }},
 		{"conversation-id", func(e *Entry) { e.Conversation.ID = "" }},
@@ -287,7 +287,7 @@ func TestParseStreamRejectsMalformedInput(t *testing.T) {
 	const sentinel = "SYNTHETIC-SECRET-LOOKING"
 	cases := []string{
 		"not json " + sentinel,
-		`[{"schemaVersion":"promptreceipts-log/0.1"}]`,
+		`[{"schemaVersion":"promptpacket-log/0.1"}]`,
 		`{"notEntries":[]}`,
 		`{"entries":null}`,
 		`{"entries":"nope"}`,
@@ -303,7 +303,7 @@ func TestParseStreamRejectsMalformedInput(t *testing.T) {
 
 func TestEntryPreservesUnknownOptionalFieldsAndUsageZero(t *testing.T) {
 	raw := `{
-		"schemaVersion":"promptreceipts-log/0.1",
+		"schemaVersion":"promptpacket-log/0.1",
 		"entryId":"e1",
 		"conversation":{"source":"opencode","id":"ses_1"},
 		"sequence":1,

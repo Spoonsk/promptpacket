@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Spoonsk/promptreceipts/internal/extract"
-	"github.com/Spoonsk/promptreceipts/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/extract"
+	"github.com/Spoonsk/promptpacket/internal/logschema"
 )
 
 func testEntry(source, conversationID, entryID string, seq int, prompt string, model logschema.Model) logschema.Entry {
@@ -205,7 +205,7 @@ func TestRenderMissingAndEmptyStatesExplicit(t *testing.T) {
 	md := res.Markdown
 	for _, want := range []string{
 		`Range: "main..HEAD"`,
-		"Log state: **missing** — no refs/notes/promptreceipts note exists",
+		"Log state: **missing** — no refs/notes/promptpacket note exists",
 		"No prompt/model table: missing prompt log",
 		"Commits without notes: abcdef1",
 		"Acceptance criteria: **missing**",

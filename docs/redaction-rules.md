@@ -2,7 +2,7 @@
 
 *Recorded in [ADR 0003](adr/0003-redaction-security-model-and-immutable-floor.md).*
 
-promptreceipts always runs its built-in redaction rules. Custom rules are an
+PromptPacket always runs its built-in redaction rules. Custom rules are an
 **additive only** layer on top: they are declarative regexps that can redact
 *more* text, and nothing in a custom rules file can disable, bypass, reorder or
 weaken built-in redaction. Custom matches are only extra candidates — built-in
@@ -15,23 +15,23 @@ There are three custom layers, applied in order after the built-ins:
 | Layer | Source | Purpose |
 | --- | --- | --- |
 | 0. Built-in rules | compiled into the binary (`internal/redaction`) | always on, immutable |
-| 1. Repo rules | committed `.promptreceipts-rules.json` at the repository root | travels with clones, visible in PR review, identical for everyone |
-| 2. Org rules | declarative rules file in a private org repository, included by a committed pointer `orgRules` in `.promptreceipts.json`; fetched/pinned by `init` into a per-clone cache | one place for the org to update; every repo visibly declares the pin |
-| 3. Local debug override | env `PROMPTRECEIPTS_RULES_FILE` pointing at an extra rules file | **local debugging only**; per-machine and invisible, never the load-bearing mechanism |
+| 1. Repo rules | committed `.promptpacket-rules.json` at the repository root | travels with clones, visible in PR review, identical for everyone |
+| 2. Org rules | declarative rules file in a private org repository, included by a committed pointer `orgRules` in `.promptpacket.json`; fetched/pinned by `init` into a per-clone cache | one place for the org to update; every repo visibly declares the pin |
+| 3. Local debug override | env `PROMPTPACKET_RULES_FILE` pointing at an extra rules file | **local debugging only**; per-machine and invisible, never the load-bearing mechanism |
 
 Every layer uses the same JSON rules-file format. No layer can disable
 built-ins, repo rules or org rules; the local env override only adds more rules.
 The same immutable floor applies to behavior configuration settings and org
 policy bounds/locks: no setting can disable or weaken built-in redaction ([configuration.md](configuration.md)).
 
-## Rules file format (`promptreceipts-rules/0.1`)
+## Rules file format (`promptpacket-rules/0.1`)
 
 JSON only (no YAML, no executable plugins, no code execution — declarative
 regexps only):
 
 ```json
 {
-  "schemaVersion": "promptreceipts-rules/0.1",
+  "schemaVersion": "promptpacket-rules/0.1",
   "rules": [
     { "id": "acme-internal-token", "pattern": "ACME_[A-Za-z0-9]{16,}", "type": "token" }
   ]
@@ -42,7 +42,7 @@ regexps only):
   rules), duplicate JSON object keys at any nesting level are rejected
   (including case-fold-equal variants such as `pattern` + `Pattern`, which Go's
   decoder would otherwise match case-insensitively last-wins), the root must be
-  a JSON object, `schemaVersion` must be `promptreceipts-rules/0.1`, and `rules`
+  a JSON object, `schemaVersion` must be `promptpacket-rules/0.1`, and `rules`
   must be a present JSON array (an empty array is valid as a no-op; missing or
   `null` is rejected).
 - Limits: file at most 1 MiB, at most 512 rules, rule `id` 1–128 characters
@@ -63,7 +63,7 @@ regexps only):
   deterministic, benign synthetic probe strings. A rule whose pattern matches
   **every** probe is a **match-everything error** and the file is rejected. A
   rule matching **no** probe is a **match-nothing advisory warning** (the file
-  still loads; verify intent with `promptreceipts rules test`).
+  still loads; verify intent with `promptpacket rules test`).
 - Validation/error/warning messages are value-free: they name a rule id and a
   reason category, never the rule pattern text, untrusted `type`/field values,
   raw decoder output or raw OS/path error lines; paths are preserved only where
@@ -77,10 +77,10 @@ inserts zero placeholders. If redaction cannot run at all, it returns a generic
 error without raw input (the caller warns loudly and attaches nothing —
 never stores raw).
 
-## Repo layer — `.promptreceipts-rules.json`
+## Repo layer — `.promptpacket-rules.json`
 
 A committed rules file at the fixed repository root path
-`.promptreceipts-rules.json` is the repo layer. It travels with clones, is
+`.promptpacket-rules.json` is the repo layer. It travels with clones, is
 visible in PR review, and is identical for everyone using the repo. `init`
 validates it strictly **before applying any changes**:
 
@@ -101,14 +101,14 @@ public repository, committing repo rules reveals those formats to everyone who
 can read the repo. Keep org-wide patterns in the private org repository and
 treat both repo and org rules files as sensitive review artifacts.
 
-## Org layer — `orgRules` include in `.promptreceipts.json`
+## Org layer — `orgRules` include in `.promptpacket.json`
 
-The committed `.promptreceipts.json` may carry a top-level optional pointer:
+The committed `.promptpacket.json` may carry a top-level optional pointer:
 
 ```json
 {
   "orgRules": {
-    "source": "https://github.com/acme/promptreceipts-rules.git",
+    "source": "https://github.com/acme/promptpacket-rules.git",
     "path": "rules.json",
     "commit": "0123456789abcdef0123456789abcdef01234567",
     "sha256": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -138,7 +138,7 @@ All four fields are required non-empty strings:
 A malformed `orgRules` pointer (shape/type/format/unknown field/duplicate JSON
 object key including case-fold-equal variants/embedded credential/userinfo or
 query/fragment in `source`) fails `init` like other committed-config validation.
-Committed and runtime `.promptreceipts.json` config parsing uses the same
+Committed and runtime `.promptpacket.json` config parsing uses the same
 strict duplicate-key validation.
 
 ### Credentials for fetching
@@ -176,8 +176,8 @@ Normal `init`:
    **common git dir** (shared by linked worktrees, not committed and not
    tracked):
 
-   - `<git-common-dir>/promptreceipts/org-rules.json` (rules bytes, 0o600)
-   - `<git-common-dir>/promptreceipts/org-rules.meta.json` (meta JSON storing
+   - `<git-common-dir>/promptpacket/org-rules.json` (rules bytes, 0o600)
+   - `<git-common-dir>/promptpacket/org-rules.meta.json` (meta JSON storing
      `source`, `path`, `commit`, `sha256`; strict duplicate-key/unknown-field
      validation)
 
@@ -205,16 +205,16 @@ raw git stderr, rule pattern text, untrusted field values or raw OS/path error
 lines. Source is validated to have no embedded userinfo/query/fragment before
 it can appear in a banner or init action.
 
-At runtime (every hook/redaction invocation), if `.promptreceipts.json` has
+At runtime (every hook/redaction invocation), if `.promptpacket.json` has
 `orgRules` but the cache/meta is missing, stale (meta does not match the
 committed pointer), digest-mismatched or invalid, the loader refuses the cache,
 prints the same unmistakable `ORG REDACTION RULES ARE NOT IN FORCE` warning
 every invocation, and proceeds with built-in + repo (+ valid local debug) rules.
 It never silently treats redaction as complete. Commits are still not blocked.
 
-## Local debugging override — `PROMPTRECEIPTS_RULES_FILE`
+## Local debugging override — `PROMPTPACKET_RULES_FILE`
 
-An environment variable `PROMPTRECEIPTS_RULES_FILE` may point at one extra
+An environment variable `PROMPTPACKET_RULES_FILE` may point at one extra
 rules file applied additively after repo and org rules. It is documented as
 **local debugging only**:
 
@@ -225,7 +225,7 @@ rules file applied additively after repo and org rules. It is documented as
   layers);
 - it only adds rules: it cannot disable built-ins, repo rules or org rules;
 - if the path is unreadable/invalid, it warns loudly
-  (`LOCAL REDACTION RULES ARE NOT IN FORCE: PROMPTRECEIPTS_RULES_FILE ...`) and
+  (`LOCAL REDACTION RULES ARE NOT IN FORCE: PROMPTPACKET_RULES_FILE ...`) and
   does not silently skip the layer.
 
 ## Transport integration
@@ -239,20 +239,20 @@ printed loudly on stderr from the hook; they are warn-only and never block a
 commit. If redaction itself fails, existing behavior holds: warn loudly and
 attach nothing (never store raw).
 
-## Testing a rules file — `promptreceipts rules test`
+## Testing a rules file — `promptpacket rules test`
 
 Validate a rules file and exercise it against synthetic sample prompts before
 rollout:
 
 ```bash
-promptreceipts rules test rules.json samples.txt
-promptreceipts rules test rules.json samples.txt --json
+promptpacket rules test rules.json samples.txt
+promptpacket rules test rules.json samples.txt --json
 ```
 
 - `<rules-file>` is parsed and validated with the same strict checks.
 - `<samples-file>` has one prompt per line (CR stripped, blank lines skipped).
 - Applies **built-in rules plus only the supplied rules file** — it does not
-  auto-load the repo rules file, the org cache or `PROMPTRECEIPTS_RULES_FILE`.
+  auto-load the repo rules file, the org cache or `PROMPTPACKET_RULES_FILE`.
 - Output is **value-free**: per sample, placeholder type counts and per-rule
   matched rule ids/counts (never sample prompt text and never pattern text);
   flags which rules matched every sample (`match-everything`) or no sample
@@ -272,7 +272,7 @@ Organizations should run `rules test` against representative synthetic samples
 
 ## `init` status and help
 
-`promptreceipts init` reports the redaction-layer state in its status output:
+`promptpacket init` reports the redaction-layer state in its status output:
 whether a committed repo rules file is present/valid (rule count) and whether
 org rules are configured and in force (or cache fetch planned / not in force).
 `init --help` and the error/warning output document the repo rules file, the

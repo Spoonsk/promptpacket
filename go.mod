@@ -1,4 +1,4 @@
-module github.com/Spoonsk/promptreceipts
+module github.com/Spoonsk/promptpacket
 
 go 1.27
 

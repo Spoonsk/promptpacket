@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Spoonsk/promptreceipts/internal/rulelayers"
+	"github.com/Spoonsk/promptpacket/internal/rulelayers"
 )
 
 func cliPolicyFixture(t *testing.T, env []string, policyContent string) (source, rel, commit, sha string) {
@@ -113,7 +113,7 @@ func TestE2EConfigDefaultsPlainAndJSONInspection(t *testing.T) {
 		t.Fatalf("config plain = code %d stderr %q", plain.code, plain.stderr)
 	}
 	for _, want := range []string{
-		"promptreceipts config: effective configuration",
+		"promptpacket config: effective configuration",
 		"attachStaleWindowDays = 30 (source: default)",
 		"hookTimeoutSeconds = 5 (source: default)",
 		"reasoningTailLength = 180 (source: default)",
@@ -138,7 +138,7 @@ func TestE2EConfigDefaultsPlainAndJSONInspection(t *testing.T) {
 		t.Fatalf("config --json = code %d stderr %q", js.code, js.stderr)
 	}
 	rep := parseCliConfigJSON(t, js.stdout)
-	if rep.SchemaVersion != "promptreceipts-config/0.1" {
+	if rep.SchemaVersion != "promptpacket-config/0.1" {
 		t.Errorf("schemaVersion = %q", rep.SchemaVersion)
 	}
 	if len(rep.Settings) != 8 {
@@ -181,7 +181,7 @@ func TestE2EConfigRepoAndMachineOverrideSources(t *testing.T) {
 	env := newE2EEnv(t)
 	r := newTestRepo(t, env)
 	r.addBareRemote("origin")
-	r.writeFile(".promptreceipts.json", `{"settings":{"attachStaleWindowDays":14,"hookTimeoutSeconds":8,"notesRetentionDays":90}}`)
+	r.writeFile(".promptpacket.json", `{"settings":{"attachStaleWindowDays":14,"hookTimeoutSeconds":8,"notesRetentionDays":90}}`)
 	writeE2EMachineConfig(t, r, `{"settings":{"hookTimeoutSeconds":11}}`)
 
 	res := r.cli("config", "--json")
@@ -203,7 +203,7 @@ func TestE2EConfigRepoAndMachineOverrideSources(t *testing.T) {
 	}
 	// init flags still work and committed repo reviewSkill stays sourced repo.
 	r2 := newTestRepo(t, env)
-	r2.writeFile(".promptreceipts.json", `{"reviewSkill":false}`)
+	r2.writeFile(".promptpacket.json", `{"reviewSkill":false}`)
 	res2 := r2.cli("config", "--json")
 	rep2 := parseCliConfigJSON(t, res2.stdout)
 	if v, src, _, _ := rep2.setting(t, "reviewSkill"); v != false || src != "repo" {
@@ -215,7 +215,7 @@ func TestE2EConfigValidationErrorsFailLoudNamingSetting(t *testing.T) {
 	t.Run("repo unknown setting and bad value", func(t *testing.T) {
 		env := newE2EEnv(t)
 		r := newTestRepo(t, env)
-		r.writeFile(".promptreceipts.json", `{"settings":{"attachStaleWindowDay":14}}`)
+		r.writeFile(".promptpacket.json", `{"settings":{"attachStaleWindowDay":14}}`)
 		res := r.cli("config")
 		if res.code != 1 || res.stdout != "" || !strings.Contains(res.stderr, "unknown setting") || !strings.Contains(res.stderr, "attachStaleWindowDay") {
 			t.Errorf("config unknown setting = (%d, %q, %q)", res.code, res.stdout, res.stderr)
@@ -232,7 +232,7 @@ func TestE2EConfigValidationErrorsFailLoudNamingSetting(t *testing.T) {
 	t.Run("repo out of range", func(t *testing.T) {
 		env := newE2EEnv(t)
 		r := newTestRepo(t, env)
-		r.writeFile(".promptreceipts.json", `{"settings":{"attachStaleWindowDays":0}}`)
+		r.writeFile(".promptpacket.json", `{"settings":{"attachStaleWindowDays":0}}`)
 		res := r.cli("config", "--json")
 		if res.code != 1 || res.stdout != "" || !strings.Contains(res.stderr, "attachStaleWindowDays") || !strings.Contains(res.stderr, "out of range") {
 			t.Errorf("config out of range = (%d, %q, %q)", res.code, res.stdout, res.stderr)
@@ -242,17 +242,17 @@ func TestE2EConfigValidationErrorsFailLoudNamingSetting(t *testing.T) {
 	t.Run("repo notes retention out of range and wrong type", func(t *testing.T) {
 		env := newE2EEnv(t)
 		r := newTestRepo(t, env)
-		r.writeFile(".promptreceipts.json", `{"settings":{"notesRetentionDays":-1}}`)
+		r.writeFile(".promptpacket.json", `{"settings":{"notesRetentionDays":-1}}`)
 		res := r.cli("config", "--json")
 		if res.code != 1 || res.stdout != "" || !strings.Contains(res.stderr, "notesRetentionDays") || !strings.Contains(res.stderr, "out of range") || !strings.Contains(res.stderr, "0..36500") {
 			t.Errorf("config notesRetentionDays out of range = (%d, %q, %q)", res.code, res.stdout, res.stderr)
 		}
-		r.writeFile(".promptreceipts.json", `{"settings":{"notesRetentionDays":36501}}`)
+		r.writeFile(".promptpacket.json", `{"settings":{"notesRetentionDays":36501}}`)
 		resHigh := r.cli("config")
 		if resHigh.code != 1 || !strings.Contains(resHigh.stderr, "notesRetentionDays") || !strings.Contains(resHigh.stderr, "out of range") {
 			t.Errorf("config notesRetentionDays high = (%d, %q, %q)", resHigh.code, resHigh.stdout, resHigh.stderr)
 		}
-		r.writeFile(".promptreceipts.json", `{"settings":{"notesRetentionDays":"90"}}`)
+		r.writeFile(".promptpacket.json", `{"settings":{"notesRetentionDays":"90"}}`)
 		resType := r.cli("config")
 		if resType.code != 1 || !strings.Contains(resType.stderr, "notesRetentionDays") || !strings.Contains(resType.stderr, "must be an integer") {
 			t.Errorf("config notesRetentionDays wrong type = (%d, %q, %q)", resType.code, resType.stdout, resType.stderr)
@@ -285,7 +285,7 @@ func TestE2EConfigValidationErrorsFailLoudNamingSetting(t *testing.T) {
 		r.initWired()
 		// Invalid setting after init: hook warns naming it and falls back to
 		// the built-in 30-day window, so a 10-day-old entry still attaches.
-		r.writeFile(".promptreceipts.json", `{"settings":{"attachStaleWindowDays":0}}`)
+		r.writeFile(".promptpacket.json", `{"settings":{"attachStaleWindowDays":0}}`)
 		stale10 := branchEntry("ten-days", "opencode", "ses_cfg_fallback", 1, "Synthetic ten day prompt", auditTimestamp(-10*24*time.Hour))
 		fresh := branchEntry("fresh", "opencode", "ses_cfg_fallback", 2, "Synthetic fresh prompt", auditTimestamp(-time.Hour))
 		r.writePending(stale10, fresh)
@@ -309,7 +309,7 @@ func TestE2ERedactionFloorRefusedAcrossLayersAndBuiltinStillActive(t *testing.T)
 	t.Run("repo settings refused config and init", func(t *testing.T) {
 		env := newE2EEnv(t)
 		r := newTestRepo(t, env)
-		r.writeFile(".promptreceipts.json", `{"settings":{"disableBuiltInRedaction":true}}`)
+		r.writeFile(".promptpacket.json", `{"settings":{"disableBuiltInRedaction":true}}`)
 		res := r.cli("config")
 		if res.code != 1 || !strings.Contains(res.stderr, "built-in redaction is an immutable security floor") || !strings.Contains(res.stderr, "disableBuiltInRedaction") {
 			t.Errorf("config floor refusal = (%d, %q, %q)", res.code, res.stdout, res.stderr)
@@ -340,7 +340,7 @@ func TestE2ERedactionFloorRefusedAcrossLayersAndBuiltinStillActive(t *testing.T)
 		source, rel, commit, sha := cliPolicyFixture(t, env, invalidPolicy)
 		r := newTestRepo(t, env)
 		r.addBareRemote("origin")
-		r.writeFile(".promptreceipts.json", cliPolicyConfig(source, rel, commit, sha))
+		r.writeFile(".promptpacket.json", cliPolicyConfig(source, rel, commit, sha))
 		initRes := r.cliInit()
 		if initRes.code != 0 {
 			t.Fatalf("init with invalid policy must stay warn-only (exit 0), got %d:\n%s\n%s", initRes.code, initRes.stdout, initRes.stderr)
@@ -391,7 +391,7 @@ func TestE2ERedactionFloorRefusedAcrossLayersAndBuiltinStillActive(t *testing.T)
 func (r *testRepo) initWiredNoPolicyFetch() {
 	r.t.Helper()
 	// Remove the invalid policy temporarily so init wires hooks; restore cache
-	// afterwards from the pointer in .promptreceipts.json.
+	// afterwards from the pointer in .promptpacket.json.
 	common := r.gitDir()
 	policyPath, metaPath := rulelayers.PolicyCachePaths(common)
 	policyBytes, _ := os.ReadFile(policyPath)
@@ -399,7 +399,7 @@ func (r *testRepo) initWiredNoPolicyFetch() {
 	if metaPath != "" {
 		metaBytes, _ = os.ReadFile(metaPath)
 	}
-	cfgData, err := os.ReadFile(filepath.Join(r.dir, ".promptreceipts.json"))
+	cfgData, err := os.ReadFile(filepath.Join(r.dir, ".promptpacket.json"))
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -410,7 +410,7 @@ func (r *testRepo) initWiredNoPolicyFetch() {
 		r.t.Fatalf("initWiredNoPolicyFetch init failed: %s\n%s", res.stdout, res.stderr)
 	}
 	// Restore the committed invalid policy pointer and its matching cache.
-	r.writeFile(".promptreceipts.json", string(cfgData))
+	r.writeFile(".promptpacket.json", string(cfgData))
 	if len(policyBytes) > 0 {
 		if err := os.MkdirAll(filepath.Dir(policyPath), 0o755); err != nil {
 			r.t.Fatal(err)
@@ -430,7 +430,7 @@ func TestE2EOrgPolicyFetchCacheStaleWindowOverrideAndStalePin(t *testing.T) {
 	source, rel, commit, sha := cliPolicyFixture(t, env, policyContent)
 	r := newTestRepo(t, env)
 	r.addBareRemote("origin")
-	r.writeFile(".promptreceipts.json", cliPolicyConfig(source, rel, commit, sha))
+	r.writeFile(".promptpacket.json", cliPolicyConfig(source, rel, commit, sha))
 
 	initRes := r.initWired()
 	if initRes.code != 0 {
@@ -508,7 +508,7 @@ func TestE2EOrgPolicyFetchCacheStaleWindowOverrideAndStalePin(t *testing.T) {
 	// Stale committed pin: cache meta does not match the pointer -> loud
 	// warning in hook and config, policy not in force, commit succeeds.
 	staleCommit := strings.Repeat("d", 40)
-	r.writeFile(".promptreceipts.json", cliPolicyConfig(source, rel, staleCommit, sha))
+	r.writeFile(".promptpacket.json", cliPolicyConfig(source, rel, staleCommit, sha))
 	cfgStale := r.cli("config", "--json")
 	if cfgStale.code != 0 {
 		t.Fatalf("config with stale policy cache must still inspect (exit 0), got %d: %s", cfgStale.code, cfgStale.stderr)
@@ -571,7 +571,7 @@ func TestE2EMachineConfigStaleWindowOverrideAndMissingPolicyCacheWarnings(t *tes
 	// Missing org policy cache with an unreachable source: hooks warn loudly
 	// and never fetch; config shows policy not in force with a loud warning.
 	unreachable := `{"source":"https://127.0.0.1:1/synthetic-policy.git","path":"policy.json","commit":"` + strings.Repeat("a", 40) + `","sha256":"sha256:` + strings.Repeat("b", 64) + `"}`
-	r.writeFile(".promptreceipts.json", `{"orgPolicy":`+unreachable+`}`)
+	r.writeFile(".promptpacket.json", `{"orgPolicy":`+unreachable+`}`)
 	r.writePending(e2eEntry("nocache", "opencode", "ses_nocache", 1, "Synthetic no cache prompt", "GPT-4o", "", "gpt-4o"))
 	sha2, res2 := r.commitRes("missing policy cache commit", map[string]string{"nocache.txt": "n\n"})
 	if res2.code != 0 {
@@ -617,7 +617,7 @@ func TestE2EOrgPolicyDryRunPlansWithoutFetchAndMalformedPointer(t *testing.T) {
 	t.Run("dry-run plans policy fetch without fetching or writing", func(t *testing.T) {
 		r := newTestRepo(t, env)
 		r.addBareRemote("origin")
-		r.writeFile(".promptreceipts.json", `{"orgPolicy":`+unreachable+`}`)
+		r.writeFile(".promptpacket.json", `{"orgPolicy":`+unreachable+`}`)
 		res := r.cliInit("--dry-run")
 		if res.code != 0 {
 			t.Fatalf("dry-run init failed: %s\n%s", res.stdout, res.stderr)
@@ -652,7 +652,7 @@ func TestE2EOrgPolicyDryRunPlansWithoutFetchAndMalformedPointer(t *testing.T) {
 		r.addBareRemote("origin")
 		r.initWired()
 		badPointer := `{"source":"https://user:pass@github.com/acme/policy.git","path":"policy.json","commit":"` + strings.Repeat("a", 40) + `","sha256":"sha256:` + strings.Repeat("b", 64) + `"}`
-		r.writeFile(".promptreceipts.json", `{"orgPolicy":`+badPointer+`}`)
+		r.writeFile(".promptpacket.json", `{"orgPolicy":`+badPointer+`}`)
 		cfgRes := r.cli("config")
 		if cfgRes.code != 1 || !strings.Contains(cfgRes.stderr, "ORG POLICY IS NOT IN FORCE") || !strings.Contains(cfgRes.stderr, "orgPolicy pointer is malformed") {
 			t.Errorf("config malformed pointer = (%d, %q, %q)", cfgRes.code, cfgRes.stdout, cfgRes.stderr)
@@ -692,8 +692,8 @@ func TestE2EOutOfPolicyExplicitOverridesFailLoudAtInitConfigAndHook(t *testing.T
 	t.Run("init fails before changes naming setting and policy", func(t *testing.T) {
 		r := newTestRepo(t, env)
 		r.addBareRemote("origin")
-		r.writeFile(".promptreceipts.json", cliPolicyConfigWithSettings(source, rel, commit, sha, `{"attachStaleWindowDays":3}`))
-		before, _ := os.ReadFile(filepath.Join(r.dir, ".promptreceipts.json"))
+		r.writeFile(".promptpacket.json", cliPolicyConfigWithSettings(source, rel, commit, sha, `{"attachStaleWindowDays":3}`))
+		before, _ := os.ReadFile(filepath.Join(r.dir, ".promptpacket.json"))
 		res := r.cliInit()
 		if res.code != 1 {
 			t.Fatalf("out-of-policy init = code %d stdout %q stderr %q", res.code, res.stdout, res.stderr)
@@ -703,7 +703,7 @@ func TestE2EOutOfPolicyExplicitOverridesFailLoudAtInitConfigAndHook(t *testing.T
 				t.Errorf("init error missing %q:\n%s", want, res.stderr)
 			}
 		}
-		after, _ := os.ReadFile(filepath.Join(r.dir, ".promptreceipts.json"))
+		after, _ := os.ReadFile(filepath.Join(r.dir, ".promptpacket.json"))
 		if string(after) != string(before) {
 			t.Errorf("config changed despite out-of-policy error")
 		}
@@ -715,10 +715,10 @@ func TestE2EOutOfPolicyExplicitOverridesFailLoudAtInitConfigAndHook(t *testing.T
 	t.Run("config fails and hook warns falls back safely", func(t *testing.T) {
 		r := newTestRepo(t, env)
 		r.addBareRemote("origin")
-		r.writeFile(".promptreceipts.json", cliPolicyConfig(source, rel, commit, sha))
+		r.writeFile(".promptpacket.json", cliPolicyConfig(source, rel, commit, sha))
 		r.initWired()
 		// Now introduce an out-of-policy repo override.
-		r.writeFile(".promptreceipts.json", cliPolicyConfigWithSettings(source, rel, commit, sha, `{"attachStaleWindowDays":3}`))
+		r.writeFile(".promptpacket.json", cliPolicyConfigWithSettings(source, rel, commit, sha, `{"attachStaleWindowDays":3}`))
 		cfgRes := r.cli("config", "--json")
 		if cfgRes.code != 1 || cfgRes.stdout != "" || !strings.Contains(cfgRes.stderr, "attachStaleWindowDays") || !strings.Contains(cfgRes.stderr, "below the org policy minimum 7") {
 			t.Errorf("config out-of-policy = (%d, %q, %q)", cfgRes.code, cfgRes.stdout, cfgRes.stderr)
@@ -753,7 +753,7 @@ func TestE2EReviewSkillPolicyLockAndFlagRefusal(t *testing.T) {
 	source, rel, commit, sha := cliPolicyFixture(t, env, policyContent)
 	r := newTestRepo(t, env)
 	r.addBareRemote("origin")
-	r.writeFile(".promptreceipts.json", cliPolicyConfig(source, rel, commit, sha))
+	r.writeFile(".promptpacket.json", cliPolicyConfig(source, rel, commit, sha))
 
 	initRes := r.initWired()
 	if initRes.code != 0 {
@@ -762,7 +762,7 @@ func TestE2EReviewSkillPolicyLockAndFlagRefusal(t *testing.T) {
 	if !strings.Contains(initRes.stdout, "Review skill: opted out") {
 		t.Errorf("init stdout missing opted-out review skill:\n%s", initRes.stdout)
 	}
-	for _, relPath := range []string{".opencode/skills/promptreceipts-review/SKILL.md", ".claude/skills/promptreceipts-review/SKILL.md", ".github/skills/promptreceipts-review/SKILL.md"} {
+	for _, relPath := range []string{".opencode/skills/promptpacket-review/SKILL.md", ".claude/skills/promptpacket-review/SKILL.md", ".github/skills/promptpacket-review/SKILL.md"} {
 		if _, err := os.Stat(filepath.Join(r.dir, filepath.FromSlash(relPath))); !os.IsNotExist(err) {
 			t.Errorf("review skill installed despite forced false policy: %s", relPath)
 		}
@@ -785,7 +785,7 @@ func TestE2EConfigHelpAndUsageErrors(t *testing.T) {
 			t.Errorf("args %v: code=%d stderr=%q", args, code, stderr)
 			continue
 		}
-		for _, want := range []string{"promptreceipts config —", "Usage:", "docs/configuration.md", "built-in redaction", "ORG POLICY IS NOT IN FORCE"} {
+		for _, want := range []string{"promptpacket config —", "Usage:", "docs/configuration.md", "built-in redaction", "ORG POLICY IS NOT IN FORCE"} {
 			if !strings.Contains(stdout, want) {
 				t.Errorf("args %v help missing %q:\n%s", args, want, stdout)
 			}

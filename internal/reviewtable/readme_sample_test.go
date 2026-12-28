@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Spoonsk/promptreceipts/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/logschema"
 )
 
 // TestReadmeSampleTableMatchesRenderer keeps the README sample table in sync

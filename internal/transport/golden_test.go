@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Spoonsk/promptreceipts/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/logschema"
 )
 
 func goldenRepoRoot(t *testing.T) string {
@@ -46,7 +46,7 @@ func goldenRead(t *testing.T, rel string) []byte {
 func goldenCompare(t *testing.T, rel string, got []byte) {
 	t.Helper()
 	path := goldenPath(t, rel)
-	if os.Getenv("PROMPTRECEIPTS_UPDATE_GOLDEN") == "1" {
+	if os.Getenv("PROMPTPACKET_UPDATE_GOLDEN") == "1" {
 		if err := os.WriteFile(path, got, 0o644); err != nil {
 			t.Fatalf("update golden %s: %v", rel, err)
 		}
@@ -75,7 +75,7 @@ func goldenGitEnv(t *testing.T) []string {
 			key = kv[:idx]
 		}
 		upper := strings.ToUpper(key)
-		if strings.HasPrefix(upper, "GIT_") || strings.HasPrefix(upper, "PROMPTRECEIPTS_") || upper == "APPDATA" || upper == "XDG_CONFIG_HOME" {
+		if strings.HasPrefix(upper, "GIT_") || strings.HasPrefix(upper, "PROMPTPACKET_") || upper == "APPDATA" || upper == "XDG_CONFIG_HOME" {
 			continue
 		}
 		env = append(env, kv)
@@ -248,7 +248,7 @@ func TestGoldenCaptureFixtureToNote(t *testing.T) {
 }
 
 // TestLegacyV01LogFixtureParsesWithoutBranchFields keeps backward
-// compatibility with old promptreceipts-log/0.1 logs: they parse and validate
+// compatibility with old promptpacket-log/0.1 logs: they parse and validate
 // unchanged, carry no branch fields and gain no warning.
 func TestLegacyV01LogFixtureParsesWithoutBranchFields(t *testing.T) {
 	fixture := goldenRead(t, "internal/transport/testdata/golden/legacy-0.1-log.json")

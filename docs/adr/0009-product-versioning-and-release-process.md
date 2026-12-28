@@ -45,8 +45,8 @@ first live release were implemented in #47/#48/#49 with `v0.1.0` published
 - Prerelease tags pass the same validation and publish GitHub prereleases;
   stable tags never publish as prerelease.
 - **Tag vs distribution version:** git tags, release pages, asset names and
-  the binary keep the leading `v` (`promptreceipts --version` prints
-  `promptreceipts v0.1.0`; source builds print `promptreceipts dev`).
+  the binary keep the leading `v` (`promptpacket --version` prints
+  `promptpacket v0.1.0`; source builds print `promptpacket dev`).
   Wrapper/package/distribution versions are the tag minus `v` (`v0.1.0` ->
   `0.1.0`, `v0.2.0-rc.1` -> `0.2.0-rc.1`), and must stay in parity with the
   matching release tag and binary. Users pin exact versions per repo and
@@ -56,8 +56,8 @@ first live release were implemented in #47/#48/#49 with `v0.1.0` published
 
 - Each release produces six static (`CGO_ENABLED=0`) binaries for
   linux/darwin/windows on amd64 and arm64, built with `-trimpath` and
-  `-ldflags "-s -w -X github.com/Spoonsk/promptreceipts/internal/version.Version=<tag>"`,
-  named `promptreceipts_<tag>_<goos>_<goarch>[.exe]`, plus sorted
+  `-ldflags "-s -w -X github.com/Spoonsk/promptpacket/internal/version.Version=<tag>"`,
+  named `promptpacket_<tag>_<goos>_<goarch>[.exe]`, plus sorted
   `SHA256SUMS` covering every binary (basename lines compatible with
   `sha256sum -c`).
 - `.github/workflows/release.yml` triggers only on push of `v*` tags, validates
@@ -108,11 +108,15 @@ first live release were implemented in #47/#48/#49 with `v0.1.0` published
 - Status: **Accepted** (2026-12-28), consolidating: versioning decision
   2026-12-25 (issue #2 comment, commit `2a24fca`, PR #17); GitHub Releases
   issue #43 / PR #46; semantic versioning guardrails issue #47 / PR #48; first
-  release `v0.1.0` cut and verified 2026-12-28, docs record PR #49.
+  release `v0.1.0` cut and verified 2026-12-28, docs record PR #49. Product
+  identity/rename and compatibility clean break recorded in
+  [ADR 0014](0014-promptpacket-product-identity-and-rename.md); post-rename
+  releases start at `v0.2.0`.
 - Evidence: issues #2, #43, #44, #45, #47; PRs #17, #46, #48, #49;
   `internal/version`, `cmd/release-tag`,
   `.github/workflows/release.yml`, `docs/release-process.md`,
   `README.md`.
 - Related: [ADR 0001](0001-single-binary-core-thin-ecosystem-wrappers.md),
   [ADR 0004](0004-prompt-log-schema-and-versioning.md),
-  [ADR 0006](0006-advisory-review-model-and-skill-pipeline-split.md).
+  [ADR 0006](0006-advisory-review-model-and-skill-pipeline-split.md),
+  [ADR 0014](0014-promptpacket-product-identity-and-rename.md).
