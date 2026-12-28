@@ -5,7 +5,7 @@ Status: Accepted (2026-12-28)
 ## Context
 
 The product's earlier working name was confusable with adjacent tools and
-repositories that use similar "prompt receipt(s)" naming mainly for AI
+repositories that use similar naming mainly for AI
 cost/token accounting, not commit-attached prompt provenance and review. The
 product needed a distinct identity that still reads naturally as a packet of
 redacted prompts attached to a commit and surfaced on the PR.
