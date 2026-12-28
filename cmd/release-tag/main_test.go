@@ -16,6 +16,9 @@ func TestReleaseTagCommandValidTags(t *testing.T) {
 		{tag: "v0.1.0", distributionVer: "0.1.0"},
 		{tag: "v0.2.0-rc.1", distributionVer: "0.2.0-rc.1"},
 		{tag: "v0.1.0-alpha.beta-2", distributionVer: "0.1.0-alpha.beta-2"},
+		{tag: "v0.1.0--rc.1", distributionVer: "0.1.0--rc.1"},
+		{tag: "v0.1.0-rc-1", distributionVer: "0.1.0-rc-1"},
+		{tag: "v0.1.0-rc--1", distributionVer: "0.1.0-rc--1"},
 	}
 	for _, tc := range cases {
 		var stdout, stderr bytes.Buffer

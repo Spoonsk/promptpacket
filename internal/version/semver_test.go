@@ -18,6 +18,11 @@ func TestValidateReleaseTagAcceptsStrictSemverTags(t *testing.T) {
 		"v0.1.0-alpha.beta-2",
 		"v0.1.0-0",
 		"v0.1.0-rc-1",
+		"v0.1.0--rc",
+		"v0.1.0--rc.1",
+		"v0.1.0-rc-",
+		"v0.1.0-rc--1",
+		"v0.1.0--",
 		"v0.1.0-x.7.z.92",
 		"v0.1.0-01a",
 	} {
@@ -50,9 +55,6 @@ func TestValidateReleaseTagRejectsInvalidTagsValueFree(t *testing.T) {
 		"v0.1.0-rc..1",
 		"v0.1.0-rc.",
 		"v0.1.0-.rc",
-		"v0.1.0--rc",
-		"v0.1.0-rc-",
-		"v0.1.0-rc--1",
 		"v0.1.0-rc/1",
 		"v0.1.0-rc_1",
 		"v0.1.0-rc.1\n",
@@ -127,6 +129,8 @@ func TestDistributionVersion(t *testing.T) {
 		"v0.1.1":       "0.1.1",
 		"v0.2.0-rc.1":  "0.2.0-rc.1",
 		"v1.2.3-alpha": "1.2.3-alpha",
+		"v0.1.0--rc.1": "0.1.0--rc.1",
+		"v0.1.0-rc--1": "0.1.0-rc--1",
 	}
 	for tag, want := range cases {
 		got, err := DistributionVersion(tag)

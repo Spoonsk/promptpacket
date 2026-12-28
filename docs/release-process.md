@@ -32,9 +32,12 @@ pushes.*
 - **Tag format (strict):** `vMAJOR.MINOR.PATCH[-PRERELEASE]`. The leading
   `v` is required; numeric components are ASCII digits without leading zeros
   (`v0.1.0` yes, `v01.2.3` no). A prerelease suffix is dot-separated
-  non-empty `[0-9A-Za-z-]` identifiers; numeric-only identifiers must not
-  have leading zeros (`v0.1.0-rc.1` yes, `v0.1.0-rc.01` and `v0.1.0-01` no);
-  identifiers must not start or end with `-` or contain `--`. **Build
+  non-empty `[0-9A-Za-z-]` identifiers per SemVer 2.0 (hyphens are allowed
+  anywhere in an identifier, so `v0.1.0--rc.1`, `v0.1.0-rc-1` and
+  `v0.1.0-rc--1` are valid); numeric-only identifiers must not have leading
+  zeros (`v0.1.0-rc.1` yes, `v0.1.0-rc.01` and `v0.1.0-01` no); empty
+  identifiers or dot-separated parts (for example `v0.1.0-rc..1` or
+  `v0.1.0-rc.`) are invalid. **Build
   metadata (`+...`) is unsupported and rejected** in release tags, the
   binary version and distribution versions (`v1.2.3+build` fails validation).
 - **Tag is the source of truth:** a release is a git tag pushed from `main`;

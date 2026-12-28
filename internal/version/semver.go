@@ -18,10 +18,9 @@ import (
 //
 // Components are ASCII decimal digits without leading zeros (except a lone
 // "0"). Prerelease identifiers are dot-separated non-empty [0-9A-Za-z-]
-// strings; numeric-only identifiers must not have leading zeros; identifiers
-// must not start or end with "-" or contain "--" (stricter than the base
-// semver identifier grammar). Build metadata ("+...") is not supported and is
-// rejected explicitly.
+// strings (SemVer 2.0: hyphens are allowed anywhere within an identifier);
+// numeric-only identifiers must not have leading zeros. Build metadata
+// ("+...") is not supported and is rejected explicitly.
 
 const devVersion = "dev"
 
@@ -114,12 +113,6 @@ func parsePrerelease(pre string) ([]string, error) {
 	for _, id := range identifiers {
 		if id == "" {
 			return nil, errors.New("invalid release tag: prerelease identifiers must be non-empty and dot-separated")
-		}
-		if id[0] == '-' || id[len(id)-1] == '-' {
-			return nil, errors.New("invalid release tag: prerelease identifiers must not start or end with '-'")
-		}
-		if strings.Contains(id, "--") {
-			return nil, errors.New("invalid release tag: prerelease identifiers must not contain consecutive hyphens")
 		}
 		allDigits := true
 		for i := 0; i < len(id); i++ {
