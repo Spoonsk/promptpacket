@@ -67,6 +67,7 @@ func goldenGitEnv(t *testing.T) []string {
 	if err := os.WriteFile(global, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	configDir := filepath.Join(t.TempDir(), "userconfig")
 	var env []string
 	for _, kv := range os.Environ() {
 		key := kv
@@ -74,12 +75,18 @@ func goldenGitEnv(t *testing.T) []string {
 			key = kv[:idx]
 		}
 		upper := strings.ToUpper(key)
-		if strings.HasPrefix(upper, "GIT_") || strings.HasPrefix(upper, "PROMPTRECEIPTS_") {
+		if strings.HasPrefix(upper, "GIT_") || strings.HasPrefix(upper, "PROMPTRECEIPTS_") || upper == "APPDATA" || upper == "XDG_CONFIG_HOME" {
 			continue
 		}
 		env = append(env, kv)
 	}
-	env = append(env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+global, "GIT_TERMINAL_PROMPT=0")
+	env = append(env,
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL="+global,
+		"GIT_TERMINAL_PROMPT=0",
+		"AppData="+configDir,
+		"XDG_CONFIG_HOME="+configDir,
+	)
 	return env
 }
 

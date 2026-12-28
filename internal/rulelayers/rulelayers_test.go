@@ -650,6 +650,236 @@ func TestFetchOrgRulesTimeoutIsBoundedWithPipeHoldingChild(t *testing.T) {
 	}
 }
 
+func TestParseOrgPolicyPointerValidation(t *testing.T) {
+	commit := strings.Repeat("a", 40)
+	sha := "sha256:" + strings.Repeat("b", 64)
+	good := []string{
+		`{"source":"https://github.com/acme/policy.git","path":"policy.json","commit":"` + commit + `","sha256":"` + sha + `"}`,
+		`{"source":"file:///tmp/acme-policy.git","path":"nested/policy.json","commit":"` + commit + `","sha256":"` + sha + `"}`,
+		`{"source":"git@github.com:acme/policy.git","path":"policy.json","commit":"` + commit + `","sha256":"` + sha + `"}`,
+	}
+	for _, body := range good {
+		p, err := ParseOrgPolicyPointer(json.RawMessage(body))
+		if err != nil {
+			t.Errorf("valid orgPolicy pointer rejected: %v\n%s", err, body)
+			continue
+		}
+		if p.Validate() != nil {
+			t.Errorf("Validate rejected parsed pointer: %s", body)
+		}
+	}
+	bad := []struct {
+		name string
+		body string
+		want string
+	}{
+		{"non-object", `[]`, "JSON object"},
+		{"unknown field", `{"source":"https://github.com/acme/policy.git","path":"policy.json","commit":"` + commit + `","sha256":"` + sha + `","MARKER_POLICY_POINTER_FIELD":1}`, "unknown field"},
+		{"duplicate key", `{"source":"https://github.com/acme/policy.git","source":"https://github.com/acme/other.git","path":"policy.json","commit":"` + commit + `","sha256":"` + sha + `"}`, "duplicate JSON object key"},
+		{"missing sha", `{"source":"https://github.com/acme/policy.git","path":"policy.json","commit":"` + commit + `"}`, "sha256 must be"},
+		{"credential source", `{"source":"https://user:pass@github.com/acme/policy.git","path":"policy.json","commit":"` + commit + `","sha256":"` + sha + `"}`, "must not embed credentials"},
+		{"query source", `{"source":"https://github.com/acme/policy.git?token=MARKER_TOKEN","path":"policy.json","commit":"` + commit + `","sha256":"` + sha + `"}`, "query string or fragment"},
+		{"remote helper", `{"source":"ext::sh-c-id","path":"policy.json","commit":"` + commit + `","sha256":"` + sha + `"}`, "remote-helper"},
+		{"bad path", `{"source":"https://github.com/acme/policy.git","path":"../policy.json","commit":"` + commit + `","sha256":"` + sha + `"}`, "clean repository-relative"},
+		{"short commit", `{"source":"https://github.com/acme/policy.git","path":"policy.json","commit":"abc","sha256":"` + sha + `"}`, "40-character"},
+		{"bad sha", `{"source":"https://github.com/acme/policy.git","path":"policy.json","commit":"` + commit + `","sha256":"md5:abc"}`, "sha256:"},
+	}
+	for _, tc := range bad {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseOrgPolicyPointer(json.RawMessage(tc.body))
+			if err == nil {
+				t.Fatalf("accepted invalid orgPolicy pointer: %s", tc.body)
+			}
+			if !strings.Contains(err.Error(), "orgPolicy") || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error = %q, want orgPolicy + %q", err.Error(), tc.want)
+			}
+			for _, secret := range []string{"user:pass", "MARKER_"} {
+				if strings.Contains(err.Error(), secret) {
+					t.Errorf("orgPolicy error echoed %q: %q", secret, err.Error())
+				}
+			}
+		})
+	}
+}
+
+func TestOrgPolicyCacheWriteVerifyAndFailureReasons(t *testing.T) {
+	policyBytes := []byte(`{"settings":{"attachStaleWindowDays":{"min":7,"max":30}}}`)
+	pointer := OrgPolicyPointer{
+		Source: "https://github.com/acme/promptreceipts-policy.git",
+		Path:   "policy.json",
+		Commit: strings.Repeat("a", 40),
+		SHA256: sha256Pin(policyBytes),
+	}
+	common := t.TempDir()
+	if _, reason := CheckOrgPolicyCache(pointer, common); reason != OrgPolicyCacheReasonMissing {
+		t.Errorf("missing policy cache reason = %q, want %q", reason, OrgPolicyCacheReasonMissing)
+	}
+	if err := WriteOrgPolicyCache(common, pointer, policyBytes); err != nil {
+		t.Fatalf("WriteOrgPolicyCache: %v", err)
+	}
+	policyPath, metaPath := PolicyCachePaths(common)
+	if !strings.HasPrefix(policyPath, filepath.Join(common, "promptreceipts")) {
+		t.Errorf("policy cache path = %s, want under common git dir promptreceipts/", policyPath)
+	}
+	if runtime.GOOS != "windows" {
+		for _, p := range []string{policyPath, metaPath} {
+			info, err := os.Stat(p)
+			if err != nil {
+				t.Fatalf("stat %s: %v", p, err)
+			}
+			if perm := info.Mode().Perm(); perm != 0o600 {
+				t.Errorf("cache file %s mode = %o, want 600", filepath.Base(p), perm)
+			}
+		}
+	}
+	gotBytes, reason := CheckOrgPolicyCache(pointer, common)
+	if reason != "" || string(gotBytes) != string(policyBytes) {
+		t.Fatalf("CheckOrgPolicyCache = reason %q bytes match %v", reason, string(gotBytes) == string(policyBytes))
+	}
+	metaRaw, err := os.ReadFile(metaPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var meta map[string]any
+	if err := json.Unmarshal(metaRaw, &meta); err != nil {
+		t.Fatalf("policy meta invalid: %v\n%s", err, metaRaw)
+	}
+	for k, want := range map[string]string{"source": pointer.Source, "path": pointer.Path, "commit": pointer.Commit, "sha256": pointer.SHA256} {
+		if meta[k] != want {
+			t.Errorf("policy meta[%s] = %v, want %q", k, meta[k], want)
+		}
+	}
+	// Stale pin.
+	stale := pointer
+	stale.Commit = strings.Repeat("b", 40)
+	if _, reason := CheckOrgPolicyCache(stale, common); reason != OrgPolicyCacheReasonStale {
+		t.Errorf("stale policy reason = %q, want %q", reason, OrgPolicyCacheReasonStale)
+	}
+	// Digest tamper.
+	if err := os.WriteFile(policyPath, append(append([]byte(nil), policyBytes...), '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, reason := CheckOrgPolicyCache(pointer, common); reason != OrgPolicyCacheReasonDigest {
+		t.Errorf("digest policy reason = %q, want %q", reason, OrgPolicyCacheReasonDigest)
+	}
+	// Invalid metadata (malformed, unknown field, duplicate key).
+	for _, body := range []string{"not json", `{"source":"x","path":"y","commit":"z","sha256":"w","extra":1}`, `{"source":"x","source":"y","path":"y","commit":"z","sha256":"w"}`} {
+		if err := os.WriteFile(metaPath, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, reason := CheckOrgPolicyCache(pointer, common); reason != OrgPolicyCacheReasonMetaInvalid {
+			t.Errorf("invalid policy meta reason = %q, want %q (body %s)", reason, OrgPolicyCacheReasonMetaInvalid, body)
+		}
+	}
+	// Write refuses digest mismatch and writes value-free error.
+	badPointer := pointer
+	badPointer.SHA256 = "sha256:" + strings.Repeat("0", 64)
+	if err := WriteOrgPolicyCache(t.TempDir(), badPointer, policyBytes); err != ErrOrgPolicyWrite {
+		t.Errorf("WriteOrgPolicyCache digest mismatch error = %v, want ErrOrgPolicyWrite", err)
+	}
+	// Cache-write failure due to file blocking parent directory is a fixed reason.
+	blocked := t.TempDir()
+	if err := os.WriteFile(filepath.Join(blocked, "promptreceipts"), []byte("blocker"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteOrgPolicyCache(blocked, pointer, policyBytes); err != ErrOrgPolicyWrite {
+		t.Errorf("WriteOrgPolicyCache blocked dir error = %v, want ErrOrgPolicyWrite", err)
+	}
+	RemoveOrgPolicyCache(common)
+	if _, reason := CheckOrgPolicyCache(pointer, common); reason != OrgPolicyCacheReasonMissing {
+		t.Errorf("removed policy cache reason = %q, want missing", reason)
+	}
+}
+
+func TestFetchOrgPolicyViaLocalGitFixtureAndTimeout(t *testing.T) {
+	global := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(global, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	t.Setenv("GIT_TERMINAL_PROMPT", "0")
+	sourceDir := t.TempDir()
+	runGit(t, sourceDir, "init", "-q", "-b", "main")
+	runGit(t, sourceDir, "config", "user.name", "Test User")
+	runGit(t, sourceDir, "config", "user.email", "test@example.com")
+	runGit(t, sourceDir, "config", "commit.gpgsign", "false")
+	policyBytes := []byte(`{"settings":{"hookTimeoutSeconds":{"min":1,"max":10}}}`)
+	if err := os.MkdirAll(filepath.Join(sourceDir, "ops"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sourceDir, "ops", "policy.json"), policyBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, sourceDir, "add", "-A")
+	runGit(t, sourceDir, "commit", "-q", "-m", "synthetic org policy fixture")
+	commit := runGit(t, sourceDir, "rev-parse", "HEAD")
+	pointer := OrgPolicyPointer{
+		Source: filepath.ToSlash(sourceDir),
+		Path:   "ops/policy.json",
+		Commit: commit,
+		SHA256: sha256Pin(policyBytes),
+	}
+	got, err := FetchOrgPolicyWithTimeout(pointer, 5*time.Second)
+	if err != nil {
+		t.Fatalf("FetchOrgPolicyWithTimeout: %v", err)
+	}
+	if string(got) != string(policyBytes) {
+		t.Errorf("fetched policy bytes = %q, want %q", string(got), policyBytes)
+	}
+	// Digest mismatch and missing path are value-free reasons.
+	badDigest := pointer
+	badDigest.SHA256 = "sha256:" + strings.Repeat("0", 64)
+	if _, err := FetchOrgPolicyWithTimeout(badDigest, 5*time.Second); err == nil || !strings.Contains(err.Error(), "content digest does not match") {
+		t.Errorf("digest mismatch error = %v", err)
+	}
+	badPath := pointer
+	badPath.Path = "ops/missing.json"
+	if _, err := FetchOrgPolicyWithTimeout(badPath, 5*time.Second); err == nil || !strings.Contains(err.Error(), "policy file path was not found") {
+		t.Errorf("missing path error = %v", err)
+	}
+	// Credential pointer validation rejects before shelling out.
+	badPointer := pointer
+	badPointer.Source = "https://user:pass@example.com/org/policy.git"
+	if _, err := FetchOrgPolicyWithTimeout(badPointer, 5*time.Second); err == nil || strings.Contains(err.Error(), "user:pass") {
+		t.Errorf("credential pointer error = %v", err)
+	}
+}
+
+func TestFetchOrgRulesWithTimeoutUsesExplicitTimeout(t *testing.T) {
+	oldTimeout := orgFetchTimeout
+	oldWait := orgFetchWaitDelay
+	oldExe := orgGitExecutable
+	oldPrefix := orgGitPrefixArgs
+	t.Cleanup(func() {
+		orgFetchTimeout = oldTimeout
+		orgFetchWaitDelay = oldWait
+		orgGitExecutable = oldExe
+		orgGitPrefixArgs = oldPrefix
+	})
+	// Package default remains 30s; the explicit per-call timeout drives the
+	// bounded fetch (as used by init's orgRulesFetchTimeoutSeconds setting).
+	orgFetchTimeout = 30 * time.Second
+	orgFetchWaitDelay = 100 * time.Millisecond
+	orgGitExecutable = os.Args[0]
+	orgGitPrefixArgs = []string{"-test.run=TestStubGitHelperForFetchTimeout"}
+	t.Setenv("PROMPTRECEIPTS_STUB_GIT", "1")
+
+	pointer := validPointer(t, validRulesBytes(t))
+	start := time.Now()
+	_, err := FetchOrgRulesWithTimeout(pointer, 300*time.Millisecond)
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("hanging stub git fetch succeeded")
+	}
+	if !strings.Contains(err.Error(), "timed out after 300ms") {
+		t.Errorf("explicit timeout error = %q, want 300ms timeout reason", err.Error())
+	}
+	if elapsed > 900*time.Millisecond {
+		t.Errorf("explicit timeout not honoured: elapsed %s", elapsed)
+	}
+}
+
 func runGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", args...)

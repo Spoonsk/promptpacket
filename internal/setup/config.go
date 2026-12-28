@@ -34,6 +34,7 @@ type repoConfig struct {
 	reviewSkillPresent bool
 	ack                *publicRepoAcknowledgment
 	orgRules           *rulelayers.OrgRulesPointer
+	orgPolicy          *rulelayers.OrgPolicyPointer
 }
 
 func parsePublicRepoAcknowledgment(raw json.RawMessage) (*publicRepoAcknowledgment, error) {
@@ -125,6 +126,13 @@ func loadRepoConfig(root string) (repoConfig, error) {
 		}
 		cfg.orgRules = pointer
 	}
+	if orgPolicyRaw, ok := cfg.raw["orgPolicy"]; ok {
+		pointer, err := rulelayers.ParseOrgPolicyPointer(orgPolicyRaw)
+		if err != nil {
+			return repoConfig{}, fmt.Errorf("%s: orgPolicy: %w", repoConfigFile, err)
+		}
+		cfg.orgPolicy = pointer
+	}
 	return cfg, nil
 }
 
@@ -153,21 +161,11 @@ type configPlan struct {
 	action      *plannedAction
 }
 
-// planRepoConfig determines the effective reviewSkill setting (flag overrides
-// config; config false is respected; default true), records or refreshes the
-// public-repo acknowledgment when desiredAck is non-nil, and plans a minimal
-// config update that preserves other fields.
-func planRepoConfig(cfg repoConfig, opts Options, desiredAck *publicRepoAcknowledgment) (configPlan, error) {
-	if opts.NoReviewSkill && opts.ReviewSkill {
-		return configPlan{}, errors.New("--no-review-skill and --review-skill cannot be combined")
-	}
-	desired := cfg.reviewSkill
-	switch {
-	case opts.NoReviewSkill:
-		desired = false
-	case opts.ReviewSkill:
-		desired = true
-	}
+// planRepoConfig plans the committed reviewSkill value (flags/policy already
+// resolved by the caller; config false is respected; default true), records or
+// refreshes the public-repo acknowledgment when desiredAck is non-nil, and
+// plans a minimal config update that preserves other fields.
+func planRepoConfig(cfg repoConfig, desired bool, desiredAck *publicRepoAcknowledgment) (configPlan, error) {
 	plan := configPlan{reviewSkill: desired}
 	needsAckWrite := desiredAck != nil && !ackMatches(cfg.ack, desiredAck)
 	needsWrite := !cfg.exists || !cfg.reviewSkillPresent || cfg.reviewSkill != desired || needsAckWrite

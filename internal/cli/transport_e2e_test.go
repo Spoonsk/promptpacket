@@ -81,14 +81,18 @@ func newE2EEnv(t testing.TB) []string {
 	if err := os.WriteFile(global, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	env := make([]string, 0, len(os.Environ())+3)
+	configDir := filepath.Join(t.TempDir(), "userconfig")
+	if err := os.MkdirAll(configDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env := make([]string, 0, len(os.Environ())+4)
 	for _, kv := range os.Environ() {
 		key := kv
 		if idx := strings.Index(kv, "="); idx >= 0 {
 			key = kv[:idx]
 		}
 		upper := strings.ToUpper(key)
-		if strings.HasPrefix(upper, "GIT_") || upper == "PROMPTRECEIPTS_PRE_PUSH_ACTIVE" || upper == "GIT_TERMINAL_PROMPT" || upper == "PROMPTRECEIPTS_RULES_FILE" {
+		if strings.HasPrefix(upper, "GIT_") || upper == "PROMPTRECEIPTS_PRE_PUSH_ACTIVE" || upper == "GIT_TERMINAL_PROMPT" || upper == "PROMPTRECEIPTS_RULES_FILE" || upper == "APPDATA" || upper == "XDG_CONFIG_HOME" {
 			continue
 		}
 		env = append(env, kv)
@@ -98,7 +102,48 @@ func newE2EEnv(t testing.TB) []string {
 		"GIT_CONFIG_GLOBAL="+global,
 		"GIT_TERMINAL_PROMPT=0",
 	)
+	env = append(env, configDirEnv(configDir)...)
 	return env
+}
+
+// configDirEnv points the OS user config directory used by the machine config
+// layer at dir for tests, so tests never read a real user's config.
+func configDirEnv(dir string) []string {
+	switch runtime.GOOS {
+	case "windows":
+		return []string{"AppData=" + dir}
+	case "darwin":
+		return []string{"HOME=" + dir}
+	default:
+		return []string{"XDG_CONFIG_HOME=" + dir}
+	}
+}
+
+// e2eMachineConfigPath derives the machine config path for an e2e env created
+// by newE2EEnv.
+func e2eMachineConfigPath(t testing.TB, env []string) string {
+	t.Helper()
+	key := "XDG_CONFIG_HOME"
+	switch runtime.GOOS {
+	case "windows":
+		key = "APPDATA"
+	case "darwin":
+		key = "HOME"
+	}
+	for _, kv := range env {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		if strings.EqualFold(k, key) {
+			if runtime.GOOS == "darwin" {
+				return filepath.Join(v, "Library", "Application Support", "promptreceipts", "config.json")
+			}
+			return filepath.Join(v, "promptreceipts", "config.json")
+		}
+	}
+	t.Fatalf("e2e env has no %s entry", key)
+	return ""
 }
 
 func withEnv(env []string, extra ...string) []string {

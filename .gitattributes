@@ -1,3 +1,7 @@
 # Golden fixtures are compared byte-for-byte with LF line endings; keep them
 # exact on every checkout platform (no CRLF conversion).
 internal/transport/testdata/golden/* -text
+
+# Canonical configuration doc is drift-tested against the generated table; keep
+# it LF on every checkout platform (the drift test also normalizes CRLF).
+docs/configuration.md -text

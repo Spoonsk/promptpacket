@@ -14,7 +14,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/Spoonsk/promptreceipts/internal/config"
 	"github.com/Spoonsk/promptreceipts/internal/gitutil"
 	"github.com/Spoonsk/promptreceipts/internal/redaction"
 	"github.com/Spoonsk/promptreceipts/internal/rulelayers"
@@ -90,6 +92,8 @@ type Result struct {
 	RepoRulesCount         int
 	OrgRulesConfigured     bool
 	OrgRulesInForce        bool
+	OrgPolicyConfigured    bool
+	OrgPolicyInForce       bool
 	Actions                []string
 	Warnings               []string
 }
@@ -392,21 +396,42 @@ func Init(r gitutil.Repo, opts Options) (Result, error) {
 	}
 	identity := parseRemoteIdentity(remoteURL, r.Root)
 	res.RepositoryName = identity.DisplayName
-	ctx, cancel := context.WithTimeout(context.Background(), visibilityRequestTimeout)
+
+	cfg, err := loadRepoConfig(r.Root)
+	if err != nil {
+		return res, err
+	}
+	commonGitDir := r.CommonGitDir()
+	loadConfig := func(reviewSkillOverride *bool) config.Effective {
+		lo := config.LoadOptions{RepoRoot: r.Root, CommonGitDir: commonGitDir}
+		if reviewSkillOverride != nil {
+			lo.ReviewSkillOverride = reviewSkillOverride
+		}
+		return config.Load(lo)
+	}
+	pre := loadConfig(nil)
+	if err := pre.HardError(); err != nil {
+		return res, err
+	}
+
+	// Visibility check uses the effective visibilityCheckTimeoutSeconds from
+	// defaults -> repo -> machine -> any already-cached valid org policy.
+	visSeconds := pre.Int(config.SettingVisibilityCheckTimeoutSeconds)
+	if visSeconds <= 0 {
+		visSeconds = config.DefaultInt(config.SettingVisibilityCheckTimeoutSeconds)
+	}
+	visTimeout := time.Duration(visSeconds) * time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), visTimeout)
 	if opts.VisibilityDetector != nil {
 		res.Visibility = opts.VisibilityDetector(ctx, identity)
 	} else {
-		res.Visibility = defaultVisibilityAPI().resolve(ctx, identity)
+		res.Visibility = defaultVisibilityAPI(visTimeout).resolve(ctx, identity)
 	}
 	cancel()
 	if res.Visibility != VisibilityPublic && res.Visibility != VisibilityPrivate {
 		res.Visibility = VisibilityUnknown
 	}
 
-	cfg, err := loadRepoConfig(r.Root)
-	if err != nil {
-		return res, err
-	}
 	repoRulesSet, repoRulesFound, err := rulelayers.LoadRepoRules(r.Root)
 	if err != nil {
 		return res, fmt.Errorf("committed %s is invalid: %w", rulelayers.RepoRulesFile, err)
@@ -455,7 +480,85 @@ func Init(r gitutil.Repo, opts Options) (Result, error) {
 	}
 	res.HooksDir = hooksDir
 
+	// Org policy: a pinned orgPolicy pointer is fetched/verified into the
+	// common git dir cache by init (warn-only on failure, like orgRules).
+	// Hooks only read the cache; no network happens on the commit path.
+	eff := pre
+	res.OrgPolicyConfigured = cfg.orgPolicy != nil
+	policyDryRunDesc := ""
+	if cfg.orgPolicy != nil {
+		pointer := *cfg.orgPolicy
+		switch {
+		case pre.Policy.InForce:
+			eff = pre
+			res.Warnings = append(res.Warnings, pre.Warnings...)
+		case opts.DryRun:
+			eff = pre
+			policyDryRunDesc = fmt.Sprintf("fetch org policy from %s (path %s, commit %s) into git-common-dir promptreceipts/%s", pointer.Source, pointer.Path, pointer.Commit, rulelayers.OrgPolicyCachePolicyName)
+		default:
+			desc := fmt.Sprintf("fetch org policy from %s (path %s, commit %s) into git-common-dir promptreceipts/%s", pointer.Source, pointer.Path, pointer.Commit, rulelayers.OrgPolicyCachePolicyName)
+			fetchSeconds := pre.Int(config.SettingOrgRulesFetchTimeoutSeconds)
+			if fetchSeconds <= 0 {
+				fetchSeconds = config.DefaultInt(config.SettingOrgRulesFetchTimeoutSeconds)
+			}
+			blob, ferr := rulelayers.FetchOrgPolicyWithTimeout(pointer, time.Duration(fetchSeconds)*time.Second)
+			if ferr != nil {
+				rulelayers.RemoveOrgPolicyCache(commonGitDir)
+				res.Warnings = append(res.Warnings, rulelayers.OrgPolicyNotInForce(pointer, ferr.Error()))
+			} else if _, perr := config.ParsePolicyBytes(blob); perr != nil {
+				rulelayers.RemoveOrgPolicyCache(commonGitDir)
+				res.Warnings = append(res.Warnings, rulelayers.OrgPolicyNotInForce(pointer, "policy file failed validation: "+perr.Error()))
+			} else {
+				if werr := rulelayers.WriteOrgPolicyCache(commonGitDir, pointer, blob); werr != nil {
+					rulelayers.RemoveOrgPolicyCache(commonGitDir)
+					res.Warnings = append(res.Warnings, rulelayers.OrgPolicyNotInForce(pointer, rulelayers.OrgPolicyWriteReason))
+				} else {
+					eff = loadConfig(nil)
+					if err := eff.HardError(); err != nil {
+						rulelayers.RemoveOrgPolicyCache(commonGitDir)
+						return res, err
+					}
+					res.Actions = append(res.Actions, desc)
+					res.Warnings = append(res.Warnings, eff.Warnings...)
+				}
+			}
+		}
+		res.OrgPolicyInForce = eff.Policy.InForce
+	} else {
+		eff = pre
+		res.Warnings = append(res.Warnings, pre.Warnings...)
+	}
+
+	// Resolve the desired committed reviewSkill value from flags/repo config;
+	// when the repo has no explicit value, keep it inside an in-force org
+	// policy constraint instead of writing an out-of-policy value. Explicit
+	// flag requests outside policy fail loud naming reviewSkill.
+	desiredReviewSkill := cfg.reviewSkill
+	flagReviewSkill := false
+	switch {
+	case opts.NoReviewSkill:
+		desiredReviewSkill = false
+		flagReviewSkill = true
+	case opts.ReviewSkill:
+		desiredReviewSkill = true
+		flagReviewSkill = true
+	}
+	if !cfg.reviewSkillPresent && !flagReviewSkill {
+		desiredReviewSkill = eff.PolicyAdjustedBool(config.SettingReviewSkill, desiredReviewSkill)
+	}
+	if reason := eff.PolicyViolationBool(config.SettingReviewSkill, desiredReviewSkill); reason != "" {
+		return res, fmt.Errorf("%s: setting %q: %s", config.RepoConfigFile, config.SettingReviewSkill, reason)
+	}
+	effDesired := loadConfig(&desiredReviewSkill)
+	if err := effDesired.HardError(); err != nil {
+		return res, err
+	}
+	effectiveReviewSkill := effDesired.Bool(config.SettingReviewSkill)
+
 	var actions []plannedAction
+	if opts.DryRun && policyDryRunDesc != "" {
+		actions = append(actions, plannedAction{description: policyDryRunDesc})
+	}
 	if remote != "" {
 		a, ok, err := planFetchRefspec(r, remote)
 		if err != nil {
@@ -475,15 +578,15 @@ func Init(r gitutil.Repo, opts Options) (Result, error) {
 		return res, err
 	}
 	actions = append(actions, hookActions...)
-	cfgPlan, err := planRepoConfig(cfg, opts, desiredAck)
+	cfgPlan, err := planRepoConfig(cfg, desiredReviewSkill, desiredAck)
 	if err != nil {
 		return res, err
 	}
-	res.ReviewSkillEnabled = cfgPlan.reviewSkill
+	res.ReviewSkillEnabled = effectiveReviewSkill
 	if cfgPlan.action != nil {
 		actions = append(actions, *cfgPlan.action)
 	}
-	if cfgPlan.reviewSkill {
+	if effectiveReviewSkill {
 		skillActions, skillWarnings, err := planReviewSkill(r.Root, productVersion)
 		if err != nil {
 			return res, err
@@ -510,7 +613,7 @@ func Init(r gitutil.Repo, opts Options) (Result, error) {
 				description: desc,
 				warnOnly:    true,
 				apply: func() error {
-					blob, err := rulelayers.FetchOrgRules(pointer)
+					blob, err := rulelayers.FetchOrgRulesWithTimeout(pointer, time.Duration(eff.Int(config.SettingOrgRulesFetchTimeoutSeconds))*time.Second)
 					if err != nil {
 						return err
 					}

@@ -19,6 +19,8 @@ There are three custom layers, applied in order after the built-ins:
 
 Every layer uses the same JSON rules-file format. No layer can disable
 built-ins, repo rules or org rules; the local env override only adds more rules.
+The same immutable floor applies to behavior configuration settings and org
+policy bounds/locks: no setting can disable or weaken built-in redaction ([configuration.md](configuration.md)).
 
 ## Rules file format (`promptreceipts-rules/0.1`)
 

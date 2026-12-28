@@ -10,8 +10,10 @@ are implemented too; see [review.md](review.md). The public-repository lock
 implemented; see
 [Public-repository lock](#public-repository-lock-implemented). Custom
 redaction layers (strict repo rules validation, optional `orgRules` include
-fetch/pin into a common git dir cache) are implemented too; see
-[redaction-rules.md](redaction-rules.md). Wrapper/pin
+fetch/pin into a common git dir cache) and behavior configuration settings plus
+the pinned `orgPolicy` include fetch/pin into a common git dir cache are
+implemented too; see [redaction-rules.md](redaction-rules.md) and
+[configuration.md](configuration.md). Wrapper/pin
 installation, ecosystem detection and the remaining repository config pin
 fields remain planned; `init` reports those parts as unimplemented. Items under
 [Open questions](#open-questions) are not decided unless noted.*
@@ -100,6 +102,16 @@ updated through reviewed pull requests like the wrapper pin.
     "path": "rules.json",
     "commit": "0123456789abcdef0123456789abcdef01234567",
     "sha256": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  },
+  "settings": {
+    "attachStaleWindowDays": 14,
+    "hookTimeoutSeconds": 8
+  },
+  "orgPolicy": {
+    "source": "https://github.com/acme/promptreceipts-policy.git",
+    "path": "policy.json",
+    "commit": "0123456789abcdef0123456789abcdef01234567",
+    "sha256": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
   }
 }
 ```
@@ -133,17 +145,31 @@ updated through reviewed pull requests like the wrapper pin.
   `--dry-run` plans the fetch/cache action without fetching or writing. See
   [redaction-rules.md](redaction-rules.md) for layering, format, credentials,
   fail-loud behavior and rules-file sensitivity cautions.
+- `settings` — committed behavior settings object (visible in review; strict
+  unknown-key/type/range validation). See
+  [configuration.md](configuration.md) for every setting, default, layer and
+  tradeoff.
+- `orgPolicy` — optional pinned org policy pointer (`source`, repo-relative
+  `path`, pinned full 40-char lowercase hex `commit`, `sha256:<64 hex>`
+  digest), fetched/verified by `init` into the per-clone common git dir cache
+  (`promptreceipts/org-policy.json` + `org-policy.meta.json`, 0o600, not
+  committed); malformed pointer fails `init` loudly, unavailable/stale/invalid
+  cache warns loudly `ORG POLICY IS NOT IN FORCE`, `--dry-run` plans the fetch
+  without fetching or writing. See [configuration.md](configuration.md) for
+  layering, policy JSON format, validation and the immutable redaction floor.
 
 Current implementation: `init` creates/updates `.promptreceipts.json` to
 manage `reviewSkill` (default `true`; flags override; committed `false` is
-respected) and `publicRepoAcknowledgment`, validates `orgRules`, validates the
-committed repo rules file `.promptreceipts-rules.json` strictly before applying
-changes (invalid file fails init; match-nothing warns), fetches/pins org rules
-into the common git dir cache, and preserves any other fields present in an
-existing file. The remaining `version`, `ecosystem` and `harnesses` pin fields
-arrive with wrapper/pin installation; malformed JSON, a non-boolean
-`reviewSkill`, a malformed `publicRepoAcknowledgment` or a malformed `orgRules`
-pointer fails `init` rather than being overwritten.
+respected), `publicRepoAcknowledgment`, validates `orgRules`, `orgPolicy` and
+`settings`, validates the committed repo rules file `.promptreceipts-rules.json`
+strictly before applying changes (invalid file fails init; match-nothing
+warns), fetches/pins org rules and org policy into the common git dir cache,
+and preserves any other fields present in an existing file. The remaining
+`version`, `ecosystem` and `harnesses` pin fields arrive with wrapper/pin
+installation; malformed JSON, a non-boolean `reviewSkill`, a malformed
+`publicRepoAcknowledgment`, a malformed `orgRules`/`orgPolicy` pointer or
+invalid/out-of-policy `settings` fail `init` loudly rather than being
+overwritten.
 
 The file has no separate format-version number in v1: the product keeps one
 version number (binary, wrappers, skill), and the config format stays
@@ -189,7 +215,8 @@ by `resolveRemote` (the requested remote, the current branch's remote, or
   queries the project API at
   `https://dev.azure.com/{org}/_apis/projects/{project}?api-version=7.1` using
   optional `AZURE_DEVOPS_EXT_PAT` (falling back to `AZURE_DEVOPS_PAT`). Requests
-  use a short timeout.
+  use a configurable timeout (built-in default 5s,
+  `visibilityCheckTimeoutSeconds`; see [configuration.md](configuration.md)).
 - **Conservative mapping:** only a definitive public answer maps to `public`
   (for example GitHub `private: false` with public visibility, or Azure DevOps
   project `visibility: public`) and only an explicit private answer maps to
