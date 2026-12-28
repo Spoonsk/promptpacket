@@ -44,7 +44,10 @@ per-clone notes wiring; it reports capture honestly as not implemented yet);
 range, `review-table` renders the prompt/model table and explicit review states,
 `rules` validates and tests custom redaction rules files, and `hook` is the
 internal hook entry point the installed shims call. `capture` and `redact` are still stubs that report their planned purpose
-and exit without doing work; there is no installable package or release yet. See
+and exit without doing work. Tagged releases publish the static CLI binaries
+on GitHub Releases with `SHA256SUMS` (see [Installing a release
+binary](#installing-a-release-binary)); the thin npm and pip wrapper packages
+are follow-up issues #44 and #45. See
 [docs/architecture.md](docs/architecture.md) for the full design: capture, the
 redaction policy and its test corpus, git-notes transport, PR presentation, and
 the review step. Transport mechanics are documented in
@@ -139,8 +142,133 @@ safe reversible `--fix` repairs), `rules` (rules-file validation/test),
 `extract`, `review-table` and `hook` are implemented; `capture` and `redact` are
 still stubs that print their planned purpose and exit without doing work. CI
 builds, vets and tests on Linux and Windows and cross-compiles static
-`CGO_ENABLED=0` binaries for linux/darwin/windows on amd64/arm64; see
-[docs/release-process.md](docs/release-process.md).
+`CGO_ENABLED=0` binaries for linux/darwin/windows on amd64/arm64. Pushing a
+`v*` release tag runs
+[`.github/workflows/release.yml`](.github/workflows/release.yml), which builds
+all six binaries with the tag injected, writes `SHA256SUMS`, and creates the
+GitHub Release; see [docs/release-process.md](docs/release-process.md) and
+[Installing a release binary](#installing-a-release-binary).
+
+## Installing a release binary
+
+Each tagged release is published on the
+[GitHub Releases page](https://github.com/Spoonsk/promptreceipts/releases) as
+six static (`CGO_ENABLED=0`) binaries — linux, darwin (macOS) and windows on
+amd64 and arm64 — plus `SHA256SUMS`. Assets are named
+`promptreceipts_<tag>_<goos>_<goarch>[.exe]`, so for tag `v0.1.0` the release
+page is `https://github.com/Spoonsk/promptreceipts/releases/tag/v0.1.0` and
+asset download URLs are
+`https://github.com/Spoonsk/promptreceipts/releases/download/v0.1.0/<asset>`
+(for example
+`https://github.com/Spoonsk/promptreceipts/releases/download/v0.1.0/promptreceipts_v0.1.0_linux_amd64`).
+
+Pin an exact tag — replace `v0.1.0` in the examples below with the release tag
+you chose — and never rely on a moving `latest` link; upgrade by changing the
+tag through a reviewed pull request. `SHA256SUMS` has one `<sha256>  <asset>`
+line per binary for that release (download it from the same release as the
+binary). After installing, `promptreceipts --version` prints
+`promptreceipts v0.1.0` for the example tag: confirm it matches the tag you
+downloaded.
+
+The thin npm and pip wrapper packages that fetch and verify the matching
+binary are follow-up issues #44 and #45; these instructions use the raw
+release binaries.
+
+### Linux
+
+```bash
+TAG=v0.1.0
+OS=linux
+ARCH=amd64   # or arm64
+
+ASSET="promptreceipts_${TAG}_${OS}_${ARCH}"
+BASE="https://github.com/Spoonsk/promptreceipts/releases/download/${TAG}"
+mkdir -p "$HOME/.local/bin"
+curl -fsSL -o "$HOME/.local/bin/${ASSET}" "${BASE}/${ASSET}"
+curl -fsSL -o "$HOME/.local/bin/SHA256SUMS" "${BASE}/SHA256SUMS"
+(
+  set -euo pipefail
+  cd "$HOME/.local/bin"
+  grep "  ${ASSET}$" SHA256SUMS | sha256sum -c -
+  chmod +x "$ASSET"
+  mv "$ASSET" promptreceipts
+  ./promptreceipts --help >/dev/null
+  version_output="$(./promptreceipts --version)"
+  if [ "$version_output" != "promptreceipts ${TAG}" ]; then
+    echo "unexpected version: ${version_output}" >&2
+    exit 1
+  fi
+  echo "installed ${version_output}"
+)
+export PATH="$HOME/.local/bin:$PATH"   # add to your shell profile to persist
+```
+
+### macOS
+
+Same as Linux, with `OS=darwin` and `shasum -a 256 -c -` for checksum
+verification:
+
+```bash
+TAG=v0.1.0
+OS=darwin
+ARCH=arm64   # or amd64
+
+ASSET="promptreceipts_${TAG}_${OS}_${ARCH}"
+BASE="https://github.com/Spoonsk/promptreceipts/releases/download/${TAG}"
+mkdir -p "$HOME/.local/bin"
+curl -fsSL -o "$HOME/.local/bin/${ASSET}" "${BASE}/${ASSET}"
+curl -fsSL -o "$HOME/.local/bin/SHA256SUMS" "${BASE}/SHA256SUMS"
+(
+  set -euo pipefail
+  cd "$HOME/.local/bin"
+  grep "  ${ASSET}$" SHA256SUMS | shasum -a 256 -c -
+  chmod +x "$ASSET"
+  mv "$ASSET" promptreceipts
+  ./promptreceipts --help >/dev/null
+  version_output="$(./promptreceipts --version)"
+  if [ "$version_output" != "promptreceipts ${TAG}" ]; then
+    echo "unexpected version: ${version_output}" >&2
+    exit 1
+  fi
+  echo "installed ${version_output}"
+)
+export PATH="$HOME/.local/bin:$PATH"   # add to your shell profile to persist
+```
+
+### Windows (PowerShell)
+
+```powershell
+$TAG = "v0.1.0"
+$ARCH = "amd64"   # or arm64
+$Asset = "promptreceipts_${TAG}_windows_${ARCH}.exe"
+$Base = "https://github.com/Spoonsk/promptreceipts/releases/download/$TAG"
+$Dest = "$env:USERPROFILE\.local\bin"
+New-Item -ItemType Directory -Force -Path $Dest | Out-Null
+
+Invoke-WebRequest -UseBasicParsing -Uri "$Base/$Asset" -OutFile "$Dest\$Asset"
+Invoke-WebRequest -UseBasicParsing -Uri "$Base/SHA256SUMS" -OutFile "$Dest\SHA256SUMS"
+
+$pattern = '  ' + [regex]::Escape($Asset) + '$'
+$line = Select-String -Path "$Dest\SHA256SUMS" -Pattern $pattern | Select-Object -First 1
+if (-not $line) { throw "No SHA256SUMS entry for $Asset" }
+$expected = ($line.Line -split '\s+')[0].ToLowerInvariant()
+$actual = (Get-FileHash -Algorithm SHA256 -Path "$Dest\$Asset").Hash.ToLowerInvariant()
+if ($actual -ne $expected) { throw "SHA256 mismatch for $Asset" }
+
+Rename-Item -Path "$Dest\$Asset" -NewName "promptreceipts.exe" -Force
+$env:Path = "$Dest;$env:Path"
+promptreceipts --help | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "promptreceipts --help failed" }
+$version = promptreceipts --version
+if ($version -ne "promptreceipts $TAG") { throw "unexpected version: $version" }
+$version
+```
+
+To keep `$Dest` on `PATH` across sessions, add it to your user `Path`
+environment variable (System Properties -> Environment Variables). Replace
+`v0.1.0` with the exact release tag you are pinning; to upgrade, download the
+new tag's asset and checksum line and repeat the verification before replacing
+the installed executable.
 
 ## Redaction engine and test corpus
 
@@ -445,12 +573,15 @@ updating it on new commits) are documented manual checks in
 [`examples/README.md`](examples/README.md); the examples stay under `examples/`
 and are not wired into this repository's own CI workflows.
 
-## Planned installation
+## Planned wrapper/pin installation
 
-promptreceipts will ship as a **single static binary** (Go) with thin
-per-ecosystem wrappers **pinned per repo** (npm dev dependency, pip package,
-or config pin), so every developer and CI pipeline runs the exact same
-redaction rules, upgraded through reviewed pull requests:
+promptreceipts ships as a **single static binary** (Go), published as raw
+binaries on GitHub Releases (see [Installing a release
+binary](#installing-a-release-binary)), with thin per-ecosystem wrappers
+**pinned per repo** (npm dev dependency, pip package, or config pin; the npm
+and pip wrapper packages are follow-up issues #44 and #45), so every developer
+and CI pipeline runs the exact same redaction rules, upgraded through
+reviewed pull requests:
 
 ```bash
 npx promptreceipts init   # adds the dev dependency, wires hooks, writes config
