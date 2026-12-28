@@ -71,19 +71,31 @@ needs to keep the retired identifiers.
   are not silently read under the new binary; pre-rename test data and
   v0.1.0 verification records are historical only.
 - A rename requires a new tagged release (`v0.2.0`) before install
-  instructions can reference published Post-rename assets.
+  instructions can reference published post-rename assets; the first
+  post-rename scheduled nightly canary firing also remains to be observed.
+- External identity migration completed with issue #59: GitHub repository
+  renamed to `Spoonsk/promptpacket`, canary repos renamed to
+  `Spoonsk/promptpacket-canary` / `Spoonsk/promptpacket-canary-org-rules`,
+  `PROMPTPACKET_CANARY_*` secrets/variables recreated, the Azure DevOps canary
+  target repo/pipeline/branch policy/agent and provisioned binaries
+  re-provisioned, and post-rename manual `workflow_dispatch` canary run
+  `52352874120` passed both the GitHub and Azure DevOps legs. Pre-rename canary
+  evidence is historical only.
 - Adjacent `PromptPack` search adjacency remains a discoverability caveat,
   mitigated by always pairing the wordmark with the distinctive descriptor.
 
 ## Decision record
 
-- Status: **Accepted** (2026-12-28), issue #59; implemented in the same PR
-  that updates code, tests, docs, ADRs, workflows, examples and canary
-  configuration. Name-check evidence recorded in issue #59 (2026-12-28).
+- Status: **Accepted** (2026-12-28), issue #59; implemented in PR #60, which
+  updates code, tests, docs, ADRs, workflows, examples and canary
+  configuration; external repo/canary/ADO re-provisioning was live-verified by
+  manual `workflow_dispatch` run `52352874120` (GitHub + Azure DevOps). Name-check
+  evidence recorded in issue #59 (2026-12-28).
 - Evidence: issue #59; `docs/adr/README.md` index and cross-references;
   `README.md`, `docs/architecture.md`, `docs/configuration.md`,
   `docs/transport.md`, `docs/review.md`, `docs/canary.md`,
-  `docs/release-process.md`; CI and rename-reference checks.
+  `docs/release-process.md`; CI (vet/tests/gofmt/cross-compile) and manual
+  old-identifier and Markdown-link checks.
 - Related: [ADR 0001](0001-single-binary-core-thin-ecosystem-wrappers.md),
   [ADR 0004](0004-prompt-log-schema-and-versioning.md),
   [ADR 0005](0005-git-notes-transport-and-commit-path-contract.md),

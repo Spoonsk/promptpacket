@@ -2,13 +2,17 @@
 
 *Status: env-driven canary script, mock/local tests, workflow and docs are
 implemented for issue #11 under the maintainer's **secret-gated now; secrets
-later** decision. Repository secrets/variables are now configured: a
-`workflow_dispatch` live canary run (`52188878370`, main `520c948`) passed both
-the GitHub and Azure DevOps jobs, including the private org-rules fetch and
-redaction scenario. The first scheduled nightly firing remains to be observed.
-The PR gate is layers 1–3; see
-[integration-testing.md](integration-testing.md). Recorded in
-[ADR 0012](adr/0012-testing-and-canary-strategy.md).*
+later** decision. The earlier manual `workflow_dispatch` run (`52188878370`,
+main `520c948`) passed both legs under the retired identifiers and is
+historical evidence only. After the PromptPacket rename, repository secrets and
+variables (`PROMPTPACKET_CANARY_*`), the canary target repos, the provisioned
+target binaries and the Azure DevOps testbed pipeline/agent were
+renamed/re-provisioned; post-rename manual `workflow_dispatch` run
+`52352874120` (PR #60 head `bfe06ea`) passed both the GitHub and Azure DevOps
+jobs, including the private org-rules fetch and redaction scenario. The first
+scheduled nightly firing on the renamed repo remains to be observed. The PR
+gate is layers 1–3; see [integration-testing.md](integration-testing.md).
+Recorded in [ADR 0012](adr/0012-testing-and-canary-strategy.md).*
 
 ## What the canary exercises
 
@@ -205,19 +209,23 @@ only in `env:`, never in `if:` expressions.
 - is **not a required PR check**; fork PRs never receive these secrets. Layers
   1–3 (`go test ./...` etc.) are the required gate on every PR including forks.
 
-Current live status: repository secrets/variables are configured and manual
-`workflow_dispatch` live runs pass both the GitHub and Azure DevOps legs; the
-first scheduled nightly firing remains to be observed. The Azure DevOps test
-project has an automatic Build validation branch policy pointing at the test
-repo's adapted #7 pipeline copy.
+Current live status: repository secrets/variables are configured under
+`PROMPTPACKET_CANARY_*`; manual `workflow_dispatch` run `52352874120` passed both
+the GitHub and Azure DevOps legs after the rename; the first scheduled nightly
+firing on the renamed repo remains to be observed. The Azure DevOps test
+project has an automatic Build validation branch policy (`promptpacket PR
+comment (advisory)`) pointing at the test repo's adapted #7 pipeline copy
+(`azure-pipelines/promptpacket-pr-comment.yml`, pipeline
+`promptpacket-pr-comment-canary`, variable `PROMPTPACKET_BIN` ->
+`bin/promptpacket.exe`, self-hosted agent `promptpacket-canary-local`).
 
 ## Org-rules canary repo
 
 - Private repository: `Spoonsk/promptpacket-canary-org-rules` (synthetic
   rules only; holds `rules.json` + README; no Actions needed).
-- Pinned contents (main root commit):
-  `81d2311cf14a91633007a177d078d7c0e7437387`, `rules.json` size 184 bytes,
-  sha256 `218ce39e3c51d52e9eaf46d946a9a4886cb306b35f4ac04fe95e6bdcf89eb351`.
+- Pinned contents (main commit):
+  `16c22e99063f7c95adfe3b08f84950c6a0c70f5f`, `rules.json` size 182 bytes,
+  sha256 `e4f47aae914183a22cf8bd84dd82f4c8b7afef573c7f70d0069a588038697e28`.
   Rule: `canary-org-only-token`, pattern `ORGONLY_[A-Za-z0-9]{12,}`, type
   `token`.
 - Success scenario on the throwaway branch:
@@ -335,17 +343,19 @@ otherwise the run fails if any cleanup step failed.
   binary for that agent's OS. Authorize the pipeline for the agent-pool queue
   when using a non-default queue.
 - **Private org-rules repo:** `Spoonsk/promptpacket-canary-org-rules` exists
-  with the synthetic rules fixture; the live workflow secret needs read access
-  to it. Auth over HTTPS relies on the credential helper; SSH sources would
+  (renamed/re-provisioned under PromptPacket identifiers) with the synthetic
+  rules fixture; the live workflow secret needs read access to it. Auth over
+  HTTPS relies on the credential helper; SSH sources would
   rely on the runner's SSH agent/keys (documented but not the default).
 - **Synthetic fixtures only:** fixture prompt/model/session/tokens are
   synthetic markers; never put real secrets or real prompts in the canary
   target repos.
 - **Base branch:** defaults to `main`; override with the `_BASE_BRANCH` envs if
   your test repo differs.
-- **Live status:** repository secrets/variables are configured and manual
-  `workflow_dispatch` live runs pass both forge legs; the first scheduled nightly
-  firing remains to be observed. The canary tests in `canary/` cover skip, bad
+- **Live status:** repository secrets/variables are configured under
+  `PROMPTPACKET_CANARY_*` and post-rename manual `workflow_dispatch` run
+  `52352874120` passed both forge legs; the first scheduled nightly firing on the
+  renamed repo remains to be observed. The canary tests in `canary/` cover skip, bad
   forge, GitHub/ADO mock success and failure cleanup, PAT-expiry exit code 3,
   org-rules success redaction by the org-only rule and bad-pin loud warning,
   workflow structure and Python syntax without network access.
