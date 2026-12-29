@@ -82,6 +82,7 @@ policy`, `locked/forced to true|false by org policy`).
 | `localLogRetentionDays` | integer (days) | 30 | 1..3650 | default, repo, machine, org-policy | Local log retention target (~30-day architecture retention decision). No local log store exists yet; capture writes only the redacted per-worktree pending spool and the per-clone uncommitted watermark, so this setting stays reserved, validated and inspectable until a local log store lands. | Shorter local retention limits local exposure; longer keeps local debugging data. |
 | `notesRetentionDays` | integer (days) | 0 | 0..36500 (0 = keep forever) | default, repo, machine, org-policy | Reserved retention cut-off for prompt notes; no pruning is implemented in v1; 0 keeps notes forever; positive values are validated/inspectable only until an opt-in prune/archive feature ships. | Keeping notes forever preserves long-tail coaching/audit history; a positive cut-off would bound notes growth and support privacy-driven retention once an opt-in feature ships, but cleanup carries history-rewrite and stale-clone resurrection risk when it is ever run. |
 | `reviewSkill` | boolean | true | true or false | default, repo (top-level reviewSkill), machine (settings), org-policy | Whether init installs or updates the embedded version-stamped review skill; init --review-skill and --no-review-skill update the committed repo layer. | Disabling keeps skill files out of the repository; enabling keeps reviewers on the skill matched to the pinned binary version. |
+| `orchestratorPromptCapture` | boolean | false | true or false | default, repo, machine, org-policy | Master opt-in for capturing direct-child orchestrator/subagent prompts. Default false keeps the human-first default (orchestrator prompts stay excluded with count warnings). When true, committed orchestratorCaptureRules (and local per-clone promptpacket.captureOrchestratorSession exact-session rules) select which direct-child sessions are captured as promptOrigin orchestrator; with no rules nothing is captured. Org policy can force/lock it off ({forced:false}/allowed:[false]); built-in redaction and visibility locks are unaffected. | Enabling includes orchestrator-authored prompts in repo history (same visibility and capture-time redaction as human prompts) and can add volume; keeping false preserves human-only logs by default. |
 <!-- promptpacket-settings-table:end -->
 
 Notes on settings with deferred or partial wiring:
@@ -158,6 +159,107 @@ Notes on settings with deferred or partial wiring:
   in-force policy naming `reviewSkill`, and only installs/updates the skill
   when the effective value is true. In repo config `reviewSkill` must stay at
   the top-level field (putting it under `settings` is a loud validation error).
+- **`orchestratorPromptCapture`** is the master opt-in for direct-child
+  orchestrator/subagent prompt capture (ADR 0016; default **false**). Default
+  false preserves the human-first behavior (OpenCode child sessions not read;
+  orchestrator entries excluded by transport with the existing warning). When
+  true **and** at least one matcher rule is configured (committed
+  `orchestratorCaptureRules` and/or local per-clone
+  `promptpacket.captureOrchestratorSession` values), matching OpenCode
+  direct-child prompts are captured as `promptOrigin: "orchestrator"` with the
+  existing `conversation.parentId` link; with true and no rules nothing is
+  captured. Org policy can force/lock it off (`{"forced":false}`/`{"allowed":
+  [false]}`); explicit repo/machine `true` against that policy fails loud at
+  init/config and hooks fall back to the safe default false. This is the single
+  matcher-list opt-in, not separate feature flags; built-in redaction and
+  visibility locks are never weakened.
+
+## Orchestrator prompt capture opt-in (ADRs 0016)
+
+Capture defaults to human prompts only. A team can opt in to capturing the
+prompts an orchestrator sends directly to its subagents (OpenCode direct child
+sessions only — grandchildren are never captured) by committing the
+`orchestratorPromptCapture` setting **and** a matcher list; a local per-clone
+key mirrors the `promptpacket.excludeConversation` `<source>/<id>` shape (with
+stricter safe source/session-id validation) for surgical one-run selection.
+
+```json
+{
+  "settings": {
+    "orchestratorPromptCapture": true
+  },
+  "orchestratorCaptureRules": [
+    { "source": "opencode", "sessionId": "ses_one_run_only" },
+    { "source": "opencode", "title": "nightly-orchestrator-*" },
+    { "source": "opencode", "agent": "build" },
+    { "matchAll": true }
+  ]
+}
+```
+
+- **Setting:** `orchestratorPromptCapture` (boolean, default `false`) resolves
+  through default → repo (`settings`) → machine (`settings`) → org-policy. Org
+  policy can force/lock it off; repo/machine values outside an in-force policy
+  are refused loud and hooks fall back to the default safe `false`. The setting
+  alone (or rules alone) captures nothing.
+- **Matcher list (`orchestratorCaptureRules`, committed top-level):** an array
+  of at most 64 rule objects; each rule must set at least one selector, and all
+  fields a rule sets must match (logical AND):
+  - `source` — exact source harness id (`opencode`, `copilot`, `claudecode`;
+    safe identifier up to 64 chars). A `source`-only rule selects all direct
+    children of that harness; with other fields it scopes them.
+  - `sessionId` — exact child session id (safe token up to 256 chars).
+  - `title` — glob on the child session title; only `*` (any rune sequence,
+    including empty) and `?` (one rune) are special and matching is
+    case-sensitive. An absent/empty title never matches.
+  - `agent` — glob on the responding agent name (OpenCode first non-empty
+    assistant `agent`; same glob syntax/case). An absent/empty agent never
+    matches.
+  - `matchAll` — strict `true` selects every direct child; may only be
+    combined with `source`. `false`, wrong types or combining it with
+    `sessionId`/`title`/`agent` are rejected.
+- **Local per-clone mirror:**
+
+  ```bash
+  git config --local --add promptpacket.captureOrchestratorSession opencode/ses_one_run_only
+  ```
+
+  Multivalue, never committed; each `<source>/<id>` value adds an exact
+  session-id rule for this clone only (same value shape as
+  `promptpacket.excludeConversation`, with stricter safe source/session-id
+  validation). Malformed/empty values warn loudly naming
+  the key only (never echoed) and are ignored; read errors fail open to no local
+  rules with a value-free warning. Local rules are inert unless the effective
+  `orchestratorPromptCapture` is true and org policy has not forced it off; the
+  key is read only when that effective setting is true, so the default inactive
+  path performs no extra local config read and emits no malformed-key warning.
+  The machine config root accepts only `settings` (no rule list).
+- **Strict parsing and diagnostics:** duplicate JSON object keys at any nesting
+  level, unknown fields, wrong types, empty rules and invalid values fail loud
+  naming `orchestratorCaptureRules` plus the rule index and field only (never
+  echoing session ids, titles, agent names or globs). Commit-path hooks warn
+  loudly and ignore invalid committed rules; when the setting is true a valid
+  local `promptpacket.captureOrchestratorSession` rule can still activate
+  capture, otherwise capture stays disabled. `init` and `config` exit 1.
+- **Schema, redaction and visibility:** opted-in entries use the existing
+  optional `promptOrigin: "orchestrator"` and `conversation.parentId` fields (no
+  schema version bump; `conversation.id` stays the child session id); title and
+  agent are used in memory only and never stored. Capture-time redaction runs
+  exactly as for human prompts before any pending write; never-store-raw, the
+  immutable redaction floor, public-repo acknowledgment, local conversation
+  exclusions and the stale window are unchanged. Transport includes opted-in
+  orchestrator entries in both hooks when the effective matcher is active and
+  keeps the existing default exclusion/count warning otherwise; the review table
+  shows a conditional Origin column labelling `orchestrator` vs `human` rows.
+  Child-session watermarks are per-session: once a child session matches and
+  advances, an earlier prompt in that same session that did not match the
+  current rule (mixed-agent turns) cannot be re-captured by a later rule.
+  Only records with structural child linkage (a child session parent id or
+  explicit record parent id) can be opted in; folded subagent records in a
+  top-level session stay excluded even with match-all/source rules.
+  See [ADR 0016](adr/0016-opt-in-orchestrator-prompt-capture.md),
+  [transport.md](transport.md#orchestrator-default-exclusion-vector-8) and
+  [review.md](review.md#review-table).
 
 ## Harness session discovery and Remote-SSH / dev-container override
 
@@ -410,7 +512,8 @@ promptpacket config --json   # machine-readable report
 ```
 
 Shows every documented setting's effective value and source layer (`default`,
-`repo`, `machine`, `org-policy`) plus policy constraint/lock status, org policy
+`repo`, `machine`, `org-policy`) plus policy constraint/lock status (including
+the opt-in `orchestratorPromptCapture` setting), org policy
 configured/in-force state and reason when not in force, the repo and machine
 config paths (present/not present), the org policy cache and metadata paths
 whenever an `orgPolicy` pointer is configured (plain output lists both paths in
@@ -439,9 +542,11 @@ policyConstraint?, policyLocked?, policyBounds?}`), `orgPolicy`
 | `.promptpacket-rules.json` | committed declarative redaction rules file | Additive repo redaction rules; built-ins still run and win overlaps. Validated strictly by `init`; invalid warns loudly in hooks. See [redaction-rules.md](redaction-rules.md). |
 | `orgRules` pointer | `{source,path,commit,sha256}` in `.promptpacket.json` | Additive org redaction rules fetched/verified by `init` into the common git dir cache; not a behavior setting, can only add rules. See [redaction-rules.md](redaction-rules.md). |
 | `orgPolicy` pointer | `{source,path,commit,sha256}` in `.promptpacket.json` | Behavior setting bounds/locks fetched/verified by `init` into the common git dir cache (above). |
+| `orchestratorCaptureRules` | committed top-level array in `.promptpacket.json` | Opt-in matcher rules for direct-child orchestrator capture (ADR 0016: `source`, `sessionId`, `title`/`agent` globs or `matchAll`, strict JSON/value-free errors; inert unless `settings.orchestratorPromptCapture` is true). Not a behavior setting. See [Orchestrator prompt capture opt-in](#orchestrator-prompt-capture-opt-in-adrs-0016). |
 | `publicRepoAcknowledgment` | committed object in `.promptpacket.json` | Typed acknowledgment for public/unknown-visibility repos; required by `init`'s public-repository lock; not a behavior setting. See [init-design.md](init-design.md). |
 | `reviewSkill` | committed top-level boolean in `.promptpacket.json` | The repo-layer value of the `reviewSkill` behavior setting (above). |
 | `git config --local promptpacket.excludeConversation <source>/<id>` | local per-clone multivalue git config | Transport privacy exclusion: skips/drops matching pending conversations; local only, not committable, every clone must set it. Malformed values warn naming the key and are ignored. See [transport.md](transport.md#local-per-clone-conversation-exclusion-vector-2). |
+| `git config --local promptpacket.captureOrchestratorSession <source>/<id>` | local per-clone multivalue git config | Local exact-session opt-in matcher rule for direct-child orchestrator capture (ADR 0016), mirroring `excludeConversation`'s `<source>/<id>` shape; local only, not committable, additive to committed `orchestratorCaptureRules` and inert unless `orchestratorPromptCapture` resolves true. Malformed/empty values warn loudly naming the key only and are ignored. |
 | `PROMPTPACKET_RULES_FILE` env | local file path | Local debugging-only additive redaction rules layer; per-machine/invisible, never load-bearing, cannot disable built-ins/repo/org rules; invalid path warns loudly. Not a behavior setting and not an override layer for settings. |
 | `git config --local promptpacket.copilotcliUserDataDir <dir>` | local per-clone path(s) | Optional location of the Copilot CLI session store directory containing `session-store.db` and its sibling `session-state/` events (optional `copilotcli:` prefix) for Remote-SSH/dev-container mounts or tests; local only, not committable. Missing configured path warns loudly as a missing log. |
 | `git config --local promptpacket.copilotideUserDataDir <dir>` | local per-clone path(s) | Optional VS Code user-data directory (parent of `User`, or a `workspaceStorage` path) for the legacy `workspaceStorage/chatSessions` Copilot source; optional `copilotide:` prefix; local only, not committable. |
@@ -463,6 +568,7 @@ policyConstraint?, policyLocked?, policyBounds?}`), `orgPolicy`
 | Org policy cache missing / stale / digest mismatch / invalid policy | Warn loudly `ORG POLICY IS NOT IN FORCE` (value-free reason category); config output shows not in force; `init` fetches/verifies (warn-only on failure) | Warn loudly `ORG POLICY IS NOT IN FORCE` every hook run; policy not in force; defaults/repo/machine still apply; no fetch; commit succeeds |
 | Unknown top-level `.promptpacket.json` field | Preserved for forward compatibility (documented pin fields/custom fields); a documented setting misplaced at top level fails loud naming the setting | Preserved; misplaced setting warns loudly naming it; commit succeeds |
 | Duplicate JSON object keys / malformed JSON | Fail loud (value-free decoder error); exit 1 | Warn loudly; config unusable → defaults safe fallback; commit succeeds |
+| Invalid `orchestratorCaptureRules` (unknown field, empty rule, wrong type, invalid `matchAll`, duplicate key, bounds) | Fail loud naming `orchestratorCaptureRules`, rule index and field only (value-free); exit 1 | Warn loudly value-free; invalid committed rules ignored (a valid local `promptpacket.captureOrchestratorSession` rule can still activate capture when the setting is true; otherwise disabled), safe fallback; commit succeeds |
 | Org policy file > 1 MiB, bounds outside built-in range, `min > max`, both `allowed` and `forced`, empty `allowed` | Policy rejected (`ORG POLICY IS NOT IN FORCE` with reason); init warn-only on fetch; `config`/hooks show not in force | Warn loudly `ORG POLICY IS NOT IN FORCE`; commit succeeds |
 
 Safe fallback for hooks is per affected setting: the rejected explicit value is
@@ -507,6 +613,7 @@ Fixed non-configurable constants (not behavior settings) audited from the code:
 | Reflog timestamp resolution | 1 second (Git reflog format) | `internal/transport/branch.go` | Inherent Git reflog one-second timestamp granularity; attribution is conservative and resolves same-second ambiguity to explicit `unknown` (no configurable clock). |
 | Warning token/list bounds | `maxTokenRunes = 128`, `maxListed = 10` | `internal/transport/filters.go` | Value-free warning output bound; formatting safety, not behavior. |
 | Capture reasoning raw suffix bound (positive tail) | `max(2*reasoningTailLength+512, 1024)` runes | `internal/capture/mapper.go` | Bounds commit-path redaction work on megabyte-scale full reasoning; stored `reasoningTail` remains redacted-then-truncated and never stores raw reasoning. Residual: a very long secret straddling the raw-suffix cut could evade a prefix-anchored rule in the retained tail (margin ≥ `N+512` runes for large `N`); see the `reasoningTailLength` note above. |
+| Orchestrator matcher bounds | `MaxRules = 64`, `MaxPatternLen = 256`, `MaxSourceLen = 64`, `MaxSessionIDLen = 256` | `internal/orchestrator/matcher.go` | Structural bounds on committed/local matcher rules and value-free parsing; globs only `*`/`?`, case-sensitive; not behavior tuning (ADR 0016). |
 | Capture local read bounds | Copilot session file 32 MiB; Copilot CLI `session-state` events file 64 MiB; Claude Code session JSONL file 64 MiB and 2,000-file scan cap (doctor header metadata 256 KiB); `workspace.json` 1 MiB; `.code-workspace` 4 MiB; pending spool 32 MiB; watermark 16 MiB; SQLite busy timeout 1s | `internal/capture/copilot_format.go`, `internal/capture/copilot_events.go`, `internal/capture/claudecode.go`, `internal/capture/copilot_workspace.go`, `internal/capture/pending.go`, `internal/capture/watermark.go`, `internal/capture/opencode.go` | Bounds commit-path local reads/SQLite waits; oversized files are skipped with value-free warnings where applicable (oversized/absent Copilot CLI events omit only the optional reasoning tail). Not behavior tuning. |
 | Capture path locality and symlink rejection | Windows UNC/device namespace paths rejected (`\\...`, `//...`, `\\?\...`, `\\.\...`); Claude Code symlinked project/session entries are skipped | `internal/capture/provider_util.go`, `internal/capture/path.go`, `internal/capture/claudecode.go` | Prevents filesystem access to network shares/devices on the commit path and symlink escapes outside a projects root; local drive paths only. |
 | Capture pending/watermark durability | temp file + fsync + atomic rename | `internal/capture/watermark.go`, `internal/capture/capture.go` | Durability ordering: when new entries are written the pending spool write completes before the per-clone watermark advances; a zero-entry sync persists only changed provider cursor/identity state with no pending write (ADR 0005 2026-12-29 amendment), and unchanged state leaves the watermark byte-identical. |

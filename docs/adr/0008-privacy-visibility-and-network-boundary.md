@@ -195,3 +195,25 @@ consideration, ADR 0010).
   [ADR 0001](0001-single-binary-core-thin-ecosystem-wrappers.md) 2026-12-29
   pip amendment; [ADR 0009](0009-product-versioning-and-release-process.md)
   2026-12-29 PyPI amendment.
+
+### 2026-12-29 — issue #51 opt-in orchestrator prompt capture privacy boundary
+
+- Default privacy posture is unchanged: orchestrator prompts are excluded at
+  capture, excluded by the transport filter with the existing value-free
+  count/source-id warning, and no raw prompt is ever stored. Opt-in direct-child
+  capture (ADR 0016) is deliberate and reviewable: the repo layer commits
+  `settings.orchestratorPromptCapture: true` (or machine layer enables locally)
+  plus `orchestratorCaptureRules`; a pinned org policy can force/lock capture
+  off (`forced:false`/`allowed:[false]`), and local per-clone exact-session rules
+  (`promptpacket.captureOrchestratorSession`) are additive only when the
+  effective setting is true.
+- Opted-in orchestrator entries pass through the same capture-time redaction
+  engine before any pending write, carry the existing `promptOrigin:
+  "orchestrator"` + `conversation.parentId` fields and publish into repo history
+  with the same repo-reader visibility warning as human prompts. Public-repo
+  acknowledgment, excluded-conversation drop, stale window, pollution filters
+  and the immutable redaction floor are unchanged; matcher metadata (session
+  title, responding agent) is used in memory only and never stored. No new
+  network call site or telemetry is introduced.
+- Evidence: issue #51; [ADR 0016](0016-opt-in-orchestrator-prompt-capture.md);
+  [configuration.md](../configuration.md); [transport.md](../transport.md).

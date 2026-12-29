@@ -249,3 +249,23 @@ settings. Issue #31 decided retention (ADR 0010).
   append-only persistence tests; [transport.md](../transport.md#capture-time-obligations-implemented-in-issue-50);
   [architecture.md](../architecture.md);
   [configuration.md](../configuration.md#security-floor-and-fixed-constants).
+
+### 2026-12-29 — issue #51 opt-in orchestrator include in both hook filters
+
+- Default exclusion of `promptOrigin: "orchestrator"` entries is unchanged
+  (count/source-id warning, skip and drop). When the effective ADR 0016 opt-in
+  matcher is active (`orchestratorPromptCapture=true` plus at least one committed
+  or local rule), both `commit-msg` and `post-commit` pass the same include flag
+  to the pollution filter so opted-in orchestrator entries survive and attach
+  with a matching trailer hash; no orchestrator exclusion warning is emitted for
+  attached entries. Capture is the matching enforcement point; transport trusts
+  that provenance and does not re-match title/agent fields (not stored on
+  entries). Both hooks build the matcher identically from the layered setting,
+  committed `orchestratorCaptureRules` and the local per-clone
+  `promptpacket.captureOrchestratorSession` `<source>/<id>` key (malformed/empty
+  values warn value-free naming the key only and are ignored; read errors fail
+  open to no local rules). No network, no history scan beyond the existing local
+  config reads.
+- Evidence: issue #51; [ADR 0016](0016-opt-in-orchestrator-prompt-capture.md);
+  `internal/transport/filters.go`, `internal/transport/hooks.go`,
+  `internal/orchestrator`; [transport.md](../transport.md#orchestrator-default-exclusion-vector-8).

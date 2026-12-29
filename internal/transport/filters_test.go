@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Spoonsk/promptpacket/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/orchestrator"
 )
 
 func auditEntry(id, source, session, ts string) logschema.Entry {
@@ -183,6 +184,46 @@ func TestFilterWarningSanitizesEntryLabelsAndConfigErrorsFailOpen(t *testing.T) 
 	}
 	if !strings.Contains(warnings, "could not read "+ExcludeConversationConfigKey) {
 		t.Errorf("config read error warning missing setting name:\n%s", warnings)
+	}
+}
+
+func TestFilterOrchestratorEntriesIncludeVsExclude(t *testing.T) {
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	orch := auditEntry("orch", "opencode", "ses_orch_child", now.Add(-time.Hour).Format(time.RFC3339Nano))
+	orch.PromptOrigin = "orchestrator"
+	orch.Conversation.ParentID = "ses_parent"
+	human := auditEntry("human", "opencode", "ses_human", now.Add(-time.Hour).Format(time.RFC3339Nano))
+	human.PromptOrigin = "human"
+
+	// Default: orchestrator entry excluded with existing count/source warning.
+	keptDefault, reportDefault := filterPendingEntriesWithOptions([]logschema.Entry{orch, human}, nil, now, 30, false)
+	if len(keptDefault) != 1 || keptDefault[0].EntryID != "human" || reportDefault.OrchestratorEntries != 1 {
+		t.Errorf("default filter kept=%+v report=%+v, want only human and 1 orchestrator dropped", keptDefault, reportDefault)
+	}
+	warns := strings.Join(filterWarnings(reportDefault, FilterConfig{}), "\n")
+	if !strings.Contains(warns, "promptOrigin orchestrator") || !strings.Contains(warns, "opencode/ses_orch_child") {
+		t.Errorf("default orchestrator warning missing:\n%s", warns)
+	}
+
+	// Opt-in include: orchestrator entries survive with no orchestrator warning.
+	keptIncluded, reportIncluded := filterPendingEntriesWithOptions([]logschema.Entry{orch, human}, nil, now, 30, true)
+	if len(keptIncluded) != 2 || keptIncluded[0].EntryID != "orch" || keptIncluded[1].EntryID != "human" {
+		t.Errorf("include filter kept=%+v report=%+v, want both entries", keptIncluded, reportIncluded)
+	}
+	if reportIncluded.OrchestratorEntries != 0 || reportIncluded.DroppedEntries() != 0 {
+		t.Errorf("include report = %+v, want no orchestrator drops", reportIncluded)
+	}
+	if w := strings.Join(filterWarnings(reportIncluded, FilterConfig{}), "\n"); strings.Contains(w, "promptOrigin orchestrator") {
+		t.Errorf("include filter emitted default orchestrator warning:\n%s", w)
+	}
+
+	// Local malformed key warning is value-free naming the key only.
+	cfg := FilterConfig{OrchestratorLocal: orchestrator.LocalRules{Malformed: 2, ReadErr: errSentinelForTest{}}}
+	localWarn := strings.Join(filterWarnings(FilterReport{}, cfg), "\n")
+	for _, want := range []string{orchestrator.LocalSessionRuleConfigKey, "could not read", "2 malformed or empty value(s)"} {
+		if !strings.Contains(localWarn, want) {
+			t.Errorf("local rule warning missing %q:\n%s", want, localWarn)
+		}
 	}
 }
 

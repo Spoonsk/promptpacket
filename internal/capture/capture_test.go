@@ -149,14 +149,14 @@ const (
 )
 
 type fixtureSession struct {
-	id, parent, dir, model string
-	created, updated       int64
+	id, parent, dir, title, model string
+	created, updated              int64
 }
 
 func insertFixtureSession(t *testing.T, db *sql.DB, s fixtureSession) {
 	t.Helper()
 	_, err := db.Exec(`INSERT INTO session_v2(id,parent_id,directory,title,version,model,time_created,time_updated)
-		VALUES (?,?,?,?,?,?,?,?)`, s.id, nullable(s.parent), s.dir, "", "2.4.3", s.model, s.created, s.updated)
+		VALUES (?,?,?,?,?,?,?,?)`, s.id, nullable(s.parent), s.dir, s.title, "2.4.3", s.model, s.created, s.updated)
 	if err != nil {
 		t.Fatalf("insert session: %v", err)
 	}
@@ -212,9 +212,13 @@ func fixtureUserData(text string, attachImage bool) map[string]any {
 }
 
 func fixtureAssistantData(model string, tokens map[string]any, finish string, createdMs int64) map[string]any {
+	return fixtureAssistantDataWithAgent(model, "build", tokens, finish, createdMs)
+}
+
+func fixtureAssistantDataWithAgent(model, agent string, tokens map[string]any, finish string, createdMs int64) map[string]any {
 	return map[string]any{
 		"time":    map[string]any{"created": createdMs, "completed": createdMs + 100},
-		"agent":   "build",
+		"agent":   agent,
 		"model":   map[string]any{"id": model, "providerID": "synthetic"},
 		"finish":  finish,
 		"tokens":  tokens,

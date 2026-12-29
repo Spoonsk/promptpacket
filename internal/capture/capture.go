@@ -211,13 +211,14 @@ func collectCaptureEntries(ctx context.Context, opts Options, wm *Watermark, res
 			conversations = conversationStatesForSource(wm, name)
 		}
 		pOpts := ProviderOptions{
-			RepoRoot:          repoRoot,
-			RawRepoRoot:       rawRepoRoot,
-			Repo:              opts.Repo,
-			Now:               opts.Now,
-			ExplicitLocations: append([]string(nil), opts.ProviderLocations[name]...),
-			ProviderState:     providerState,
-			Conversations:     conversations,
+			RepoRoot:            repoRoot,
+			RawRepoRoot:         rawRepoRoot,
+			Repo:                opts.Repo,
+			Now:                 opts.Now,
+			ExplicitLocations:   append([]string(nil), opts.ProviderLocations[name]...),
+			ProviderState:       providerState,
+			Conversations:       conversations,
+			OrchestratorMatcher: opts.OrchestratorMatcher,
 		}
 		pres, perr := provider.Capture(ctx, pOpts)
 		info := pres.Info
@@ -256,13 +257,10 @@ func collectCaptureEntries(ctx context.Context, opts Options, wm *Watermark, res
 			ParentID:       s.ParentID,
 			Cursor:         cloneRawJSON(s.Cursor),
 		}
+		matchedOrchestrator := 0
 		for _, rec := range s.Prompts {
 			if err := ctx.Err(); err != nil {
 				return nil, nil, nil, err
-			}
-			if rec.PromptOrigin == PromptOriginOrchestrator {
-				result.ExcludedCount++
-				continue
 			}
 			if rec.Source == "" {
 				rec.Source = s.Source
@@ -272,6 +270,25 @@ func collectCaptureEntries(ctx context.Context, opts Options, wm *Watermark, res
 			}
 			if rec.ParentConversationID == "" {
 				rec.ParentConversationID = s.ParentID
+			}
+			if rec.PromptOrigin == PromptOriginOrchestrator {
+				// Structural identification (ADR 0016): a prompt from a direct
+				// child session (ParentID set) is orchestrator-classified. It is
+				// captured only when the record still carries structural child
+				// linkage (session parent id or explicit record parent id) AND the
+				// effective opt-in matcher is active and selects this direct child
+				// by structural metadata (source, session id, title, responding
+				// agent) or match-all. Requiring linkage prevents a future provider
+				// that folds subagent messages into a top-level conversation from
+				// being opted in by match-all/source; grandchild hierarchy is
+				// never returned by providers, so deeper levels stay excluded.
+				structuralChild := strings.TrimSpace(s.ParentID) != "" || strings.TrimSpace(rec.ParentConversationID) != ""
+				if !structuralChild || !opts.OrchestratorMatcher.Matches(rec.Source, rec.ConversationID, s.Title, rec.Agent) {
+					result.ExcludedCount++
+					continue
+				}
+				rec.OrchestratorOptIn = true
+				matchedOrchestrator++
 			}
 			include, filesChanged, reason := targetPromptForRepo(rec, *s, repoRoot)
 			if !include {
@@ -292,6 +309,12 @@ func collectCaptureEntries(ctx context.Context, opts Options, wm *Watermark, res
 			_ = redactedCounts
 			newEntries = append(newEntries, entry)
 			updateCursorEntry(&state, entry.EntryID, entry.Sequence, entry.Timestamp)
+		}
+		// Direct-child sessions that matched no rule are not watermarked/cursored
+		// so a later opt-in rule can still capture them; matched child sessions
+		// carry their own conversation cursor like any other captured session.
+		if s.ParentID != "" && matchedOrchestrator == 0 {
+			continue
 		}
 		if state.Source != "" && state.ConversationID != "" {
 			cursorStates = append(cursorStates, state)

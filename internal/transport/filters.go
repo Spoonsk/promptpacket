@@ -11,6 +11,7 @@ import (
 	"github.com/Spoonsk/promptpacket/internal/config"
 	"github.com/Spoonsk/promptpacket/internal/gitutil"
 	"github.com/Spoonsk/promptpacket/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/orchestrator"
 )
 
 // Log pollution guards (issue #26) run identically in commit-msg and
@@ -133,6 +134,10 @@ type FilterConfig struct {
 	Excluded  map[ConversationKey]bool
 	Malformed int
 	ReadErr   error
+	// OrchestratorLocal is the parsed local per-clone exact-session opt-in key
+	// (promptpacket.captureOrchestratorSession, ADR 0016) read alongside the
+	// exclusion key.
+	OrchestratorLocal orchestrator.LocalRules
 }
 
 // FilterReport summarises what the pollution filters dropped or flagged for
@@ -231,15 +236,14 @@ func conversationListLabel(keys []ConversationKey) string {
 // are counted and later warned about by setting name only; read errors fail
 // open (no exclusions) with a loud warning and never block the commit.
 func loadFilterConfig(r gitutil.Repo) FilterConfig {
-	return loadFilterConfigContext(context.Background(), r)
+	return loadFilterConfigContext(context.Background(), r, false)
 }
 
-func loadFilterConfigContext(ctx context.Context, r gitutil.Repo) FilterConfig {
+func loadFilterConfigContext(ctx context.Context, r gitutil.Repo, readOrchestrator bool) FilterConfig {
 	cfg := FilterConfig{Excluded: map[ConversationKey]bool{}}
 	values, err := r.ConfigGetAllContext(ctx, ExcludeConversationConfigKey)
 	if err != nil {
 		cfg.ReadErr = err
-		return cfg
 	}
 	for _, raw := range values {
 		key, ok := parseExcludedConversation(raw)
@@ -248,6 +252,13 @@ func loadFilterConfigContext(ctx context.Context, r gitutil.Repo) FilterConfig {
 			continue
 		}
 		cfg.Excluded[key] = true
+	}
+	if readOrchestrator {
+		// Only read the local exact-session opt-in key when the effective
+		// orchestratorPromptCapture setting is true, so the default inactive
+		// (human-first) hook path keeps its existing single config read and
+		// emits no malformed-key warnings for a key that cannot activate.
+		cfg.OrchestratorLocal = orchestrator.LoadLocalRulesContext(ctx, r)
 	}
 	return cfg
 }
@@ -274,6 +285,18 @@ func filterPendingEntries(raw []logschema.Entry, excluded map[ConversationKey]bo
 // stale window (attachStaleWindowDays) supplied by the caller. Hooks pass the
 // effective configuration value; tests keep the default wrapper.
 func filterPendingEntriesWithDays(raw []logschema.Entry, excluded map[ConversationKey]bool, now time.Time, staleWindowDays int) ([]logschema.Entry, FilterReport) {
+	return filterPendingEntriesWithOptions(raw, excluded, now, staleWindowDays, false)
+}
+
+// filterPendingEntriesWithOptions is filterPendingEntriesWithDays with the
+// orchestrator opt-in include flag (ADR 0016). When includeOrchestrator is
+// true (effective orchestratorPromptCapture enabled AND at least one matcher
+// rule configured; capture only emits matched direct-child entries under that
+// condition), promptOrigin orchestrator entries survive the transport filter.
+// When false (the default) they are skipped and dropped with the existing
+// count/source-id warning, so default exclusion is unchanged. Both hooks pass
+// the same flag value so trailer hash and note body match.
+func filterPendingEntriesWithOptions(raw []logschema.Entry, excluded map[ConversationKey]bool, now time.Time, staleWindowDays int, includeOrchestrator bool) ([]logschema.Entry, FilterReport) {
 	if staleWindowDays <= 0 {
 		staleWindowDays = config.DefaultInt(config.SettingAttachStaleWindowDays)
 	}
@@ -293,7 +316,7 @@ func filterPendingEntriesWithDays(raw []logschema.Entry, excluded map[Conversati
 			}
 			continue
 		}
-		if e.PromptOrigin == "orchestrator" {
+		if e.PromptOrigin == "orchestrator" && !includeOrchestrator {
 			report.OrchestratorEntries++
 			if !seenOrchestrator[key] {
 				seenOrchestrator[key] = true
@@ -346,5 +369,6 @@ func filterWarnings(report FilterReport, cfg FilterConfig) []string {
 	if report.FutureSkewEntries > 0 {
 		out = append(out, fmt.Sprintf("%d pending entries are timestamped after the current time (future clock skew); no branch was guessed for them and unattributed entries resolve to unknown", report.FutureSkewEntries))
 	}
+	out = append(out, orchestrator.LocalRuleWarnings(cfg.OrchestratorLocal)...)
 	return out
 }

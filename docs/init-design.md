@@ -139,9 +139,13 @@ updated through reviewed pull requests like the wrapper pin.
 - `ecosystem` — `npm`, `pip` or `config`.
 - `harnesses` - capture harnesses this repo enables (preserved for forward
   compatibility; issue #50 capture reads both implemented providers
-  (`opencode` and `copilot`) by default via hook-time session discovery, and no
-  repo-specific orchestrator/top-level opt-in setting is added yet — follow-up
-  ADR issue).
+  (`opencode` and `copilot`) by default via hook-time session discovery, plus
+  the `claudecode` provider (issue #62); default capture remains human-only.
+  Issue #51 / [ADR 0016](adr/0016-opt-in-orchestrator-prompt-capture.md) adds
+  the opt-in `orchestratorPromptCapture` setting + committed
+  `orchestratorCaptureRules` matcher list (and local per-clone
+  `promptpacket.captureOrchestratorSession` exact-session key) for OpenCode
+  direct-child orchestrator prompts; org policy can force it off).
 - `reviewSkill` — whether `init` installs/updates the review skill. Set to
   `false` by `--no-review-skill`; default `true`; `--review-skill` stores
   `true` and overrides an existing opt-out.

@@ -148,9 +148,13 @@ func repoRelativePaths(repoRoot string, paths []string) []string {
 // reasoning text before truncation (a bounded raw suffix for positive
 // reasoningTailLength; full text for 0/-1); the raw values are never returned in
 // an entry or in an error message. ok=false means the record was intentionally
-// dropped (empty/binary prompt, orchestrator origin) without error.
+// dropped (empty/binary prompt, orchestrator origin not explicitly opted in)
+// without error.
 func mapPromptEntry(rec PromptRecord, filesChanged []string, opts Options) (entry logschema.Entry, ok bool, redactedCounts map[redaction.Type]int, err error) {
-	if rec.PromptOrigin == PromptOriginOrchestrator {
+	// Defense in depth (ADR 0016): orchestrator records are captured only after
+	// shared Sync matched them against the active opt-in matcher and set
+	// OrchestratorOptIn; every other path drops them (human-first default).
+	if rec.PromptOrigin == PromptOriginOrchestrator && !rec.OrchestratorOptIn {
 		return logschema.Entry{}, false, nil, nil
 	}
 	if rec.ConversationID == "" || rec.Source == "" {

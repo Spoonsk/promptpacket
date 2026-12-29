@@ -569,7 +569,11 @@ SpecStory name not used in user-facing branding or to imply endorsement.
   warns/fails inside the commit-path timeout instead of stalling. Child/subagent
   sessions (`parent_id` set; the live DB had 2083 of 2346 session rows) are
   classified orchestrator and excluded by default without reading their message
-  history.
+  history. Issue #51 / [ADR 0016](adr/0016-opt-in-orchestrator-prompt-capture.md)
+  adds opt-in direct-child capture for matched OpenCode child sessions
+  (`orchestratorPromptCapture` + strict `orchestratorCaptureRules` / local
+  exact-session key); grandchildren are never selected and default behavior is
+  unchanged.
 - **OpenCode full reasoning size:** live sessions held ~1.35–1.43M characters
   of reasoning parts per long session (about 45k per prompt). Redacting full
   reasoning on the commit path exceeded the hook time budget, so a positive

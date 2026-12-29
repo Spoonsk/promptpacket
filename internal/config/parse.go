@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Spoonsk/promptpacket/internal/orchestrator"
 	"github.com/Spoonsk/promptpacket/internal/rulelayers"
 	"github.com/Spoonsk/promptpacket/internal/strictjson"
 )
@@ -157,13 +158,15 @@ func parseSettingsLayer(raw json.RawMessage, scope string, repoLayer bool) (map[
 // preserved for forward compatibility (version, ecosystem, harnesses,
 // publicRepoAcknowledgment, orgRules, custom fields).
 type RepoLayer struct {
-	Path               string
-	Exists             bool
-	Values             map[string]layerValue
-	Invalid            map[string]bool
-	PolicyPointer      *rulelayers.OrgPolicyPointer
-	PolicyPointerError error
-	Problems           []string
+	Path                     string
+	Exists                   bool
+	Values                   map[string]layerValue
+	Invalid                  map[string]bool
+	PolicyPointer            *rulelayers.OrgPolicyPointer
+	PolicyPointerError       error
+	OrchestratorRules        []orchestrator.Rule
+	OrchestratorRulesInvalid bool
+	Problems                 []string
 }
 
 func loadRepoLayer(root string) RepoLayer {
@@ -219,6 +222,14 @@ func loadRepoLayer(root string) RepoLayer {
 				continue
 			}
 			layer.PolicyPointer = pointer
+		case "orchestratorCaptureRules":
+			rules, err := orchestrator.ParseRulesArray(raw[key])
+			if err != nil {
+				layer.OrchestratorRulesInvalid = true
+				layer.Problems = append(layer.Problems, fmt.Sprintf("%s: %q: %v", RepoConfigFile, "orchestratorCaptureRules", err))
+				continue
+			}
+			layer.OrchestratorRules = rules
 		default:
 			if isSecurityFloorKey(key) {
 				layer.Problems = append(layer.Problems, securityFloorMessage(RepoConfigFile, key))

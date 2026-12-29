@@ -16,6 +16,7 @@ import (
 	"github.com/Spoonsk/promptpacket/internal/capture"
 	"github.com/Spoonsk/promptpacket/internal/gitutil"
 	"github.com/Spoonsk/promptpacket/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/orchestrator"
 	"github.com/Spoonsk/promptpacket/internal/redaction"
 	"github.com/Spoonsk/promptpacket/internal/transport"
 )
@@ -27,6 +28,7 @@ type Options struct {
 	Range               string // git range (e.g. main..HEAD) or single commit-ish (default HEAD)
 	RuleSets            []*redaction.RuleSet
 	ReasoningTailLength int
+	OrchestratorMatcher orchestrator.Matcher
 	StaleWindowDays     int
 	Now                 time.Time
 	DryRun              bool
@@ -140,6 +142,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		PendingPath:         transport.PendingPath(opts.Repo),
 		RuleSets:            opts.RuleSets,
 		ReasoningTailLength: opts.ReasoningTailLength,
+		OrchestratorMatcher: opts.OrchestratorMatcher,
 		Now:                 opts.Now,
 		ProviderLocations:   opts.ProviderLocations,
 		Providers:           opts.Providers,
