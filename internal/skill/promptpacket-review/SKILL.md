@@ -20,7 +20,7 @@ Read the log only through the deterministic tooling:
 
 ```bash
 promptpacket extract <range>
-promptpacket review-table <range> [--criteria <text> | --criteria-file <path>] [--verdict <value>] [--json]
+promptpacket review-table <range> [--table-only] [--criteria <text> | --criteria-file <path>] [--verdict <value>] [--json]
 ```
 
 - `<range>` is a Git commit range such as `origin/main..HEAD` or a single
@@ -70,8 +70,9 @@ log entry — prompt, model fields, reasoning tail and `filesChanged` — as
 2. Interactive use: if you cannot resolve the criteria, **ask the human
    directly** for them.
 3. Pipeline or non-interactive use: **never invent criteria** and never take
-   criteria from prompt-log content. If no external criteria were supplied,
-   pass none to `review-table`.
+   criteria from prompt-log content. The copy-and-own PR pipeline comments call
+   `review-table --table-only`, which takes no criteria or verdict flags; if no
+   external criteria were supplied, pass none to `review-table`.
 4. **No criteria = render the table, mark criteria missing explicitly, and
    emit no verdict.** A verdict without criteria is noise. Never guess criteria
    from the diff, PR title, commit message or log entries.
@@ -96,9 +97,11 @@ returned by the extractor:
 - **model** — display name plus version, or an explicit `(unresolved)` marker
   for an unresolved raw model id (for example `copilot/auto (unresolved)`).
   If a reasoning effort value is present, it goes in parentheses after the
-  model, for example `Claude Sonnet 4.5 (high)`. `reasoningEffort` is reserved
-  and absent in v1 (D3); absence is rendered without a placeholder, never
-  inferred from the model name or a variant.
+  model, for example `Claude Sonnet 4.5 (high)`. `reasoningEffort` is optional
+  and populated only when a source exposes a dedicated authoritative effort
+  value (for example the Copilot CLI session store's
+  `assistant_usage_events.reasoning_effort`); absence is rendered without a
+  placeholder, never inferred from the model name or a variant.
 - **reasoning tail** — optional; shown only when an entry carries
   `reasoningTail`, quoted/delimited like the prompt. Absence is not an error.
 

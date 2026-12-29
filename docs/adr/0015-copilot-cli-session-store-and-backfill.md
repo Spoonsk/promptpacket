@@ -122,8 +122,13 @@ cannot attach to the already-created commits).
   `basic-bio-page` and 3 for `second-bio-page` (the shared multi-repo prompts
   appear in both; two no-evidence prompts are skipped).
 - Related: [ADR 0002](0002-capture-integration.md),
+  [ADR 0004](0004-prompt-log-schema-and-versioning.md),
   [ADR 0005](0005-git-notes-transport-and-commit-path-contract.md),
   [ADR 0008](0008-privacy-visibility-and-network-boundary.md),
   [ADR 0013](0013-init-and-doctor-trust-boundaries.md); details in
   [backfill.md](../backfill.md) and
   [configuration.md](../configuration.md#harness-session-discovery-and-remote-ssh--dev-container-override).
+- The ADR 0004 D3 field decision is amended 2026-12-28 to record this
+  Copilot CLI session-store `assistant_usage_events.reasoning_effort` source as
+  the first source that populates optional `reasoningEffort` (see
+  [ADR 0004](0004-prompt-log-schema-and-versioning.md), Amendments 2026-12-28).

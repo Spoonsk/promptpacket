@@ -56,16 +56,18 @@ func isSafeCopilotSessionID(id string) bool {
 }
 
 // loadCopilotTurnReasoning reads a Copilot CLI session events stream
-// read-only and returns decoded reasoningText per turn, concatenated in event
-// order for turns newer than afterTurn. A missing file is normal (reasoning is
-// optional); unreadable/oversized files return a value-free warning and no
-// reasoning. The stream's user.message events delimit turns (matching the
-// session-store turns rows in order); assistant.message events carry a
-// per-assistant-step turnId that resets for each user message, so it is not
-// the session-store turn_index. If the events stream's user-message count does
-// not match expectedTurns, the turn association is ambiguous and all
-// reasoning for the session is omitted.
-func loadCopilotTurnReasoning(ctx context.Context, eventsPath string, afterTurn int, expectedTurns int) (map[int]string, string, error) {
+// read-only and returns decoded reasoningText keyed by the session-store
+// turn_index, concatenated in event order for each user turn. A missing file
+// is normal (reasoning is optional); unreadable/oversized files return a
+// value-free warning and no reasoning. The stream's user.message events delimit
+// turns positionally in the session store's ordered turn list (matching the
+// rows of `turns` ordered by turn_index, which may be sparse/non-zero-based);
+// assistant.message events carry a per-assistant-step turnId that resets for
+// each user message, so it is not the session-store turn_index. If the events
+// stream's user-message count does not match len(turnIndices), the turn
+// association is ambiguous and all reasoning for the session is omitted
+// rather than shifted to the wrong turn.
+func loadCopilotTurnReasoning(ctx context.Context, eventsPath string, turnIndices []int) (map[int]string, string, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return nil, "", err
@@ -103,7 +105,7 @@ func loadCopilotTurnReasoning(ctx context.Context, eventsPath string, afterTurn 
 			userMessageIndex++
 			userMessageCount++
 		case "assistant.message":
-			if userMessageIndex < 0 || userMessageIndex <= afterTurn {
+			if userMessageIndex < 0 {
 				continue
 			}
 			text := strings.TrimSpace(ev.Data.ReasoningText)
@@ -119,15 +121,18 @@ func loadCopilotTurnReasoning(ctx context.Context, eventsPath string, afterTurn 
 			perTurn[userMessageIndex] = append(list, text)
 		}
 	}
-	if expectedTurns >= 0 && userMessageCount != expectedTurns {
+	if userMessageCount != len(turnIndices) {
 		return nil, "copilot-cli: session-state events turn count does not match the session store; reasoning tails omitted for that session", nil
 	}
 	if len(perTurn) == 0 {
 		return nil, "", nil
 	}
 	out := make(map[int]string, len(perTurn))
-	for turn, parts := range perTurn {
-		out[turn] = strings.Join(parts, "\n\n")
+	for pos, parts := range perTurn {
+		if pos < 0 || pos >= len(turnIndices) {
+			return nil, "copilot-cli: session-state events turn mapping does not match the session store; reasoning tails omitted for that session", nil
+		}
+		out[turnIndices[pos]] = strings.Join(parts, "\n\n")
 	}
 	return out, "", nil
 }

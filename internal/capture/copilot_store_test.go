@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -401,5 +402,279 @@ func TestCopilotStoreMissingOverrideWarns(t *testing.T) {
 	}
 	if _, statErr := os.Stat(pending); statErr == nil {
 		t.Errorf("pending spool written when no prompts captured")
+	}
+}
+
+func TestCopilotStoreSparseOneBasedIndicesIncrementalAndNoFalseReset(t *testing.T) {
+	repo, common, pending := newCaptureRepo(t)
+	storeDir := t.TempDir()
+	dbPath := filepath.Join(storeDir, copilotStoreFilename)
+	db := openCopilotStoreFixture(t, dbPath)
+	defer db.Close()
+	insertCopilotStoreSession(t, db, "store-sparse", repo.Root, "2026-12-29T01:40:00Z")
+	for _, idx := range []int{1, 3, 5} {
+		insertCopilotStoreTurn(t, db, "store-sparse", idx, "Sparse prompt "+intToString(idx), "2026-12-29T01:3"+intToString(idx)+":00Z", "gpt-6-luna", "medium")
+	}
+	opts := testOptions(t, repo, common, pending)
+	setTestProviderLocations(&opts, filepath.Join(t.TempDir(), "no-opencode.db"), []string{emptyCopilotUserDataDir(t), copilotCLIExplicitPrefix + storeDir})
+	res, err := Sync(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("first sparse sync: %v warnings=%v", err, res.Warnings)
+	}
+	if res.CapturedEntries != 3 {
+		t.Fatalf("first sparse sync captured=%d, want 3; warnings=%v", res.CapturedEntries, res.Warnings)
+	}
+	entries := readPendingEntries(t, pending)
+	if len(entries) != 3 {
+		t.Fatalf("pending entries = %d", len(entries))
+	}
+	for _, e := range entries {
+		if e.Sequence < 2 || e.Sequence > 6 {
+			t.Errorf("sparse sequence = %d, want source turn_index+1 in 2..6", e.Sequence)
+		}
+	}
+	wm, _, wmErr := LoadWatermark(common)
+	if wmErr != nil {
+		t.Fatal(wmErr)
+	}
+	if st := wm.Conversations["copilot/store-sparse"]; st.LastEntryID != "turn-5" {
+		t.Errorf("watermark after sparse sync = %+v", st)
+	}
+
+	// Unchanged sparse store: no false cursor reset (last index 5 >= row count 3
+	// must not be treated as ahead) and no re-emission.
+	opts.PendingPath = filepath.Join(t.TempDir(), "pending-sparse-unchanged.json")
+	res2, err := Sync(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("unchanged sparse sync: %v", err)
+	}
+	if res2.CapturedEntries != 0 {
+		t.Fatalf("unchanged sparse sync captured=%d, want 0; warnings=%v", res2.CapturedEntries, res2.Warnings)
+	}
+	if joined := strings.Join(res2.Warnings, "\n"); strings.Contains(joined, "fewer turns than the watermark cursor") {
+		t.Errorf("false cursor reset on sparse indices: %q", joined)
+	}
+
+	// New gapped turn 7 emits only turn-7 and advances the cursor.
+	insertCopilotStoreTurn(t, db, "store-sparse", 7, "New sparse prompt", "2026-12-29T01:47:00Z", "gpt-6-luna", "low")
+	opts.PendingPath = filepath.Join(t.TempDir(), "pending-sparse-new.json")
+	res3, err := Sync(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("incremental sparse sync: %v", err)
+	}
+	if res3.CapturedEntries != 1 {
+		t.Fatalf("incremental sparse sync captured=%d, want 1; warnings=%v", res3.CapturedEntries, res3.Warnings)
+	}
+	inc := readPendingEntries(t, opts.PendingPath)
+	if len(inc) != 1 || inc[0].EntryID != "turn-7" || inc[0].Sequence != 8 {
+		t.Errorf("incremental sparse entries = %+v", inc)
+	}
+}
+
+func TestCopilotStoreEventsAlignToSparseTurnIndices(t *testing.T) {
+	repo, common, pending := newCaptureRepo(t)
+	storeDir := t.TempDir()
+	dbPath := filepath.Join(storeDir, copilotStoreFilename)
+	db := openCopilotStoreFixture(t, dbPath)
+	defer db.Close()
+	insertCopilotStoreSession(t, db, "store-sparse-events", repo.Root, "2026-12-29T01:45:00Z")
+	for _, idx := range []int{1, 3, 5} {
+		insertCopilotStoreTurn(t, db, "store-sparse-events", idx, "Prompt "+intToString(idx), "2026-12-29T01:3"+intToString(idx)+":00Z", "gpt-6-luna", "medium")
+	}
+	writeCopilotStoreEvents(t, storeDir, "store-sparse-events", []map[string]any{
+		{"type": "user.message", "data": map[string]any{"turnId": "0"}},
+		copilotReasoningEvent("assistant.message", "reasoning turn one"),
+		{"type": "user.message", "data": map[string]any{"turnId": "0"}},
+		copilotReasoningEvent("assistant.message", "reasoning turn three"),
+		{"type": "user.message", "data": map[string]any{"turnId": "0"}},
+		copilotReasoningEvent("assistant.message", "reasoning turn five"),
+	})
+	opts := testOptions(t, repo, common, pending)
+	opts.ReasoningTailLength = 180
+	setTestProviderLocations(&opts, filepath.Join(t.TempDir(), "no-opencode.db"), []string{emptyCopilotUserDataDir(t), copilotCLIExplicitPrefix + storeDir})
+	res, err := Sync(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("sync sparse events: %v warnings=%v", err, res.Warnings)
+	}
+	if res.CapturedEntries != 3 {
+		t.Fatalf("captured = %d, want 3; warnings=%v", res.CapturedEntries, res.Warnings)
+	}
+	entries := readPendingEntries(t, pending)
+	byID := map[string]string{}
+	for _, e := range entries {
+		byID[e.EntryID] = e.ReasoningTail
+	}
+	if byID["turn-1"] != "reasoning turn one" || byID["turn-3"] != "reasoning turn three" || byID["turn-5"] != "reasoning turn five" {
+		t.Errorf("sparse reasoning mapping = %#v", byID)
+	}
+	// Incremental: a new turn 7 with an appended fourth user turn maps to the
+	// right store index (events contain all four user messages).
+	insertCopilotStoreTurn(t, db, "store-sparse-events", 7, "Prompt 7", "2026-12-29T01:37:00Z", "gpt-6-luna", "low")
+	eventsPath := filepath.Join(storeDir, copilotSessionStateDirName, "store-sparse-events", copilotEventsFilename)
+	f, ferr := os.OpenFile(eventsPath, os.O_APPEND|os.O_WRONLY, 0o644)
+	if ferr != nil {
+		t.Fatal(ferr)
+	}
+	appendEv := []map[string]any{
+		{"type": "user.message", "data": map[string]any{"turnId": "0"}},
+		copilotReasoningEvent("assistant.message", "reasoning turn seven"),
+	}
+	for _, ev := range appendEv {
+		line, merr := json.Marshal(ev)
+		if merr != nil {
+			t.Fatal(merr)
+		}
+		if _, werr := f.Write(append(line, '\n')); werr != nil {
+			t.Fatal(werr)
+		}
+	}
+	if cerr := f.Close(); cerr != nil {
+		t.Fatal(cerr)
+	}
+	opts.PendingPath = filepath.Join(t.TempDir(), "pending-sparse-events-new.json")
+	res2, err := Sync(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("incremental sparse events sync: %v", err)
+	}
+	if res2.CapturedEntries != 1 {
+		t.Fatalf("incremental sparse events captured=%d, want 1; warnings=%v", res2.CapturedEntries, res2.Warnings)
+	}
+	inc := readPendingEntries(t, opts.PendingPath)
+	if len(inc) != 1 || inc[0].EntryID != "turn-7" || inc[0].ReasoningTail != "reasoning turn seven" {
+		t.Errorf("incremental sparse events entries = %+v", inc)
+	}
+}
+
+func TestCopilotEventsMismatchAndOversizedOmitReasoningWithWarning(t *testing.T) {
+	dir := t.TempDir()
+	eventsPath := filepath.Join(dir, copilotEventsFilename)
+	writeCopilotStoreEvents(t, dir, ".", []map[string]any{
+		{"type": "user.message", "data": map[string]any{"turnId": "0"}},
+		copilotReasoningEvent("assistant.message", "one"),
+		{"type": "user.message", "data": map[string]any{"turnId": "0"}},
+		copilotReasoningEvent("assistant.message", "two"),
+	})
+	// Move events.jsonl from session-state/./events.jsonl to dir/events.jsonl.
+	srcPath := filepath.Join(dir, copilotSessionStateDirName, ".", copilotEventsFilename)
+	if err := os.Rename(srcPath, eventsPath); err != nil {
+		t.Fatal(err)
+	}
+	got, warn, err := loadCopilotTurnReasoning(context.Background(), eventsPath, []int{1, 3, 5})
+	if err != nil {
+		t.Fatalf("mismatch load error: %v", err)
+	}
+	if got != nil {
+		t.Errorf("mismatch should omit reasoning, got %#v", got)
+	}
+	if !strings.Contains(warn, "does not match") {
+		t.Errorf("mismatch warning = %q", warn)
+	}
+
+	bigPath := filepath.Join(dir, "oversized-events.jsonl")
+	big, err := os.Create(bigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := big.Truncate(maxCopilotEventsFileBytes + 1); err != nil {
+		_ = big.Close()
+		t.Fatal(err)
+	}
+	if err := big.Close(); err != nil {
+		t.Fatal(err)
+	}
+	gotBig, warnBig, err := loadCopilotTurnReasoning(context.Background(), bigPath, []int{1})
+	if err != nil {
+		t.Fatalf("oversized load error: %v", err)
+	}
+	if gotBig != nil {
+		t.Errorf("oversized events should omit reasoning, got %#v", gotBig)
+	}
+	if !strings.Contains(warnBig, "exceeds bounded read size") {
+		t.Errorf("oversized warning = %q", warnBig)
+	}
+}
+
+func TestCopilotStoreMalformedTurnTimestampWarnsCountOnly(t *testing.T) {
+	repo, common, pending := newCaptureRepo(t)
+	storeDir := t.TempDir()
+	dbPath := filepath.Join(storeDir, copilotStoreFilename)
+	db := openCopilotStoreFixture(t, dbPath)
+	defer db.Close()
+	insertCopilotStoreSession(t, db, "store-malformed-ts", repo.Root, "2026-12-29T01:40:00Z")
+	malformedPrompt := "Malformed prompt text must not leak in warning"
+	insertCopilotStoreTurn(t, db, "store-malformed-ts", 0, malformedPrompt, "not-a-timestamp", "gpt-6-luna", "medium")
+	insertCopilotStoreTurn(t, db, "store-malformed-ts", 1, "Valid prompt", "2026-12-29T01:36:42Z", "gpt-6-luna", "medium")
+	opts := testOptions(t, repo, common, pending)
+	setTestProviderLocations(&opts, filepath.Join(t.TempDir(), "no-opencode.db"), []string{emptyCopilotUserDataDir(t), copilotCLIExplicitPrefix + storeDir})
+	res, err := Sync(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("sync malformed timestamp: %v warnings=%v", err, res.Warnings)
+	}
+	if res.CapturedEntries != 1 {
+		t.Fatalf("captured = %d, want 1 valid turn; warnings=%v", res.CapturedEntries, res.Warnings)
+	}
+	joined := strings.Join(res.Warnings, "\n")
+	if !strings.Contains(joined, "1 turn(s) with a malformed timestamp") {
+		t.Errorf("malformed timestamp warning missing count: %q", joined)
+	}
+	if strings.Contains(joined, malformedPrompt) {
+		t.Errorf("malformed timestamp warning leaked prompt text: %q", joined)
+	}
+	entries := readPendingEntries(t, pending)
+	if len(entries) != 1 || entries[0].EntryID != "turn-1" {
+		t.Errorf("entries = %+v", entries)
+	}
+}
+
+func TestCopilotStoreLocalConfigDiscoveryWithoutExplicitPrefix(t *testing.T) {
+	repo, common, pending := newCaptureRepo(t)
+	storeDir := t.TempDir()
+	dbPath := filepath.Join(storeDir, copilotStoreFilename)
+	db := openCopilotStoreFixture(t, dbPath)
+	defer db.Close()
+	insertCopilotStoreSession(t, db, "store-local-config", repo.Root, "2026-12-29T01:40:00Z")
+	insertCopilotStoreTurn(t, db, "store-local-config", 0, "Local config prompt", "2026-12-29T01:34:19Z", "gpt-6-luna", "medium")
+	setConfig := exec.Command("git", "config", "--local", CopilotCLIUserDataDirConfigKey, storeDir)
+	setConfig.Dir = repo.Root
+	if out, err := setConfig.CombinedOutput(); err != nil {
+		t.Fatalf("git config local: %v\n%s", err, out)
+	}
+	opts := testOptions(t, repo, common, pending)
+	// Only the legacy VS Code location is explicit; the Copilot CLI store comes
+	// solely from the local git config key without any explicit copilotcli: prefix.
+	setTestProviderLocations(&opts, filepath.Join(t.TempDir(), "no-opencode.db"), []string{emptyCopilotUserDataDir(t)})
+	res, err := Sync(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("sync local config discovery: %v warnings=%v", err, res.Warnings)
+	}
+	if res.CapturedEntries != 1 {
+		t.Fatalf("captured = %d, want 1 via local config; warnings=%v", res.CapturedEntries, res.Warnings)
+	}
+	entries := readPendingEntries(t, pending)
+	if len(entries) != 1 || entries[0].Conversation.ID != "store-local-config" || entries[0].EntryID != "turn-0" {
+		t.Errorf("entries = %+v", entries)
+	}
+}
+
+func TestCopilotStoreRemoteContainerMissingDefaultWarns(t *testing.T) {
+	repo, common, pending := newCaptureRepo(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("APPDATA", filepath.Join(home, "appdata"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
+	t.Setenv("REMOTE_CONTAINERS", "1")
+	opts := testOptions(t, repo, common, pending)
+	// No explicit Copilot CLI location; default ~/.copilot store is absent.
+	setTestProviderLocations(&opts, filepath.Join(t.TempDir(), "no-opencode.db"), nil)
+	res, err := Sync(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("sync remote missing store: %v", err)
+	}
+	joined := strings.Join(res.Warnings, "\n")
+	if !strings.Contains(joined, "copilotcli: Copilot CLI session store is not visible in this Remote-SSH/dev-container environment") ||
+		!strings.Contains(joined, CopilotCLIUserDataDirConfigKey) ||
+		!strings.Contains(joined, "missing log for this source") {
+		t.Errorf("missing Remote-SSH/dev-container store warning: %q", joined)
 	}
 }

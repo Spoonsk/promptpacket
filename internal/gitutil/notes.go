@@ -77,7 +77,8 @@ func (r Repo) WriteNote(ref, commit string, body []byte) error {
 	return r.WriteNoteContext(context.Background(), ref, commit, body)
 }
 
-// WriteNoteContext is WriteNote with cancellation.
+// WriteNoteContext is WriteNote with cancellation. It replaces any existing
+// note (git notes add -f) for the transport's concatenate-on-attach path.
 func (r Repo) WriteNoteContext(ctx context.Context, ref, commit string, body []byte) error {
 	if len(body) == 0 {
 		return errors.New("refusing to write an empty note body")
@@ -88,4 +89,31 @@ func (r Repo) WriteNoteContext(ctx context.Context, ref, commit string, body []b
 	}
 	_ = stderr
 	return nil
+}
+
+// AddNoteContext adds a note for commit under ref without -f, so an existing
+// note is never overwritten. Callers that need preserve-existing semantics
+// (backfill) use this instead of WriteNoteContext; a note that appeared
+// between a prior read and this write makes git refuse the add.
+func (r Repo) AddNoteContext(ctx context.Context, ref, commit string, body []byte) error {
+	if len(body) == 0 {
+		return errors.New("refusing to write an empty note body")
+	}
+	_, stderr, err := r.RunInputContext(ctx, body, "notes", "--ref="+ref, "add", "-F", "-", commit)
+	if err != nil {
+		return fmt.Errorf("git notes add failed: %w", err)
+	}
+	_ = stderr
+	return nil
+}
+
+// IsNoteExistsError reports whether a git notes add failure was caused by an
+// existing note (non-force add refused rather than the note being replaced).
+func IsNoteExistsError(err error) bool {
+	var ce *CommandError
+	if !errors.As(err, &ce) {
+		return false
+	}
+	msg := strings.ToLower(ce.Stderr)
+	return strings.Contains(msg, "existing notes") || strings.Contains(msg, "already exists")
 }

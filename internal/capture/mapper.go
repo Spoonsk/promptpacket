@@ -43,9 +43,28 @@ func boundedReasoningSuffix(raw string, tailLength int) string {
 	if limit < 1024 {
 		limit = 1024
 	}
-	runes := []rune(raw)
-	if len(runes) <= limit {
+	// Slice a UTF-8-safe byte tail before converting to runes: full reasoning
+	// can be many megabytes (session-state events are capped at 64 MiB), and
+	// converting the whole string to []rune would allocate multiples of it.
+	// The last limit runes occupy at most limit*utf8.UTFMax bytes.
+	if len(raw) <= limit {
 		return raw
+	}
+	maxTailBytes := limit * utf8.UTFMax
+	tail := raw
+	if len(raw) > maxTailBytes {
+		tail = raw[len(raw)-maxTailBytes:]
+		// Drop any continuation bytes from a rune cut by the byte boundary.
+		for len(tail) > 0 && !utf8.RuneStart(tail[0]) {
+			tail = tail[1:]
+		}
+	}
+	if len(tail) <= limit {
+		return tail
+	}
+	runes := []rune(tail)
+	if len(runes) <= limit {
+		return tail
 	}
 	return string(runes[len(runes)-limit:])
 }

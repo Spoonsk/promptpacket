@@ -135,6 +135,11 @@ for known-format detection). Explicitly:
   any binary/non-text field and record that images are not captured. This
   closes the image-policy open item from the capture evaluation
   (`docs/capture-evaluation.md` §13) without changing the never-store-raw rule.
+  (`reasoningEffort` was absent from the OpenCode and legacy VS Code Copilot
+  sources checked here; the second Copilot CLI session-store source in
+  [ADR 0015](0015-copilot-cli-session-store-and-backfill.md) populates it from
+  `assistant_usage_events.reasoning_effort`, recorded in the ADR 0004
+  amendment dated 2026-12-28.)
 - **Dependency shape:** prefer an in-process Go module dependency or vendored
   pinned subset (exact version in `go.mod`/`go.sum`/vendor, deliberate upgrades
   through reviewed PRs gated by field/contract tests) so the single static

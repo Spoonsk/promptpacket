@@ -173,6 +173,10 @@ func discoverCopilotStoreLocations(ctx context.Context, pOpts ProviderOptions) c
 		d.warnings = append(d.warnings, "configured Copilot CLI session-store path ("+CopilotCLIUserDataDirConfigKey+") is missing or unreadable: "+missing+" (missing log for this source)")
 		d.fixes = append(d.fixes, "Mount the host Copilot CLI state directory and set local config: git config --local --add "+CopilotCLIUserDataDirConfigKey+" <directory containing session-store.db>")
 	}
+	if len(d.dbs) == 0 && !d.overrideConfigured && !hasExplicitList && appLooksRemoteContainer() {
+		d.warnings = append(d.warnings, "copilotcli: Copilot CLI session store is not visible in this Remote-SSH/dev-container environment; mount the host Copilot CLI state directory (containing session-store.db) and set "+CopilotCLIUserDataDirConfigKey+" to capture Copilot CLI sessions (missing log for this source)")
+		d.fixes = append(d.fixes, "Mount the host Copilot CLI state directory and set local config: git config --local --add "+CopilotCLIUserDataDirConfigKey+" <directory containing session-store.db>")
+	}
 	return d
 }
 
@@ -333,11 +337,14 @@ func captureCopilotStore(ctx context.Context, pOpts ProviderOptions) (ProviderRe
 				}
 			}
 			// Cheap metadata query before reading any prompt text: skip
-			// unchanged conversations and detect a shrunk/replaced store.
-			var turnCount, maxTurnInDB int
+			// unchanged conversations and detect a shrunk/replaced store. The
+			// cursor is a last-seen turn_index, not a row count, so compare it
+			// only against the maximum stored index (sparse/non-zero-based
+			// indices are valid source-order positions).
+			var maxTurnInDB int
 			if merr := db.QueryRowContext(ctx,
-				`SELECT count(*), IFNULL(max(turn_index), -1) FROM turns WHERE session_id = ?`, sess.id).
-				Scan(&turnCount, &maxTurnInDB); merr != nil {
+				`SELECT IFNULL(max(turn_index), -1) FROM turns WHERE session_id = ?`, sess.id).
+				Scan(&maxTurnInDB); merr != nil {
 				if ctx.Err() != nil {
 					_ = db.Close()
 					return res, ctx.Err()
@@ -350,7 +357,7 @@ func captureCopilotStore(ctx context.Context, pOpts ProviderOptions) (ProviderRe
 				continue
 			}
 			resetCursor := false
-			if prevLast >= 0 && (prevLast >= turnCount || prevLast > maxTurnInDB) {
+			if prevLast >= 0 && prevLast > maxTurnInDB {
 				resetCursor = true
 				prevLast = -1
 				res.Warnings = append(res.Warnings, "copilot-cli: Copilot CLI session store has fewer turns than the watermark cursor (store truncated or replaced); reprocessing conversation safely (at-least-once; transport deduplicates)")
@@ -459,15 +466,42 @@ func captureCopilotStore(ctx context.Context, pOpts ProviderOptions) (ProviderRe
 
 			var turnReasoning map[int]string
 			if eventsPath, ok := copilotSessionEventsPath(dbPath, sess.id); ok {
-				reasoning, rwarn, rerr := loadCopilotTurnReasoning(ctx, eventsPath, prevLast, turnCount)
-				if rerr != nil {
-					_ = db.Close()
-					return res, rerr
+				// Map session-state user-message positions to the store's actual
+				// ordered turn_index values (which may be sparse or non-zero-based)
+				// so reasoning is never attached to the wrong turn.
+				var storeTurnIndices []int
+				iq, ierr := db.QueryContext(ctx,
+					`SELECT turn_index FROM turns WHERE session_id = ? ORDER BY turn_index`, sess.id)
+				if ierr != nil {
+					if ctx.Err() != nil {
+						_ = db.Close()
+						return res, ctx.Err()
+					}
+					res.Warnings = append(res.Warnings, "copilot session store turn order query failed for a session; reasoning tails omitted for that session")
+				} else {
+					for iq.Next() {
+						var idx int
+						if scanErr := iq.Scan(&idx); scanErr == nil {
+							storeTurnIndices = append(storeTurnIndices, idx)
+						}
+					}
+					if ierr := iq.Err(); ierr != nil {
+						res.Warnings = append(res.Warnings, "copilot session store turn order read failed for a session; reasoning tails omitted for that session")
+						storeTurnIndices = nil
+					}
+					iq.Close()
 				}
-				if rwarn != "" {
-					res.Warnings = append(res.Warnings, rwarn)
+				if len(storeTurnIndices) > 0 {
+					reasoning, rwarn, rerr := loadCopilotTurnReasoning(ctx, eventsPath, storeTurnIndices)
+					if rerr != nil {
+						_ = db.Close()
+						return res, rerr
+					}
+					if rwarn != "" {
+						res.Warnings = append(res.Warnings, rwarn)
+					}
+					turnReasoning = reasoning
 				}
-				turnReasoning = reasoning
 			}
 
 			models := map[int]string{}
@@ -516,13 +550,16 @@ func captureCopilotStore(ctx context.Context, pOpts ProviderOptions) (ProviderRe
 			if cwd != "" {
 				session.WorkspaceRoots = []string{cwd}
 			}
+			malformedTurns := 0
 			for _, t := range turns {
 				if t.index <= prevLast {
 					continue
 				}
 				ts, perr := time.Parse(time.RFC3339Nano, strings.TrimSpace(t.ts))
 				if perr != nil {
-					// Invalid timestamp: advance the cursor but do not emit.
+					// Malformed timestamp: do not emit the prompt, but warn
+					// value-free with a count instead of silently losing it.
+					malformedTurns++
 					continue
 				}
 				var changed, hints []string
@@ -558,6 +595,9 @@ func captureCopilotStore(ctx context.Context, pOpts ProviderOptions) (ProviderRe
 					PromptOrigin:    PromptOriginHuman,
 				}
 				session.Prompts = append(session.Prompts, rec)
+			}
+			if malformedTurns > 0 {
+				res.Warnings = append(res.Warnings, fmt.Sprintf("copilot-cli: Copilot CLI session store had %d turn(s) with a malformed timestamp that were skipped (no prompt captured for those turns)", malformedTurns))
 			}
 			res.Info.ScannedCount++
 			cursorJSON, _ := json.Marshal(copilotStoreCursor{Store: "copilotcli", LastTurnIndex: maxTurn})

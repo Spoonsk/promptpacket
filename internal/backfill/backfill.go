@@ -102,10 +102,36 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		return res, nil
 	}
 	baseTime := time.Time{}
-	if firstParent := firstParentOf(ctx, opts.Repo, commits[0].sha); firstParent != "" {
-		if t, terr := commitTime(ctx, opts.Repo, firstParent); terr == nil {
-			baseTime = t
+	first := commits[0]
+	if len(first.parents) > 0 {
+		// A range base with a parent uses the parent commit time as the lower
+		// bound. If the parent object/time is unreadable (for example a shallow
+		// clone with a missing parent), fail loudly rather than silently
+		// treating the range as root and applying an unbounded time window.
+		parent := first.parents[0]
+		t, terr := commitTime(ctx, opts.Repo, parent)
+		if terr != nil {
+			return res, fmt.Errorf("could not read parent commit time for range base %s (shallow clone or missing parent object?); refusing an unbounded backfill window", shortSHA(first.sha))
 		}
+		baseTime = t
+	} else {
+		// A shallow boundary commit is grafted by git so %P looks empty even
+		// though the raw commit object has a parent; distinguish that from a
+		// true root commit so a shallow clone does not open an unbounded window.
+		hasRawParent, rerr := commitHasRawParent(ctx, opts.Repo, first.sha)
+		if rerr != nil {
+			return res, fmt.Errorf("could not inspect range base commit %s: value-free parent lookup failed", shortSHA(first.sha))
+		}
+		if hasRawParent {
+			return res, fmt.Errorf("could not read parent commit time for range base %s (shallow clone or missing parent object?); refusing an unbounded backfill window", shortSHA(first.sha))
+		}
+	}
+	if commitsOutOfOrder(commits) {
+		// git rev-list --reverse is topology order, not guaranteed to be
+		// committer-timestamp order. Timestamp windows require ascending times,
+		// so sort chronologically (stable tie-break keeps rev-list order).
+		sort.SliceStable(commits, func(i, j int) bool { return commits[i].time.Before(commits[j].time) })
+		res.Warnings = append(res.Warnings, "backfill: commits in range were not in chronological committer-timestamp order; sorted chronologically for timestamp-window assignment")
 	}
 
 	scan, err := capture.FullScan(ctx, capture.Options{
@@ -128,13 +154,18 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	res.Warnings = append(res.Warnings, exclusionWarnings...)
 
 	entries := make([]timedEntry, 0, len(scan.Entries))
+	malformedEntryTimes := 0
 	for _, e := range scan.Entries {
 		ts, perr := time.Parse(time.RFC3339Nano, e.Timestamp)
 		if perr != nil {
 			res.EntriesSkipped++
+			malformedEntryTimes++
 			continue
 		}
 		entries = append(entries, timedEntry{entry: e, ts: ts.UTC()})
+	}
+	if malformedEntryTimes > 0 {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("backfill: %d scanned entry(ies) had a malformed timestamp and were skipped", malformedEntryTimes))
 	}
 	sort.SliceStable(entries, func(i, j int) bool {
 		if !entries[i].ts.Equal(entries[j].ts) {
@@ -161,6 +192,13 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 			// pending prompts for the next ordinary commit.
 			continue
 		}
+		_, noteExists, nerr := opts.Repo.ReadNoteContext(ctx, logschema.NoteRef, c.sha)
+		if nerr != nil {
+			return res, fmt.Errorf("could not read existing prompt log note for %s: %v", shortSHA(c.sha), nerr)
+		}
+		if noteExists {
+			res.CommitsAlreadyLogged++
+		}
 		var bucket []timedEntry
 		next := make([]timedEntry, 0, len(remaining))
 		for _, te := range remaining {
@@ -177,18 +215,12 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 			next = append(next, te)
 		}
 		remaining = next
+		lowerBound = c.time
 		if len(bucket) == 0 {
-			lowerBound = c.time
 			continue
 		}
-		_, noteExists, nerr := opts.Repo.ReadNoteContext(ctx, logschema.NoteRef, c.sha)
-		if nerr != nil {
-			return res, fmt.Errorf("could not read existing prompt log note for %s: %v", shortSHA(c.sha), nerr)
-		}
 		if noteExists {
-			res.CommitsAlreadyLogged++
 			res.EntriesSkipped += len(bucket)
-			lowerBound = c.time
 			continue
 		}
 		kept := make([]logschema.Entry, 0, len(bucket))
@@ -204,7 +236,6 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 			}
 			kept = append(kept, e)
 		}
-		lowerBound = c.time
 		if len(kept) == 0 {
 			continue
 		}
@@ -212,12 +243,34 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		if aerr != nil {
 			return res, fmt.Errorf("could not attribute branches for %s: %v", shortSHA(c.sha), aerr)
 		}
+		// Run the same transport defensive redaction/normalization pass as the
+		// live attach path (built-in + additive repo/org/local rule sets) so a
+		// capture-layer redaction gap cannot land raw text in a note via backfill.
+		normalized, redactionSummary, nerr := transport.NormalizeEntriesWithRulesContext(ctx, attributed, opts.RuleSets...)
+		if nerr != nil {
+			return res, fmt.Errorf("could not defensively redact prompt log entries for %s: %v", shortSHA(c.sha), nerr)
+		}
+		if redactionSummary != "" {
+			res.Warnings = append(res.Warnings, "backfill transport redaction replaced sensitive text in entries before storing ("+redactionSummary+"); capture should have redacted already")
+		}
+		attributed = normalized
+		if len(attributed) == 0 {
+			continue
+		}
 		body, eerr := logschema.EncodeContainer(attributed)
 		if eerr != nil {
 			return res, fmt.Errorf("could not encode prompt log for %s: %v", shortSHA(c.sha), eerr)
 		}
 		if !opts.DryRun {
-			if werr := opts.Repo.WriteNoteContext(ctx, logschema.NoteRef, c.sha, body); werr != nil {
+			if werr := opts.Repo.AddNoteContext(ctx, logschema.NoteRef, c.sha, body); werr != nil {
+				if gitutil.IsNoteExistsError(werr) {
+					// A note appeared concurrently after the read; the non-force
+					// add refused and never overwrote it.
+					res.CommitsAlreadyLogged++
+					res.EntriesSkipped += len(attributed)
+					res.Warnings = append(res.Warnings, "a prompt log note appeared on "+shortSHA(c.sha)+" during backfill; existing note preserved and entries skipped")
+					continue
+				}
 				return res, fmt.Errorf("could not write prompt log note for %s: %v", shortSHA(c.sha), werr)
 			}
 		}
@@ -248,7 +301,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 				remote = "origin"
 			}
 			if strings.HasPrefix(remote, "-") || remote == "" || strings.ContainsAny(remote, " \t\r\n") {
-				return res, fmt.Errorf("invalid remote name %q", remote)
+				return res, fmt.Errorf("invalid remote name (must be a configured git remote name)")
 			}
 			exists, xerr := opts.Repo.NotesRefExistsContext(ctx, logschema.NoteRef)
 			if xerr != nil {
@@ -261,7 +314,9 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 			// pre-push notes helper (which would push the same ref itself).
 			extraEnv := []string{"PROMPTPACKET_PRE_PUSH_ACTIVE=1", "GIT_TERMINAL_PROMPT=0"}
 			if _, _, perr := opts.Repo.RunWithEnv(extraEnv, "push", "--no-verify", remote, logschema.NoteRef+":"+logschema.NoteRef); perr != nil {
-				return res, fmt.Errorf("could not push %s to %s: %v", logschema.NoteRef, remote, perr)
+				// Value-free: never echo the remote argument (it can be a URL
+				// containing credentials) or git's Args/stderr.
+				return res, fmt.Errorf("could not push %s to the selected remote: git push failed (exit code %d)", logschema.NoteRef, gitutil.ExitCode(perr))
 			}
 			res.Pushed = true
 			res.PushRemote = remote
@@ -316,16 +371,33 @@ func resolveCommits(ctx context.Context, r gitutil.Repo, spec string) ([]commitI
 	return out, nil
 }
 
-func firstParentOf(ctx context.Context, r gitutil.Repo, sha string) string {
-	line, err := r.RunStringContext(ctx, "show", "-s", "--format=%P", sha)
+func commitsOutOfOrder(commits []commitInfo) bool {
+	for i := 0; i+1 < len(commits); i++ {
+		if commits[i].time.After(commits[i+1].time) {
+			return true
+		}
+	}
+	return false
+}
+
+// commitHasRawParent inspects the raw commit object header (bypassing git's
+// shallow grafts, where %P can look empty for a boundary commit). It is only
+// consulted when git reports no parents, to tell a true root commit apart from
+// a missing/shallow parent object.
+func commitHasRawParent(ctx context.Context, r gitutil.Repo, sha string) (bool, error) {
+	out, err := r.RunStringContext(ctx, "cat-file", "commit", sha)
 	if err != nil {
-		return ""
+		return false, err
 	}
-	fields := strings.Fields(line)
-	if len(fields) == 0 {
-		return ""
+	for _, line := range strings.Split(out, "\n") {
+		if line == "" {
+			break
+		}
+		if strings.HasPrefix(line, "parent ") {
+			return true, nil
+		}
 	}
-	return fields[0]
+	return false, nil
 }
 
 func commitTime(ctx context.Context, r gitutil.Repo, sha string) (time.Time, error) {

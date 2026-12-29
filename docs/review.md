@@ -52,7 +52,9 @@ the extractor:
   `(unresolved)` marker and show their raw id in place of a display name
   (for example `copilot/auto (unresolved)`). If a `reasoningEffort` value is
   present it is rendered in parentheses (for example `Claude Sonnet 4.5 (high)`);
-  `reasoningEffort` is absent in v1 per schema D3 and absence renders no
+  `reasoningEffort` is optional and populated only when a source exposes a
+  dedicated authoritative effort value (for example the Copilot CLI session
+  store's `assistant_usage_events.reasoning_effort` column); absence renders no
   placeholder — effort is never inferred from the model name or a variant.
 - **Reasoning tail** — optional column shown only when at least one entry
   carries `reasoningTail`; missing tails are not an error.

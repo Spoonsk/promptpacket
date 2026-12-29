@@ -224,8 +224,9 @@ config, review skill and redaction-layer/org-policy validation and pinning;
 `config` shows effective settings and source layers; `doctor` runs read-only
 diagnostics with safe reversible `--fix` repairs and live capture checks;
 `capture` reads hook-time OpenCode/Copilot sessions into the redacted pending
-spool; `redact` redacts stdin; `rules` validates/tests rules files; and
-`extract`, `review-table` and `hook` are implemented.
+spool; `backfill` reconstructs missing prompt-log notes for existing commits
+from local sessions; `redact` redacts stdin; `rules` validates/tests rules
+files; and `extract`, `review-table` and `hook` are implemented.
 
 ### CI and release workflow
 

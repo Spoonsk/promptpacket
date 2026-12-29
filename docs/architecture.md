@@ -24,8 +24,10 @@ git-notes transport and commit-path contract; 0006 advisory review and
 skill/pipeline split; 0007 layered configuration and org policy; 0008 privacy,
 visibility and network boundary; 0009 product versioning and release process;
 0010 notes retention; 0011 strict parsing and value-free diagnostics; 0012
-testing and canary strategy; 0013 init and doctor trust boundaries. Topic
-sections below link the relevant ADR and retain the detailed mechanics.
+testing and canary strategy; 0013 init and doctor trust boundaries; 0014
+PromptPacket product identity and rename; 0015 Copilot CLI session-store
+capture and backfill. Topic sections below link the relevant ADR and retain the
+detailed mechanics.
 [`docs/adr/README.md`](adr/README.md) lists triggers for when a change must add
 or amend an ADR in the same PR.
 
@@ -81,9 +83,10 @@ vendored. Providers are registered behind an internal `Provider` interface
 (`Name`/`Capture`/`Inspect`) with opaque JSON cursor/identity state in the
 watermark, so adding or replacing a provider does not change shared
 sync/watermark/doctor/CLI logic; Copilot session/workspace reads and Copilot
-CLI events reads are byte-bounded, OpenCode SQLite queries are bounded by query
-context/busy timeout/incremental cursors, and Windows UNC/device paths are
-rejected before filesystem access.
+CLI events reads are byte-bounded, OpenCode and Copilot CLI SQLite queries are
+bounded by query context/busy timeout/incremental cursors (and an unchanged
+Copilot CLI store is skipped by file identity), and Windows UNC/device paths
+are rejected before filesystem access.
 
 **What counts as a prompt:** anything a human types in — initial requests, follow-ups, corrections, retries. Prompts from the same conversation stay grouped together, because the conversational chain is the context: a follow-up like "you used the wrong database" only makes sense after the prompt that pointed at a server and asked the agent to find the database.
 

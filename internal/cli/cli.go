@@ -1351,6 +1351,7 @@ func runReviewTable(args []string, stdout, stderr io.Writer) int {
 		criteria      string
 		criteriaFile  string
 		verdictRaw    string
+		verdictGiven  bool
 		criteriaGiven bool
 		jsonOutput    bool
 		tableOnly     bool
@@ -1401,8 +1402,10 @@ func runReviewTable(args []string, stdout, stderr io.Writer) int {
 			}
 			i++
 			verdictRaw = args[i]
+			verdictGiven = true
 		case strings.HasPrefix(arg, "--verdict="):
 			verdictRaw = strings.TrimPrefix(arg, "--verdict=")
+			verdictGiven = true
 		case strings.HasPrefix(arg, "-"):
 			fmt.Fprintf(stderr, "%s review-table: unknown flag %q\n", binaryName, arg)
 			return 2
@@ -1418,7 +1421,7 @@ func runReviewTable(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "%s review-table: missing commit range\nRun %q for usage.\n", binaryName, binaryName+" review-table --help")
 		return 2
 	}
-	if tableOnly && (criteriaGiven || criteriaFile != "" || verdictRaw != "" || jsonOutput) {
+	if tableOnly && (criteriaGiven || criteriaFile != "" || verdictGiven || jsonOutput) {
 		fmt.Fprintf(stderr, "%s review-table: --table-only cannot be combined with --criteria, --criteria-file, --verdict or --json\n", binaryName)
 		return 2
 	}

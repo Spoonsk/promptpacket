@@ -73,6 +73,20 @@ Copilot spec says every claim is backed by the shipped parser and captured
 data); this survey did not open live native session files or databases or run
 a live agent.
 
+**Second Copilot source (added 2026-12-28, [ADR 0015](adr/0015-copilot-cli-session-store-and-backfill.md)):**
+newer VS Code Copilot agent-host sessions are stored in the Copilot CLI
+session store (`~/.copilot/session-store.db`: SQLite tables `sessions`,
+`turns`, `session_files`, `assistant_usage_events`) rather than legacy
+`workspaceStorage/chatSessions`, with sibling
+`session-state/<session-id>/events.jsonl` carrying decoded
+`assistant.message.reasoningText`. The `copilot` provider reads turns as
+`copilot`-sourced conversations: `user_message` prompt text (redacted before
+storage), turn `timestamp` (completion time), model (`assistant_usage_events.model`),
+dedicated `reasoningEffort` (`assistant_usage_events.reasoning_effort`), per-turn
+file evidence (`session_files`) and optional redacted `reasoningTail` from the
+session-state events (never `turns.assistant_response`; opaque/encrypted
+reasoning ignored). Token `usage` and `outcomes` stay absent.
+
 Every cell below is backed by [E], [S], [SC], [SO], [SL], [W] or [C] unless
 marked **unverified**. This survey did not exercise a live IDE, a live Claude
 Code install, or a live OpenCode database.
@@ -163,7 +177,7 @@ representation is D8; per-field population rules are below.
 
 | Field | Shape | Population rule | Where it comes from |
 | --- | --- | --- | --- |
-| `reasoningEffort` | string | Only when a source exposes a dedicated effort value; never inferred from model name/variant. Currently absent everywhere checked (D3, decided: stays absent until a source exposes it). | None yet found |
+| `reasoningEffort` | string | Only when a source exposes a dedicated effort value; never inferred from model name/variant. Populated from Copilot CLI `assistant_usage_events.reasoning_effort` (2026-12-28, ADR 0015 / ADR 0004 amendment); absent for sources that do not expose effort (D3, originally "absent until a source exposes it"). | Copilot CLI session store `assistant_usage_events.reasoning_effort` |
 | `reasoningTail` | string | Last ~180 characters (configurable, config key proposed; default 180) of the reasoning text, **redacted in memory first, then truncated**, never storing full reasoning or raw reasoning. Populated only when the source exposes non-empty decoded reasoning text cheaply; absent when reasoning is encrypted-only or only an opaque blob exists (D4, approved). | SpecStory `thinking` parts; native OpenCode reasoning text; Claude Code thinking blocks |
 | `messageModels` | array of model objects | Per-message/per-step assistant model sequence in response order when the source exposes it; each element has the same shape as core `model` (`name`, always-written `rawId`, optional `version`/`unresolved`). Records mid-turn/mid-session model switches; `model` stays the first responding model for display (D2, decided 2026-12-27). | SpecStory per-message model; OpenCode per-step/model-switched; VS Code per-request `modelId`; Claude `message.model` |
 | `filesChanged` | array of strings | Repo-relative paths of files written/edited/deleted in response to the prompt, when cheaply derivable from write/edit tool data or an explicit list; reads/existing `pathHints` alone do not qualify. Semantics/session fallback decided in D5. | Entire `FilesTouched` (session-level), OpenCode edit tool metadata, VS Code edit ops, Claude tool calls, SpecStory tool/path-hint aggregation |
@@ -363,18 +377,24 @@ versioning choices were approved 2026-12-26 (see §6 and V1 below).
   a future optional field (do not silently pick without this decision).
 - **Decision (2026-12-27):** record model per message/step because models can switch partway through a session or response. `model` remains the first responding model for display and `messageModels` retains the ordered per-message sequence when exposed; mid-turn switches are recorded now, not deferred.
 
-### D3 — Reasoning effort is absent everywhere
+### D3 — Reasoning effort (absent until a source exposes an authoritative value)
 
 - **Sources:** no dedicated effort field in SpecStory `SessionData`, Entire
   metadata, the OpenCode record model (only a provider-specific `variant`), VS
   Code types/format doc, or the Claude parser. Effort is optional and currently
-  cannot be populated.
+  cannot be populated from those sources.
 - **Disagreement/gap:** whether to leave the optional field permanently absent
   for now, or reinterpret `model.variant`/model id suffixes as effort.
 - **Recommendation:** leave `reasoningEffort` absent until a source exposes an
   authoritative value; do not synthesize effort from model names or `variant`;
   keep the field reserved and absent (never blocking).
 - **Decision (2026-12-27):** approved as recommended. Keep `reasoningEffort` absent until a source exposes a dedicated authoritative value; no inference rule (including OpenCode `variant`).
+- **Update (2026-12-28, ADR 0015; ADR 0004 amendment):** the Copilot CLI
+  session store exposes a dedicated authoritative per-turn column,
+  `assistant_usage_events.reasoning_effort`, so the `copilot` provider now
+  populates optional `reasoningEffort` from that column. The no-inference rule
+  is unchanged (OpenCode `variant` is still not mapped), and sources without a
+  dedicated effort value still omit the field.
 
 ### D4 — Partial/encrypted reasoning and the reasoning tail
 
@@ -646,9 +666,24 @@ sessions in issue #50 (details in
   `session_message.data.content`; the vendored provider subset merges
   `session_part` parts when present and still accepts embedded `content` for
   older databases. `session_v2.directory` is matched case/slash-normalized on
-  Windows. `model.variant` is not mapped to `reasoningEffort` (D3 absent).
+  Windows. `model.variant` is not mapped to `reasoningEffort` (D3: never
+  inferred; Copilot CLI populates it from
+  `assistant_usage_events.reasoning_effort`, see the Copilot CLI note below).
   Encrypted-only reasoning has empty text and is omitted. Child sessions
   (`parent_id` set) are classified orchestrator and excluded by default.
+- **Copilot CLI session-store source (2026-12-28, ADR 0015):** the `copilot`
+  provider also reads `~/.copilot/session-store.db` read-only and maps `turns`
+  (`user_message`, `timestamp` as turn completion time, `sequence =
+  turn_index + 1`, `entryId = turn-<turn_index>`) with model and
+  `reasoningEffort` from `assistant_usage_events` and per-turn `filesChanged`
+  from `session_files`; `turns.assistant_response` is never read. Optional
+  `reasoningTail` comes from the sibling
+  `session-state/<session-id>/events.jsonl` decoded
+  `assistant.message.reasoningText` (user-message turns aligned to the store's
+  ordered `turn_index` values; mismatch/oversized files omit the tail with a
+  value-free warning), redacted then truncated. Sparse/1-based/gapped
+  `turn_index` values are valid source positions; the capture cursor compares
+  the last seen `turn_index` against the store maximum rather than row count.
 - **OpenCode reasoning size (contract note):** live long sessions held
   ~1.4M characters of reasoning; full reasoning redaction exceeded the hook
   time budget. For a positive `reasoningTailLength`, capture redacts a bounded
@@ -732,7 +767,9 @@ sessions in issue #50 (details in
   version `promptpacket-log/0.2` (2026-12-27, issue #25) adds branch
   attribution; readers accept `0.1` and `0.2` without warning.
 - Disagreement items D1–D12 are decided (2026-12-27): D1 approved; D2 per-message
-  model recording; D3 approved (absent until source); D4 approved; D5 approved;
+  model recording; D3 approved (absent until source; Copilot CLI session-store
+  `assistant_usage_events.reasoning_effort` source recorded 2026-12-28 via ADR
+  0015 and the ADR 0004 amendment); D4 approved; D5 approved;
   D6 approved (cost out v1); D7 approved (sequence primary); D8 approved; D9
   typed only when cheap, generic accepted; D10 top-level/human prompts default,
   configurable deeper levels; D11 user-typed natural-language prompts gold
