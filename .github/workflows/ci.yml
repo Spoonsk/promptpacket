@@ -96,3 +96,35 @@ jobs:
           name: promptpacket_${{ matrix.goos }}_${{ matrix.goarch }}
           path: dist/promptpacket_*
           if-no-files-found: error
+
+  npm-wrapper:
+    name: npm wrapper (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: Run npm wrapper tests
+        working-directory: npm
+        run: node --test
+
+      - name: Verify npm package packing (dry run)
+        working-directory: npm
+        run: npm pack --dry-run
+
+      - name: Check npm package staging (dry run)
+        run: node npm/scripts/publish.mjs --tag v0.2.0 --check-only

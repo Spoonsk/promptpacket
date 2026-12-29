@@ -132,6 +132,15 @@ Linux and Windows, no tight wall-clock failure), the redaction corpus report,
 and the canary script's local mock tests. Fork PRs need no secrets to run this
 gate.
 
+The `npm-wrapper` CI job additionally runs the npm thin-wrapper Node test suite
+(`node --test` in `npm/`, synthetic fake binaries/checksums plus injected
+`fetch`/`spawn` seams, no network, no real secrets), `npm pack --dry-run` and
+`node npm/scripts/publish.mjs --tag v0.2.0 --check-only` on Ubuntu and Windows
+(issue #44). CI never references npm credentials and never publishes; the Go
+setup in that job builds the synthetic fake test binary used by the wrapper
+forwarding e2e tests (if Go is absent locally, those tests skip and the unit
+tests still run).
+
 **Live canary — not a required PR check.**
 
 - Fork PRs do not receive secrets, so a secret-using canary cannot run there;
@@ -164,7 +173,14 @@ go test ./... -count=1
 go test ./internal/cli -run '^$' -bench '^BenchmarkCommitPath$' -benchtime=3x -v
 go run ./cmd/redaction-corpus
 gofmt -l .
+(cd npm && node --test)
+(cd npm && npm pack --dry-run)
+node npm/scripts/publish.mjs --tag v0.2.0 --check-only
 ```
+
+The npm wrapper tests are offline and use synthetic fake binaries/checksums;
+the publish script's `--check-only` mode stages and packs the package locally
+without credentials or a registry call.
 
 Python 3 is optional for local Go tests (`examples/` and `canary/` Python
 tests skip when no Python 3 is found); CI runners include Python 3 and run

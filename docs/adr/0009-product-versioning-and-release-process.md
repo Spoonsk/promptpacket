@@ -1,6 +1,6 @@
 # ADR 0009: Product versioning and release process
 
-Status: Accepted (2026-12-28)
+Status: Accepted (2026-12-28); amended (2026-12-29)
 
 ## Context
 
@@ -116,7 +116,72 @@ first live release were implemented in #47/#48/#49 with `v0.1.0` published
   `internal/version`, `cmd/release-tag`,
   `.github/workflows/release.yml`, `docs/release-process.md`,
   `README.md`.
+- Amendment (2026-12-29, issue #44): npm thin wrapper publish automation and
+  secret boundary recorded below; see [release-process.md](../release-process.md)
+  npm sections.
 - Related: [ADR 0001](0001-single-binary-core-thin-ecosystem-wrappers.md),
   [ADR 0004](0004-prompt-log-schema-and-versioning.md),
   [ADR 0006](0006-advisory-review-model-and-skill-pipeline-split.md),
   [ADR 0014](0014-promptpacket-product-identity-and-rename.md).
+
+## Amendments
+
+### 2026-12-29 — npm thin wrapper publish automation and secret boundary (issue #44)
+
+- **Publish trigger and location:** the npm package lives under `npm/` (package
+  and bin `promptpacket`, pure JS, no install scripts) and is published at the
+  exact distribution version (release tag minus leading `v`) by a
+  `publish-npm` job in `.github/workflows/release.yml` with `needs: release`,
+  so the GitHub Release (six binaries + `SHA256SUMS`) exists before the package
+  is published. The workflow remains tag-triggered (`push` of `v*` tags) and
+  adds `workflow_dispatch` with an explicit strict `tag` input so a maintainer
+  can re-run release/publish for an existing tag; both paths validate the tag
+  with the shared Go guardrail (`cmd/release-tag` / `internal/version`).
+  There is never a publish on pull requests or forks; the job carries the
+  same-repo guard (`github.repository == 'Spoonsk/promptpacket'`) and the PR
+  gate `.github/workflows/ci.yml` never references secrets or publishes.
+- **Version stamped at publish time:** consistent with "tag is the source of
+  truth; no version-bump commit", the checked-in `npm/package.json` carries the
+  development placeholder `0.0.0-dev`. `npm/scripts/publish.mjs` stages a copy
+  of the package, stamps the manifest version to the tag-minus-`v` distribution
+  version, verifies `npm pack --dry-run --json` contains exactly the package
+  files (including `README.md` and `LICENSE`, with `npm/LICENSE` checked equal
+  to the repository `LICENSE` modulo line endings), and publishes from the
+  staging copy. Staging rejects package-name/bin/license/private drift and a
+  non-placeholder manifest version that disagrees with the release.
+- **Credential boundary:**
+  - First publish uses the maintainer granular npm token stored as the
+    repository secret `NPM_TOKEN` (read/write/publish, all packages, ~390-day
+    expiry). The workflow passes it only as an env value to the publish script.
+    The script keeps the token out of argv and logs, writes a mode-0600
+    temporary npm userconfig containing only the `${NODE_AUTH_TOKEN}`
+    placeholder (never the token), supplies the token to `npm publish` via
+    child env only, and redacts the token from captured npm output/errors
+    before printing; tokens are never printed or committed.
+  - With neither `NPM_TOKEN` nor trusted publishing enabled, the job **skips
+    cleanly and loudly** (`NPM PUBLISH SKIPPED: ...`, exit 0) and publishes
+    nothing.
+  - **Trusted publishing (OIDC) migration:** once the package exists, configure
+    the npm trusted publisher (owner `Spoonsk`, repository `promptpacket`,
+    workflow filename `release.yml`), set repository variable
+    `NPM_TRUSTED_PUBLISHING=true` (the job requests `id-token: write`;
+    trusted publishing requires Node >= 22.14 and npm CLI >= 11.5.1, and the
+    script checks both and passes `--provenance`), verify an OIDC publish on a
+    new release version, then revoke/delete the npm token and delete the
+    `NPM_TOKEN` secret. When `NPM_TRUSTED_PUBLISHING=true`, the OIDC path takes
+    precedence over any token env. Token hygiene/secret-gate mirrors the canary
+    pattern (same-repo guard, env-only, skip-without-credentials).
+- **Existing version guard / immutability:** before staging, the script queries
+  the npm registry for `promptpacket@<version>`. If that exact version already
+  exists it verifies the reported version parity and skips without overwriting
+  (keeping an idempotent tag-workflow rerun green); a parity mismatch or
+  registry query failure fails closed. Existing published versions are never
+  overwritten.
+- **Dist-tags:** prerelease distribution versions (tag with a prerelease
+  suffix, e.g. `0.2.0-rc.1`) publish under the npm dist-tag `next`; stable
+  versions publish under `latest`.
+- **Live steps remain maintainer-only:** the first live publish, trusted
+  publisher configuration, OIDC verification release and token revocation/
+  rotation are maintainer-only and are not run by issue #44 automation tests;
+  documentation and verification checklist live in
+  [release-process.md](../release-process.md).

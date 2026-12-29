@@ -1,6 +1,6 @@
 # ADR 0008: Privacy, visibility, pollution exclusions and network boundary
 
-Status: Accepted (2026-12-28); amended (2026-12-28)
+Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-29)
 
 ## Context
 
@@ -152,3 +152,22 @@ consideration, ADR 0010).
   Evidence: issue #50; `internal/capture`; `internal/capture/specstory/NOTICE.md`;
   [capture-evaluation.md](../capture-evaluation.md) §15;
   [configuration.md](../configuration.md#security-floor-and-fixed-constants).
+
+### 2026-12-29 — npm thin wrapper first-run binary download (issue #44)
+
+- The npm thin wrapper adds one bounded, user-invoked network call site: on
+  first use for a package version and target (or when the per-user cache entry
+  is missing/corrupt) it downloads `SHA256SUMS` and the matching release binary
+  from the GitHub Release of the matching tag over HTTPS (`github.com`
+  redirecting to `objects.githubusercontent.com`), verifies the SHA-256
+  checksum before caching or executing, and caches the verified binary per user
+  outside the working tree (see the ADR 0001 amendment).
+- Requests send no prompt, repository, credential or telemetry data; only the
+  public release asset path is requested, which reveals the pinned version,
+  platform and architecture to GitHub as the download host. Cache hits and
+  offline-with-cache runs use the verified cache without network; offline
+  without a valid cache fails closed. `npm/README.md` and the README network
+  call-site table record this behavior.
+- Evidence: issue #44; `npm/`; [release-process.md](../release-process.md);
+  [ADR 0001](0001-single-binary-core-thin-ecosystem-wrappers.md) 2026-12-29
+  amendment.

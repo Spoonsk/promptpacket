@@ -5,18 +5,29 @@ release-tag / version guardrails. The tag-triggered workflow
 [`.github/workflows/release.yml`](../.github/workflows/release.yml) validates
 the tag with the shared Go guardrail (`cmd/release-tag` /
 `internal/version`), builds the six static binaries, writes `SHA256SUMS`, and
-creates the GitHub Release with auto-generated notes. The pre-rename
-**`v0.1.0`** release was cut and live-verified on 2026-12-28; PromptPacket
-releases start at **`v0.2.0`** (ADR 0014), and the checklist below is the
-procedure for cutting and verifying it. Publishing
-automation for the npm and pip wrappers is not set up yet and remains
-follow-up issues #44 and #45. The
+creates the GitHub Release with auto-generated notes. The npm thin wrapper
+package (`npm/`, issue #44) and its `publish-npm` release-workflow job are
+**implemented and locally/CI-verified** with synthetic fixtures and dry-run
+packaging (no live npm publish yet): the job publishes `promptpacket` at the
+tag-minus-`v` distribution version using the `NPM_TOKEN` secret or npm trusted
+publishing (OIDC), skips cleanly/loudly without credentials, and is tested
+offline on Ubuntu and Windows. The first live npm publish and the
+trusted-publisher UI migration are maintainer-only steps documented below. The
+pre-rename **`v0.1.0`** release was cut and live-verified on 2026-12-28;
+PromptPacket releases start at **`v0.2.0`** (ADR 0014), and the checklist below
+is the procedure for cutting and verifying it. The pip wrapper remains
+follow-up issue #45. The
 [cutting and verifying checklist](#cutting-and-verifying-a-release-checklist)
 remains the procedure for future releases. CI
 ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) continues to
 build, test and cross-compile artifacts onto workflow runs for PR/branch/tag
 pushes. Recorded in
-[ADR 0009](adr/0009-product-versioning-and-release-process.md).*
+[ADR 0009](adr/0009-product-versioning-and-release-process.md) and its
+2026-12-29 amendment; wrapper resolution in the
+[ADR 0001](adr/0001-single-binary-core-thin-ecosystem-wrappers.md) 2026-12-29
+amendment; the first-run download network call site in the
+[ADR 0008](adr/0008-privacy-visibility-and-network-boundary.md) 2026-12-29
+amendment.*
 
 ## Versioning
 
@@ -62,7 +73,10 @@ pushes. Recorded in
   `v0.2.0` -> `0.2.0`, `v0.2.0-rc.1` -> `0.2.0-rc.1`. npm (`promptpacket`
   package, #44), pip (`promptpacket` package, #45) and repo pins
   (`.promptpacket.json` `version`) use this distribution version and must
-  stay in parity with the matching release tag and binary.
+  stay in parity with the matching release tag and binary. The checked-in
+  `npm/package.json` carries the development placeholder `0.0.0-dev`; the
+  publish job stamps the exact release distribution version at publish time,
+  so there is still no version-bump commit.
 - Users pin exact versions per repo and upgrade through reviewed pull
   requests.
 - **Changelog is the GitHub release notes.** No `CHANGELOG.md`. The pre-rename
@@ -111,33 +125,183 @@ branches, the tag when a tag is pushed); it does not publish a release.
 
 ## Release workflow
 
-- **Trigger:** `push` of `v*` tags only (no pull requests, branches or non-`v`
-  tags). After confirming `github.ref_type` is `tag`, the workflow runs
-  `go run ./cmd/release-tag "$TAG"` (the shared `internal/version` guardrail)
-  before any build or publish; tags that are not strict
-  `vMAJOR.MINOR.PATCH[-PRERELEASE]` (for example leading zeros, malformed
-  prerelease identifiers or `+` build metadata) fail the run and publish
-  nothing. The workflow has no separate shell tag regex, so the Go guardrail
-  is the single source of truth.
+- **Trigger:** `push` of `v*` tags, or manual `workflow_dispatch` with an
+  explicit strict `tag` input (for re-running release/publish for an existing
+  tag). No pull requests, branches or non-`v` tags. For either trigger the
+  workflow checks out the tag (`inputs.tag || github.ref`), confirms a tag ref
+  (`inputs.tag != ''` maps to `tag`, otherwise `github.ref_type` must be
+  `tag`), and runs `go run ./cmd/release-tag "$TAG"` (the shared
+  `internal/version` guardrail) before any build or publish; tags that are not
+  strict `vMAJOR.MINOR.PATCH[-PRERELEASE]` (for example leading zeros,
+  malformed prerelease identifiers or `+` build metadata) fail the run and
+  publish nothing. The workflow has no separate shell tag regex, so the Go
+  guardrail is the single source of truth.
 - **Permissions:** top-level `permissions: contents: read`; the `release` job
-  is the only job and has `permissions: contents: write`. The built-in
-  `GITHUB_TOKEN` is passed to `gh` as `GH_TOKEN` with `GH_REPO` set
-  explicitly; no third-party release action and no PAT or other persistent
-  secret is used.
+  alone has `permissions: contents: write`. The built-in `GITHUB_TOKEN` is
+  passed to `gh` as `GH_TOKEN` with `GH_REPO` set explicitly; no third-party
+  release action and no PAT or other persistent release secret is used. The
+  separate `publish-npm` job has `permissions: contents: read` and
+  `id-token: write` (OIDC trusted publishing only) and receives the npm token
+  only via env (see [npm publish automation](#npm-publish-automation-issue-44)).
 - **Publish:** the built-in `gh` CLI creates the release for the tag with
   title = tag, `--generate-notes` (GitHub release notes are the changelog),
   `--verify-tag`, and `--prerelease` for prerelease tags such as
   `v0.2.0-rc.1`, attaching all six binaries and `SHA256SUMS`.
+- **npm publish:** the `publish-npm` job (`needs: release`, same-repo guard
+  `Spoonsk/promptpacket`) runs after the GitHub Release is published, validates
+  the tag again with the shared Go guardrail, runs the npm wrapper tests, and
+  publishes the `promptpacket` npm package at the same distribution version
+  (see [npm publish automation](#npm-publish-automation-issue-44)). It is
+  skipped cleanly/loudly (exit 0) when no credential is configured.
 - **Idempotent re-run:** if a release for the tag already exists, the workflow
   uploads the assets to it with `gh release upload --clobber` rather than
   failing; after create/upload it verifies the release carries exactly the
-  expected seven assets (six binaries + `SHA256SUMS`).
+  expected seven assets (six binaries + `SHA256SUMS`). The `publish-npm` job
+  verifies existing npm version parity and skips without overwriting, so an
+  idempotent rerun of an already-published tag stays green.
 - **Prerequisites / settings:** GitHub Actions enabled and repository or
   organization workflow permissions allowing `contents: write` for the
   built-in `GITHUB_TOKEN` (the job requests it explicitly). If repository
   release immutability is enabled, published release assets cannot be
   replaced, so leave it off while `--clobber` re-runs are needed (or treat a
   published release as final).
+
+## npm thin wrapper
+
+The thin npm package lives under [`npm/`](../npm/package.json) (issue #44). It
+is named `promptpacket`, exposes the `promptpacket` bin, is pure JavaScript
+with **no npm install scripts**, and carries no capture or redaction logic:
+it only resolves, verifies, caches and execs the matching Go release binary
+(recorded in the ADR 0001 2026-12-29 amendment; first-run network call site in
+the ADR 0008 2026-12-29 amendment).
+
+- **Version parity:** package version equals the distribution version (release
+  tag minus leading `v`, e.g. `v0.2.0` -> `0.2.0`, `v0.2.0-rc.1` ->
+  `0.2.0-rc.1`). Running the wrapper reports the matching binary version
+  (`promptpacket v0.2.0`); a version mismatch fails closed.
+- **Resolution and verification:** on first use for a version and target
+  (linux/darwin/windows x amd64/arm64), the wrapper downloads the matching
+  `promptpacket_<tag>_<goos>_<goarch>[.exe]` asset and `SHA256SUMS` from the
+  GitHub Release of the matching tag
+  (`https://github.com/Spoonsk/promptpacket/releases/download/<tag>/`),
+  verifies the SHA-256 checksum before caching or executing, and verifies the
+  binary prints `promptpacket v<version>` before exec. Malformed/missing
+  `SHA256SUMS`, checksum mismatch, version mismatch, unsupported
+  platform/architecture, download failure and offline-without-cache all fail
+  closed. A checksum-valid cache entry that fails version verification is
+  removed and fails closed (never executed).
+- **Cache:** verified binaries are cached per user outside the working tree,
+  keyed by tag and target: `$XDG_CACHE_HOME/promptpacket/bin-cache` (or
+  `~/.cache/promptpacket/bin-cache`) on Linux/other POSIX,
+  `~/Library/Caches/promptpacket/bin-cache` on macOS,
+  `%LOCALAPPDATA%\promptpacket\bin-cache` on Windows. Setting
+  `PROMPTPACKET_BIN_CACHE_DIR` to an absolute directory overrides the location
+  (for example in CI). Every run re-verifies the cached binary against its
+  cached checksum and `--version` output; offline runs use the verified cache
+  and fail when the cache is empty/corrupt. Downloads use an atomic temp file
+  + rename.
+- **Pass-through:** forwards argv unchanged, inherits stdin/stdout/stderr,
+  forwards terminal signals (POSIX SIGINT/SIGTERM/SIGHUP/SIGQUIT; SIGINT/
+  SIGTERM on Windows) and returns the child exit code/signal status.
+- **Usage in Node repos (exact dev dependency pin):**
+  ```bash
+  npm install --save-dev --save-exact promptpacket@0.2.0
+  npx promptpacket --version   # promptpacket v0.2.0
+  npx promptpacket init
+  ```
+  Upgrade by changing the exact version pin in a reviewed pull request; never
+  a global install or floating range. The wrapper works standalone before
+  `init` wiring; `init` ecosystem detection and automatic pin installation
+  remain follow-up work. The package-facing notes are in
+  [`npm/README.md`](../npm/README.md).
+- **Publish automation:** `npm/scripts/publish.mjs` (called by the release
+  workflow) stages and packs the package with `README.md` and `LICENSE`
+  (`npm/LICENSE` must match the repository `LICENSE`), stamps the release
+  version, and publishes; local/CI checks use
+  `node npm/scripts/publish.mjs --tag v0.2.0 --check-only` (no registry call,
+  no credentials) and `npm pack --dry-run` in `npm/`.
+
+## npm publish automation (issue #44)
+
+The `publish-npm` job in [`.github/workflows/release.yml`](../.github/workflows/release.yml)
+publishes `promptpacket` at the release distribution version. Recorded in the
+ADR 0009 2026-12-29 amendment.
+
+- **Triggers:** tag push `v*` (after the GitHub Release job succeeds) and
+  manual `workflow_dispatch` with the `tag` input. Never pull requests; never
+  forks (`if: github.repository == 'Spoonsk/promptpacket'`). CI
+  (`.github/workflows/ci.yml`) only runs offline wrapper tests and dry-run
+  packaging and never references secrets or publishes.
+- **Credentials (env only; never printed):**
+  - `NPM_TOKEN` repository secret: maintainer granular npm token
+    (read/write/publish, all packages, ~390-day expiry). Passed only as env to
+    `npm/scripts/publish.mjs`; the script writes a mode-0600 temporary npm
+    `--userconfig` containing only the `${NODE_AUTH_TOKEN}` placeholder,
+    supplies the token via child env only (never argv), and redacts it from
+    captured npm output/errors.
+  - Trusted publishing (OIDC): repository variable
+    `NPM_TRUSTED_PUBLISHING=true` switches the job to npm trusted publishing
+    (no token env; job requests `id-token: write`; requires Node >= 22.14 and
+    npm CLI >= 11.5.1, checked by the script; publishes with `--provenance`).
+  - With neither configured, the job logs
+    `NPM PUBLISH SKIPPED: NPM_TOKEN is not configured and NPM_TRUSTED_PUBLISHING is not 'true' ...`
+    and exits 0 without publishing.
+- **Version and contents:** the script stages a copy of `npm/`, stamps
+  `package.json` version to the distribution version (checked-in
+  `npm/package.json` uses the `0.0.0-dev` placeholder; no version-bump commit),
+  verifies `npm pack --dry-run --json` contains exactly the package files
+  including `README.md` and `LICENSE`, and rejects manifest name/bin/license/
+  private drift or a mismatched non-placeholder source version.
+- **Existing-version guard:** before staging the script runs
+  `npm view promptpacket@<version> version --json`; if the exact version is
+  already published it verifies parity and skips without overwriting (exit 0),
+  keeping idempotent tag reruns green. A parity mismatch or registry query
+  failure fails closed. Versions are never overwritten.
+- **Dist-tags:** stable versions publish under `latest`; prerelease versions
+  (for example `0.2.0-rc.1`) publish under `next`.
+- **Local checks (no publish, no credentials):**
+  ```bash
+  node npm/scripts/publish.mjs --tag v0.2.0 --check-only
+  (cd npm && node --test && npm pack --dry-run)
+  ```
+- **Maintainer setup and trusted-publishing migration (maintainer-only live
+  steps; not run in the issue #44 PR):**
+  1. The npm account exists and the granular token (read/write/publish, all
+     packages, ~390-day expiry) is stored as the repository secret
+     `NPM_TOKEN` (already configured). Never print or commit tokens; the token
+     lives only in the GitHub secret and at use time in the job env.
+  2. Cut and verify the release tag (for example `v0.2.0` per the checklist
+     below). The release workflow publishes the GitHub Release, then
+     `publish-npm` publishes `promptpacket@0.2.0` with `NPM_TOKEN`; watch the
+     `publish-npm` job and confirm its log ends with
+     `Published promptpacket@0.2.0 (dist-tag latest, auth NPM_TOKEN)` (no
+     token appears in the log). Verify the registry metadata and wrapper (see
+     [Verify the npm package](#verify-the-npm-package)).
+  3. After the package exists on npm, configure the trusted publisher in the
+     package's npmjs settings: owner `Spoonsk`, repository `promptpacket`,
+     workflow filename `release.yml` (add an environment only if the workflow
+     and trusted-publisher config both use the same one). Save.
+  4. Set the repository variable `NPM_TRUSTED_PUBLISHING` to `true` (Actions
+     variables, not a secret). The OIDC path takes precedence over any token
+     env; keep `NPM_TOKEN` during verification as a fallback (unsetting the
+     variable falls back to token publish).
+  5. Verify an OIDC publish on an unpublished version: cut the next release
+     tag (for example `v0.2.1`) or a prerelease tag (for example
+     `v0.2.0-rc.1`), watch `publish-npm`, and confirm the log says
+     `auth trusted publishing` and that npm shows a provenance attestation for
+     the version. Do not re-publish an existing version to test OIDC (the
+     existing-version guard skips it).
+  6. After OIDC is verified, delete the `NPM_TOKEN` repository secret and
+     revoke/delete the granular token in npmjs. Leave
+     `NPM_TRUSTED_PUBLISHING=true` so future tag releases publish via OIDC.
+     Record the token rotation/expiry reminder (~390 days) if the token path is
+     ever used again.
+- **Failure handling:** a registry query failure, existing-version parity
+  mismatch, packed-file mismatch, missing npm CLI/Node minimum for OIDC, or
+  failed `npm publish` fails the `publish-npm` job with a value-free error
+  (token redacted); no token is printed. Re-run the job with
+  `workflow_dispatch` on the tag after fixing the cause; a missing credential
+  skips instead of failing.
 
 ## Release steps
 
@@ -156,12 +320,17 @@ branches, the tag when a tag is pushed); it does not publish a release.
 4. Install from the release: raw-binary download, `SHA256SUMS` verification
    and `PATH` placement instructions for Linux, macOS and Windows PowerShell
    are in [Installing a release binary](../README.md#installing-a-release-binary).
-5. **npm thin wrapper** (follow-up issue #44): publish `promptpacket` at
-   the same version (without the `v` prefix, e.g. `0.2.0`) once, exposing the
-   `promptpacket` bin. Sketch: the thin JS entry resolves the matching
-   binary — either via per-platform optional-dependency packages or a
-   post-install download verified against `SHA256SUMS` — and execs it, never
-   reimplementing redaction. Consumed as an exact dev dependency.
+5. **npm thin wrapper** (issue #44, implemented): the `publish-npm` job in
+   `.github/workflows/release.yml` publishes `promptpacket` at the same
+   distribution version (without the `v` prefix, e.g. `0.2.0`) with the
+   `promptpacket` bin, `README.md` and `LICENSE`, using `NPM_TOKEN` or trusted
+   publishing; without credentials it logs `NPM PUBLISH SKIPPED` and exits 0.
+   The wrapper is a single pure-JS package with no install scripts; it
+   downloads the matching release binary on first run, verifies `SHA256SUMS`
+   and `--version`, caches per user and execs it, never reimplementing
+   redaction. Consumed as an exact dev dependency. See
+   [npm thin wrapper](#npm-thin-wrapper) and
+   [npm publish automation](#npm-publish-automation-issue-44).
 6. **pip thin package** (follow-up issue #45): publish `promptpacket` at
    the same version, exposing the CLI and resolving the matching verified
    binary (platform wheels or install-time download checked against
@@ -172,8 +341,9 @@ branches, the tag when a tag is pushed); it does not publish a release.
    binary at the same version and `init` installs it at that version (see
    [init-design.md](init-design.md)).
 8. **Verify:** on each OS run `promptpacket --version` and confirm the
-   version matches the tag; smoke-test `--help` and an install through each
-   wrapper on a scratch repo.
+   version matches the tag; smoke-test `--help`, the npm package metadata and
+   `npx promptpacket --version` (below), and an install through each wrapper on
+   a scratch repo.
 
 Exact copy-pasteable commands for cutting and verifying the live release are
 in [Cutting and verifying a release (checklist)](#cutting-and-verifying-a-release-checklist)
@@ -245,7 +415,10 @@ gh run watch $RunId --repo Spoonsk/promptpacket --exit-status
 ```
 
 A successful run ends with `Published release <tag> with 6 binaries and
-SHA256SUMS (7 assets)`.
+SHA256SUMS (7 assets)`. The same run also includes the `publish-npm` job
+(`Publish npm wrapper`); with `NPM_TOKEN` configured it ends with
+`Published promptpacket@<dist-version> (dist-tag latest, auth NPM_TOKEN)`;
+without any npm credential it prints `NPM PUBLISH SKIPPED: ...` and succeeds.
 
 ### Verify release assets and notes
 
@@ -288,6 +461,54 @@ Confirm `--help` exits 0 and `--version` matches the tag. Optionally run the
 README's [Try it in a workspace repository](../README.md#try-it-in-a-workspace-repository)
 steps with that binary in a scratch clone.
 
+### Verify the npm package
+
+With the tag's GitHub Release and `publish-npm` job green, confirm the npm
+package metadata and exact version parity (replace `0.2.0` with the
+distribution version / `v0.2.0` with the tag):
+
+```bash
+gh run view <run-id> --repo Spoonsk/promptpacket --json jobs \
+  --jq '.jobs[] | select(.name == "Publish npm wrapper") | {name, conclusion}'
+npm view promptpacket@0.2.0 version --json      # expect "0.2.0"
+npm view promptpacket@0.2.0 license --json      # expect "MIT"
+npm view promptpacket@0.2.0 dist.tarball
+npm view promptpacket@0.2.0 dist-tags --json    # latest -> 0.2.0 (prerelease -> next)
+(npm pack promptpacket@0.2.0 --pack-destination "$(mktemp -d)" && echo ok)
+```
+
+Check the packed tarball contains `package.json`, `README.md`, `LICENSE`,
+`bin/promptpacket.js` and `lib/` files (and no tests/scripts), or run the
+local dry-run check from the repo:
+
+```bash
+(cd npm && npm pack --dry-run)
+node npm/scripts/publish.mjs --tag v0.2.0 --check-only
+```
+
+Then verify first-run download, checksum verification, cache and forwarding
+through the wrapper in a scratch directory (uses a fresh cache so the download
+path is exercised; remove the cache afterwards):
+
+```bash
+SCRATCH="$(mktemp -d)"
+(
+  set -euo pipefail
+  cd "$SCRATCH"
+  PROMPTPACKET_BIN_CACHE_DIR="$SCRATCH/cache" npx --yes promptpacket@0.2.0 --version
+  # expect: promptpacket v0.2.0
+  PROMPTPACKET_BIN_CACHE_DIR="$SCRATCH/cache" npx --yes promptpacket@0.2.0 --help >/dev/null
+)
+rm -rf "$SCRATCH"
+```
+
+Confirm the wrapper cache holds the verified binary at
+`cache/v0.2.0/<goos>_<goarch>/promptpacket[.exe]` with its `.sha256` record;
+repeat `--version` offline (or just rerun) to confirm cache reuse, and check the
+wrapper rejects a version mismatch/corrupt cache rather than executing it.
+For trusted publishing, confirm the publish log says `auth trusted publishing`
+and npm shows provenance for the version (see the migration steps above).
+
 ### Idempotent re-run for the same tag
 
 Using the release run id from above, rerun the workflow for the same tag
@@ -302,15 +523,27 @@ gh release view v0.2.0 --repo Spoonsk/promptpacket --json assets --jq '.assets[]
 The rerun must succeed: because the release exists, the workflow takes the
 `gh release upload --clobber` path (its log prints `Release v0.2.0 already
 exists; re-uploading assets with --clobber`), keeps the generated release
-notes, and the release still carries the same seven asset names.
+notes, and the release still carries the same seven asset names. The
+`publish-npm` job parity-verifies the existing npm version and prints
+`npm publish parity verified: promptpacket@0.2.0 is already published at the
+expected version; skipping publish (versions are never overwritten).` rather
+than failing. To re-run publish/packaging for an existing tag without a tag
+push, dispatch the workflow manually with the tag input:
+
+```bash
+gh workflow run release.yml --repo Spoonsk/promptpacket -f tag=v0.2.0
+gh run list --repo Spoonsk/promptpacket --workflow release.yml --limit 1
+```
 
 ### Prerelease tags
 
 A tag such as `v0.2.0-rc.1` passes tag validation and creates a prerelease
-(`--prerelease`). Follow the same steps with that tag; confirm
+(`--prerelease`); the npm package publishes at `0.2.0-rc.1` under the `next`
+dist-tag. Follow the same steps with that tag; confirm
 `gh release view v0.2.0-rc.1 --repo Spoonsk/promptpacket --json isPrerelease --jq '.isPrerelease'`
-prints `true` and the same seven assets are attached with that tag's names.
-Stable tags must not be marked prerelease.
+prints `true`, the same seven assets are attached with that tag's names, and
+`npm view promptpacket@0.2.0-rc.1 version --json` prints `"0.2.0-rc.1"`.
+Stable tags must not be marked prerelease and publish under `latest`.
 
 ### Immutable-release caveat
 
@@ -337,6 +570,18 @@ workflow](#release-workflow)), or treat the first published release as final.
   `GITHUB_TOKEN`; no PAT or other secret is needed. If `gh run list --workflow
   release.yml` returns "workflow not found", `release.yml` is not on the
   default branch yet.
+- npm publish failures: inspect the `publish-npm` job log with
+  `gh run view <run-id> --repo Spoonsk/promptpacket --log-failed` (values are
+  value-free; the token is redacted). Missing both `NPM_TOKEN` and
+  `NPM_TRUSTED_PUBLISHING=true` skips and never fails. A registry query error,
+  existing-version parity mismatch, packed-file/license mismatch or failed
+  `npm publish` fails closed; fix the cause and re-run via
+  `gh run rerun <run-id> --repo Spoonsk/promptpacket` or manual
+  `workflow_dispatch` with `-f tag=v0.2.0`. For OIDC failures check Node >=
+  22.14, npm CLI >= 11.5.1, the `id-token: write` job permission, and the npm
+  trusted-publisher owner/repository/workflow filename (`Spoonsk`,
+  `promptpacket`, `release.yml`); unset `NPM_TRUSTED_PUBLISHING` to fall back
+  to `NPM_TOKEN` while debugging. Never paste or echo the token.
 
 ## Pre-rename release record
 
@@ -350,11 +595,20 @@ Windows binary, workspace smoke, idempotent rerun, remaining scope).
 
 ## Follow-ups
 
-- npm wrapper package and publish automation (issue #44).
+- Live npm first publish and trusted-publishing migration for issue #44
+  (maintainer-only: cut `v0.2.0`/first publish with `NPM_TOKEN`, configure the
+  npm trusted publisher, verify an OIDC publish on a new version, revoke the
+  granular token and delete the `NPM_TOKEN` secret; then verify `npm pack`,
+  `npm view` and `npx promptpacket --version` per the checklist). The package,
+  publish automation and tests are implemented in issue #44.
+- `init` ecosystem detection and automatic npm/pip wrapper pin installation
+  (the npm wrapper package and publish automation shipped in #44; `init`
+  pin execution remains planned, per [init-design.md](init-design.md)).
 - pip wrapper package and publish automation (issue #45).
 - Manual end-to-end install verification with a published release binary on
   macOS (and a live prerelease tag path); the pre-rename `v0.1.0` verified
   the Linux/amd64 workflow smoke and the Windows amd64 release binary and
   workspace smoke.
-- Optional later hardening: artifact attestations / signing; not required
-  for the first releases because checksums are published alongside.
+- Optional later hardening: artifact attestations / signing beyond npm
+  trusted-publishing provenance; not required for the first releases because
+  checksums are published alongside.

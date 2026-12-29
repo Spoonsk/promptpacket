@@ -1,0 +1,31 @@
+{
+  "name": "promptpacket",
+  "version": "0.0.0-dev",
+  "description": "Thin npm wrapper that downloads, verifies and runs the matching PromptPacket release binary.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "promptpacket": "bin/promptpacket.js"
+  },
+  "files": [
+    "bin/",
+    "lib/",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22.14.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Spoonsk/promptpacket.git",
+    "directory": "npm"
+  },
+  "homepage": "https://github.com/Spoonsk/promptpacket",
+  "bugs": {
+    "url": "https://github.com/Spoonsk/promptpacket/issues"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}
