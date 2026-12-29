@@ -1,6 +1,6 @@
 # ADR 0002: Borrowed capture layer — SpecStory providers behind one capture integration
 
-Status: Accepted (2026-12-26); amended (2026-12-28)
+Status: Accepted (2026-12-26); amended (2026-12-28); amended (2026-12-29)
 
 ## Context
 
@@ -119,6 +119,7 @@ for known-format detection). Explicitly:
 ## Decision record
 
 - Status: **Accepted** (2026-12-26). Amended 2026-12-28 (see below).
+  Further amended 2026-12-29 (Claude Code provider, below).
 - Decided: adopt option 1 (in-process SpecStory providers behind one capture
   interface), keeping option 2 as the per-harness fallback. The capture
   interface remains open to other capture tools in the future; dependency
@@ -203,3 +204,66 @@ for known-format detection). Explicitly:
   [schema-proposal.md](../schema-proposal.md) §8;
   [configuration.md](../configuration.md#harness-session-discovery-and-remote-ssh--dev-container-override);
   `internal/capture/specstory/NOTICE.md`.
+
+### 2026-12-29 — issue #62 Claude Code provider
+
+- **Third built-in provider (`claudecode`):** issue #62 registers
+  `claudeCodeProvider` in `defaultCaptureProviders()` behind the existing
+  `capture.Provider` interface (`Name`/`Capture`/`Inspect`) with source id
+  `claudecode` (visible name `Claude Code`) in
+  `internal/capture/claudecode.go`. It is a narrow own JSONL reader/mapper in
+  `internal/capture` (the standing per-harness fallback under ADR 0002's option
+  2), not vendored SpecStory code, because only a subset of the Claude Code
+  JSONL format is needed and the upstream provider carries
+  analytics/cloud/debug-raw surfaces. No shared sync/watermark/doctor/CLI logic
+  changed beyond the registry entry; the shared `Provider` seam and
+  provider-owned opaque cursor/identity state are used unchanged.
+- **Source and read bounds:** reads Claude Code session transcripts read-only
+  as direct `<config>/projects/<encoded-project>/<session>.jsonl` children
+  (`~/.claude` by default, or `$CLAUDE_CONFIG_DIR`). Nested
+  `subagents/`/`tool-results/` files are not read; `*.orphaned-*` backups are
+  skipped; symlink entries are not followed; Windows UNC/device paths are
+  rejected before filesystem access; each file is bounded at 64 MiB and the
+  scan at 2,000 files. No network calls and no writes outside the shared
+  capture pending spool/watermark.
+- **Override topology:** local per-clone git config key
+  `promptpacket.claudecodeUserDataDir` (multivalue, optional `claudecode:`
+  prefix) names a Claude config directory (containing `projects/`) or a
+  `projects` directory for Remote-SSH/dev-container mounts and tests;
+  missing/unreadable/empty/UNC values warn loudly value-free as a missing log
+  naming the key. Like `promptpacket.copilotideUserDataDir`/
+  `promptpacket.copilotcliUserDataDir`, it is machine topology config, not a
+  layered behavior setting. `$CLAUDE_CONFIG_DIR` is honoured as Claude Code's
+  own harness-native location when no override/explicit location is configured.
+- **Fail-loud strict parsing and human-first classification:** malformed JSONL
+  lines or malformed required `user`/`assistant` record structure produce a
+  loud value-free warning (safe session label and count only) and skip that
+  session's prompts instead of silently dropping them; unknown unrelated
+  record/content block types are tolerated forward-compatibly. Human prompts
+  are `type:"user"` text records; tool results, sidechain/subagent records
+  (orchestrator-classified), meta/compaction/warmup/slash-command/shell `!`
+  records and attachments are excluded. Decoded thinking blocks feed the
+  optional redacted/truncated reasoning tail (opaque ignored), `message.model`
+  gives model identity, tool-use paths give file evidence/multi-repo targeting,
+  and timestamps are prompt RFC 3339 UTC times. Incremental file-identity and
+  per-conversation cursor state (file stamps + captured native prompt ids) skips
+  unchanged transcripts, dedupes resume/rewrite, and handles
+  truncation/rotation/reset loudly at-least-once; no branch is capture-stamped
+  (ambiguous attribution stays explicit `unknown` downstream).
+- **No schema or redaction-floor change:** writer schema stays
+  `promptpacket-log/0.2`; capture-time redaction, never-store-raw and
+  value-free diagnostics rules are unchanged; doctor `Inspect` stays read-only
+  and inspects project/file metadata plus leading `sessionId`/`cwd` header
+  fields only (message content is never extracted into inspection data or
+  reported).
+- **Known unknown / validation posture:** no live real-world Claude Code
+  transcript validation was run in issue #62 (maintainer does not use Claude
+  Code day-to-day); format assumptions are grounded in public Claude Code JSONL
+  descriptions and SpecStory's open `claudecode` provider and covered by
+  synthetic fixtures only. A volunteer Claude Code tester should run a live
+  field pass before assumptions are treated as settled.
+- **Evidence:** issue #62; `internal/capture/claudecode.go`,
+  `internal/capture/claudecode_test.go`; [capture-evaluation.md](../capture-evaluation.md)
+  §16; [schema-proposal.md](../schema-proposal.md) §8;
+  [configuration.md](../configuration.md#harness-session-discovery-and-remote-ssh--dev-container-override);
+  [doctor.md](../doctor.md); [backfill.md](../backfill.md).

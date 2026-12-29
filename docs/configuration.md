@@ -200,6 +200,28 @@ canonical settings table and do not use environment overrides):
   setting. Missing/unreadable configured overrides warn loudly as a missing
   log. Historical gaps can be repaired with
   [`promptpacket backfill`](backfill.md).
+- **Claude Code (`claudecode`):** reads Claude Code JSONL session transcripts
+  directly under the Claude config directory's `projects/` directory
+  (`projects/<encoded-project>/<session-id>.jsonl`). The default config
+  directory is `~/.claude` (so `~/.claude/projects`), or `$CLAUDE_CONFIG_DIR`
+  when that harness-native environment variable is set (matching Claude Code
+  itself). Only direct `*.jsonl` children of project directories are read:
+  nested `projects/<project>/<session>/subagents/` and `tool-results/` are not
+  session prompts, `*.orphaned-*` backup transcripts are skipped, symlinks are
+  not followed, each session file is capped at 64 MiB and the scan at 2,000
+  files. Human-typed user prompts are captured; tool results, assistant
+  records, sidechain/subagent prompts, meta/compaction/warmup/slash-command and
+  `!` shell records are excluded. For Remote-SSH/dev-container mounts or tests,
+  set the local per-clone git config key
+  `git config --local --add promptpacket.claudecodeUserDataDir <dir>` where
+  `<dir>` is the Claude config directory containing `projects/` (or a
+  `projects` directory; optional `claudecode:` prefix). A missing default
+  `~/.claude/projects` is not an error (not every machine uses Claude Code);
+  missing/unreadable/empty/UNC configured overrides warn loudly as a missing
+  log. Historical gaps can be repaired with [`promptpacket backfill`](backfill.md).
+  **Validation note:** the provider is implemented with synthetic fixtures
+  only; real-world Claude Code transcript validation needs a volunteer tester
+  (see [capture-evaluation.md](capture-evaluation.md) §16).
 - **Remote-SSH / dev containers:** when git/hooks run on a remote host or in a
   container, mount the host VS Code user-data directory (the directory whose
   child is `User`, e.g. `<mount>/Code`) and configure the local per-clone git
@@ -209,16 +231,23 @@ canonical settings table and do not use environment overrides):
   git config --local --add promptpacket.copilotideUserDataDir copilotide:/mnt/host/Code
   ```
 
+  For Claude Code in the same topology, mount the host `~/.claude` directory and
+  set `git config --local --add promptpacket.claudecodeUserDataDir <mount>/.claude`
+  (or its `projects` directory).
+
   The `copilotide:` prefix matching SpecStory's `--user-data-dir` convention is
   optional; a value ending in `workspaceStorage` is also accepted. The hook and
   `promptpacket doctor` resolve `<override>/User/workspaceStorage` and match
   workspace entries by direct path or remote-URI folder basename. A configured
   override that is missing/unreadable, or a remote/container environment where
   no storage is visible and no override is configured, produces a loud
-  missing-log warning (capture never silently passes). Windows UNC/device
-  paths (leading `\\`/`//`, including `\\?\`) are rejected for session,
+  missing-log warning (capture never silently passes). The same applies to the
+  Claude Code override: values may optionally use a `claudecode:` prefix and may
+  name the Claude config directory or its `projects` directory. Windows
+  UNC/device paths (leading `\\`/`//`, including `\\?\`) are rejected for session,
   workspace and evidence paths before any filesystem access; only local paths
-  are accepted. Copilot session-file reads are size-bounded (see fixed constants below)
+  are accepted. Copilot session-file reads and Claude Code JSONL session reads
+  are size-bounded (see fixed constants below)
   so a malformed/oversized file cannot unbounded the commit path. `promptpacket init`
   itself does not write this key; set it per clone inside the container/remote
   checkout.
@@ -411,6 +440,7 @@ policyConstraint?, policyLocked?, policyBounds?}`), `orgPolicy`
 | `PROMPTPACKET_RULES_FILE` env | local file path | Local debugging-only additive redaction rules layer; per-machine/invisible, never load-bearing, cannot disable built-ins/repo/org rules; invalid path warns loudly. Not a behavior setting and not an override layer for settings. |
 | `git config --local promptpacket.copilotcliUserDataDir <dir>` | local per-clone path(s) | Optional location of the Copilot CLI session store directory containing `session-store.db` and its sibling `session-state/` events (optional `copilotcli:` prefix) for Remote-SSH/dev-container mounts or tests; local only, not committable. Missing configured path warns loudly as a missing log. |
 | `git config --local promptpacket.copilotideUserDataDir <dir>` | local per-clone path(s) | Optional VS Code user-data directory (parent of `User`, or a `workspaceStorage` path) for the legacy `workspaceStorage/chatSessions` Copilot source; optional `copilotide:` prefix; local only, not committable. |
+| `git config --local promptpacket.claudecodeUserDataDir <dir>` | local per-clone path(s) | Optional Claude Code config directory (containing `projects/`) or `projects` directory for `~/.claude/projects` JSONL capture; optional `claudecode:` prefix; local only, not committable. Missing/unreadable/empty/UNC values warn loudly as a missing log. |
 | `PROMPTPACKET_PRE_PUSH_ACTIVE` env | any non-empty value | Recursion guard to skip the installed pre-push notes push helper for one push (for example `git push --dry-run`); not a behavior setting. |
 | `GITHUB_TOKEN` / `GH_TOKEN`, `AZURE_DEVOPS_EXT_PAT` / `AZURE_DEVOPS_PAT` | optional env tokens | Optional read tokens for `init`'s visibility check only; never sent prompt data and never embedded in config. |
 
@@ -472,8 +502,8 @@ Fixed non-configurable constants (not behavior settings) audited from the code:
 | Reflog timestamp resolution | 1 second (Git reflog format) | `internal/transport/branch.go` | Inherent Git reflog one-second timestamp granularity; attribution is conservative and resolves same-second ambiguity to explicit `unknown` (no configurable clock). |
 | Warning token/list bounds | `maxTokenRunes = 128`, `maxListed = 10` | `internal/transport/filters.go` | Value-free warning output bound; formatting safety, not behavior. |
 | Capture reasoning raw suffix bound (positive tail) | `max(2*reasoningTailLength+512, 1024)` runes | `internal/capture/mapper.go` | Bounds commit-path redaction work on megabyte-scale full reasoning; stored `reasoningTail` remains redacted-then-truncated and never stores raw reasoning. Residual: a very long secret straddling the raw-suffix cut could evade a prefix-anchored rule in the retained tail (margin ≥ `N+512` runes for large `N`); see the `reasoningTailLength` note above. |
-| Capture local read bounds | Copilot session file 32 MiB; Copilot CLI `session-state` events file 64 MiB; `workspace.json` 1 MiB; `.code-workspace` 4 MiB; pending spool 32 MiB; watermark 16 MiB; SQLite busy timeout 1s | `internal/capture/copilot_format.go`, `internal/capture/copilot_events.go`, `internal/capture/copilot_workspace.go`, `internal/capture/pending.go`, `internal/capture/watermark.go`, `internal/capture/opencode.go` | Bounds commit-path local reads/SQLite waits; oversized files are skipped with value-free warnings where applicable (oversized/absent Copilot CLI events omit only the optional reasoning tail). Not behavior tuning. |
-| Capture path locality | Windows UNC/device namespace paths rejected (`\\...`, `//...`, `\\?\...`, `\\.\...`) | `internal/capture/provider_util.go`, `internal/capture/path.go` | Prevents filesystem access to network shares/devices on the commit path; local drive paths only. |
+| Capture local read bounds | Copilot session file 32 MiB; Copilot CLI `session-state` events file 64 MiB; Claude Code session JSONL file 64 MiB and 2,000-file scan cap (doctor header metadata 256 KiB); `workspace.json` 1 MiB; `.code-workspace` 4 MiB; pending spool 32 MiB; watermark 16 MiB; SQLite busy timeout 1s | `internal/capture/copilot_format.go`, `internal/capture/copilot_events.go`, `internal/capture/claudecode.go`, `internal/capture/copilot_workspace.go`, `internal/capture/pending.go`, `internal/capture/watermark.go`, `internal/capture/opencode.go` | Bounds commit-path local reads/SQLite waits; oversized files are skipped with value-free warnings where applicable (oversized/absent Copilot CLI events omit only the optional reasoning tail). Not behavior tuning. |
+| Capture path locality and symlink rejection | Windows UNC/device namespace paths rejected (`\\...`, `//...`, `\\?\...`, `\\.\...`); Claude Code symlinked project/session entries are skipped | `internal/capture/provider_util.go`, `internal/capture/path.go`, `internal/capture/claudecode.go` | Prevents filesystem access to network shares/devices on the commit path and symlink escapes outside a projects root; local drive paths only. |
 | Capture pending/watermark durability | temp file + fsync + atomic rename | `internal/capture/watermark.go` | Durability ordering: pending spool write completes before the per-clone watermark advances. |
 | Git child pipe wait guards | `commandWaitDelay = 250ms`, `orgFetchWaitDelay = 2s` | `internal/gitutil/git.go`, `internal/rulelayers/org.go` | Bounded `WaitDelay` after a cancelled/killed git child so inherited pipes cannot hang; cleanup safety after the configurable hook/fetch timeout fires. |
 | Org fetch pin syntax / integrity | full 40-char lowercase commit SHA, `sha256:<64 hex>`, strict pointer fields | `internal/rulelayers/org.go` | Pin integrity and credential-free config; fixed security format. |

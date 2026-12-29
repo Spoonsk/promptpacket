@@ -136,7 +136,7 @@ One **entry** = one prompt event in one conversation (a top-level/human prompt b
 | --- | --- | --- |
 | `schemaVersion` | string | Version of the entry schema: current writer stamps `promptpacket-log/0.2` (2026-12-27, issue #25); legacy `promptpacket-log/0.1` (approved 2026-12-26) remains accepted without warning; see §6 and V1 in §7. Stamped on every entry; readers parse each entry by its own version. |
 | `entryId` | string | Stable identifier of the prompt entry **within its conversation** (not guaranteed globally unique). Use the source-native prompt/exchange/message id when exposed; otherwise a deterministic id derived from conversation + sequence (e.g. `conversationId#sequence`). The entry identity used for ordering ties and de-duplication is the full triple `(conversation.source, conversation.id, entryId)`, never `entryId` alone. |
-| `conversation` | object | Grouping identity: `source` = harness/provider id (`copilot`, `opencode`, `claude-code`, distribution-qualified if relevant); `id` = native session id; optional `parentId` = native parent conversation id only when the source exposes a reliable link (§5). |
+| `conversation` | object | Grouping identity: `source` = harness/provider id (`copilot`, `opencode`, `claudecode`, distribution-qualified if relevant); `id` = native session id; optional `parentId` = native parent conversation id only when the source exposes a reliable link (§5). |
 | `sequence` | integer >= 1 | Normalized 1-based ordinal position of this prompt within its conversation in the source's authoritative conversation order (no timestamp sorting). Ordering key within a conversation. OpenCode emitted prompts are contiguous within captured conversation state; Copilot uses the 1-based source `requests[]` position, so gaps are accepted when empty/excluded requests or entries not attributed to this repository are skipped (see §8). Sequence values are stable source-order positions, never renumbered per repository note. |
 | `timestamp` | string | RFC 3339 UTC timestamp of the prompt, at millisecond precision when the source has milliseconds. Where the source exposes no prompt-level time, the enclosing exchange/checkpoint time is used and flagged with optional `timestampBasis` (see D7). |
 | `prompt` | string | The **redacted** prompt text. Raw prompt text is never stored; the mapper redacts in memory before producing the entry. Placeholder format below. |
@@ -177,13 +177,13 @@ representation is D8; per-field population rules are below.
 
 | Field | Shape | Population rule | Where it comes from |
 | --- | --- | --- | --- |
-| `reasoningEffort` | string | Only when a source exposes a dedicated effort value; never inferred from model name/variant. Populated from Copilot CLI `assistant_usage_events.reasoning_effort` (2026-12-28, ADR 0015 / ADR 0004 amendment); absent for sources that do not expose effort (D3, originally "absent until a source exposes it"). | Copilot CLI session store `assistant_usage_events.reasoning_effort` |
+| `reasoningEffort` | string | Only when a source exposes a dedicated effort value; never inferred from model name/variant. Populated from Copilot CLI `assistant_usage_events.reasoning_effort` (2026-12-28, ADR 0015 / ADR 0004 amendment); absent for sources that do not expose effort (D3, originally "absent until a source exposes it"). Claude Code JSONL exposes no authoritative effort field, so `claudecode` leaves it absent. | Copilot CLI session store `assistant_usage_events.reasoning_effort` |
 | `reasoningTail` | string | Last ~180 characters (configurable, config key proposed; default 180) of the reasoning text, **redacted in memory first, then truncated**, never storing full reasoning or raw reasoning. Populated only when the source exposes non-empty decoded reasoning text cheaply; absent when reasoning is encrypted-only or only an opaque blob exists (D4, approved). | SpecStory `thinking` parts; native OpenCode reasoning text; Claude Code thinking blocks |
 | `messageModels` | array of model objects | Per-message/per-step assistant model sequence in response order when the source exposes it; each element has the same shape as core `model` (`name`, always-written `rawId`, optional `version`/`unresolved`). Records mid-turn/mid-session model switches; `model` stays the first responding model for display (D2, decided 2026-12-27). | SpecStory per-message model; OpenCode per-step/model-switched; VS Code per-request `modelId`; Claude `message.model` |
 | `filesChanged` | array of strings | Repo-relative paths of files written/edited/deleted in response to the prompt, when cheaply derivable from write/edit tool data or an explicit list; reads/existing `pathHints` alone do not qualify. Semantics/session fallback decided in D5. | Entire `FilesTouched` (session-level), OpenCode edit tool metadata, VS Code edit ops, Claude tool calls, SpecStory tool/path-hint aggregation |
 | `usage` | object: optional integer fields `inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `reasoningTokens`, and an unambiguous context metric if one exists | Only fields the source actually reports are present; never zero-filled; no cross-source summing. Missing/per-vendor fields stay absent. Names/granularity/scope label decided in D6; cost stays out of v1. | OpenCode assistant step tokens/cost; Claude `message.usage`; SpecStory `Message.usage` where present; Entire checkpoint/session token usage |
 | `outcomes` | array/object of bite-size facts (e.g. tests passed, merged clean, rework) | Only if a source or hook produces it for free; never synthesized from AI summaries or turn-lifecycle status. Decided: absent throughout v1 (D12). | None yet found |
-| `promptOrigin` | string enum, proposed `human` / `orchestrator` | Optional orchestration label: set when the source lets the mapper distinguish a human-typed prompt from an orchestrator/subagent-generated prompt; absent when unknown. Nested/deeper prompts are excluded by default per D10 and only included when configured. Transport excludes entries labelled `promptOrigin: "orchestrator"` from attach by default with a count/source warning (issue #26); entries with `human` or absent still attach. Copilot request entries are labelled `human` (user chat turns; the format exposes no parent/orchestrator signal, see §8). | OpenCode child sessions (`parent_id`), Claude Code sidechain/subagent records; VS Code request entries carry `human` with no orchestrator signal in the format |
+| `promptOrigin` | string enum, proposed `human` / `orchestrator` | Optional orchestration label: set when the source lets the mapper distinguish a human-typed prompt from an orchestrator/subagent-generated prompt; absent when unknown. Nested/deeper prompts are excluded by default per D10 and only included when configured. Transport excludes entries labelled `promptOrigin: "orchestrator"` from attach by default with a count/source warning (issue #26); entries with `human` or absent still attach. Copilot request entries are labelled `human` (user chat turns; the format exposes no parent/orchestrator signal, see §8); Claude Code human prompts are labelled `human` and sidechain/subagent records are orchestrator-classified and excluded. | OpenCode child sessions (`parent_id`), Claude Code sidechain/subagent records; VS Code request entries carry `human` with no orchestrator signal in the format |
 | `timestampBasis` | string enum, proposed `prompt` / `exchange` / `checkpoint` | Optional fidelity marker set when core `timestamp` is not the prompt-submission time but the enclosing exchange or checkpoint time (D7); omitted when the timestamp is the prompt's own. | Entire metadata (checkpoint only) and any source lacking prompt-level times |
 | `branch` | string (short git branch name, e.g. `main`, `feature/x`) | Optional per-entry branch active when the prompt was typed, set only when known. Attach-time correlation from this worktree's HEAD reflog stamps `branchBasis: "reflog"`; future capture-time stamping uses `branchBasis: "capture"`. Omitted when unknown/absent — never `null` (D8). Validation: trimmed, non-empty, no control chars/whitespace, reasonable git branch shape; errors never echo the value. | Reflog correlation at attach time (D13); capture-time watcher is deferred future capture work |
 | `branchBasis` | string enum `reflog` / `capture` / `unknown` | Provenance/marker for `branch`: `reflog` = correlated from this worktree's HEAD reflog at attach time; `capture` = reserved for future capture-time stamping; `unknown` = attribution was attempted and ambiguous/unavailable (first-class value, distinguishable from old logs that omit both). `unknown` requires `branch` absent; `reflog`/`capture` require a valid non-empty `branch`; `branch` without a non-unknown basis is invalid; `branchBasis: "unknown"` alone is valid. Old 0.1 logs omit both fields and parse unchanged. | Issue #25 (D13) |
@@ -729,13 +729,55 @@ sessions in issue #50 (details in
   ids in order only when more than one distinct model appears (a single model
   is already carried by `model`). Copilot entries carry the per-request model
   and omit `messageModels`.
+- **Claude Code source (2026-12-29, issue #62):** the third built-in provider
+  (`claudecode`) reads Claude Code JSONL session transcripts directly under
+  `~/.claude/projects/<encoded-project>/<session-id>.jsonl` (or
+  `$CLAUDE_CONFIG_DIR`; local per-clone `promptpacket.claudecodeUserDataDir`
+  override for mounts/tests) read-only with a 64 MiB per-file cap, a 2,000-file
+  scan cap and no symlink following. Human prompts are `type:"user"` records
+  with string or text-block content, excluding tool-result envelopes
+  (`tool_result` blocks), sidechain/subagent records (`isSidechain`, classified
+  orchestrator and excluded), `isMeta` injected records, `isCompactSummary`
+  compaction summaries, warmup/slash-command/local-command/task-notification/
+  hook/injected-system-reminder messages, `!` shell commands (`<bash-input>`/
+  `<bash-stdout>`/`<bash-stderr>` or leading `!`) and attachment-only records;
+  captured entries carry `promptOrigin: "human"`. Unknown record and content
+  block types are ignored forward-compatibly; malformed JSONL lines or
+  malformed required `user`/`assistant` structure fail loud value-free (session
+  label/count only) and skip that session's prompts rather than silently
+  dropping them. Assistant `message.model` gives the primary model (first
+  responding model) and distinct models in the response populate
+  `messageModels`. Decoded `type:"thinking"` blocks supply the optional
+  reasoning tail after redact-then-truncate in the shared mapper; empty/
+  signed-only/`redacted_thinking` opaque blocks are omitted, duplicate thinking
+  text is deduped, and full/raw reasoning is never stored. Assistant
+  `tool_use` write/edit tools supply `filesChanged` and all path/shell inputs
+  supply path hints; relative paths resolve from the record `cwd`.
+  `message.usage` maps the four Claude token fields to `inputTokens`/
+  `outputTokens`/`cacheWriteTokens` (`cache_creation_input_tokens`)/
+  `cacheReadTokens` (`cache_read_input_tokens`), deduping repeated assistant
+  records by `message.id`. `sequence` is the 1-based human-prompt ordinal in
+  timestamp/append order and `entryId` is the native prompt record `uuid`
+  (fallback `session#sequence`); duplicate records by `uuid` keep the earliest.
+  Per-conversation cursors store consumed file stamps plus emitted native
+  prompt ids so resumed/rewritten transcripts dedupe already-captured prompts;
+  unchanged file sets skip parsing; truncation/rotation/reset warns value-free
+  and reprocesses at-least-once (transport triple dedupe). Branch is never
+  capture-stamped (attach-time reflog; ambiguous stays explicit `unknown`).
+  **Known unknowns:** no live real-world Claude Code transcript validation was
+  run in issue #62 (the maintainer does not use Claude Code day-to-day); the
+  record shapes/markers are grounded in public format descriptions and
+  SpecStory's open `claudecode` parser and must be field-checked by a
+  volunteer Claude Code tester. See
+  [capture-evaluation.md](capture-evaluation.md) §16.
 - **Timestamps:** both mapped providers emit UTC RFC 3339 with source
   millisecond precision from prompt timestamps; `timestampBasis` is omitted for
   prompt-level timestamps and set to `exchange` only when a provider falls
   back to enclosing/session creation time.
 - **Native-store source-side redaction** remains unverified/irrelevant: our
   capture-time engine redacts before anything is stored.
-- **Still unverified/future:** Claude Code (optional, not in this slice),
+- **Still unverified/future:** live real-world Claude Code transcripts (provider
+  implemented with synthetic fixtures in issue #62; needs a volunteer tester),
   VS Code Insiders/VSCodium variants, live Remote-SSH/dev-container host run,
   and future harness format versions' record lists.
 

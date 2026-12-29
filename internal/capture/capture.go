@@ -16,7 +16,7 @@ import (
 // listing it here; shared Sync, watermark, doctor and CLI code loop generically
 // over the registry.
 func defaultCaptureProviders() []Provider {
-	return []Provider{openCodeProvider{}, copilotProvider{}}
+	return []Provider{openCodeProvider{}, copilotProvider{}, claudeCodeProvider{}}
 }
 
 // Sync performs one hook-time capture pass for opts.Repo: it reads persisted

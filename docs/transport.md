@@ -11,9 +11,10 @@ incremental-capture watermark obligation) and behavior settings plus org-policy
 bounds/locks for issue #28 (canonical table in
 [configuration.md](configuration.md): `attachStaleWindowDays` and
 `hookTimeoutSeconds` wired end to end with repo/machine/org-policy overrides),
-capture integration implemented for issue #50 (hook-time OpenCode/Copilot
-session capture behind the internal capture interface, redaction before pending
-write, per-clone watermark and multi-repo targeting), and notes retention
+capture integration implemented for issue #50 (hook-time OpenCode/Copilot/Claude
+Code session capture behind the internal capture interface, redaction before pending
+write, per-clone watermark and multi-repo targeting; Claude Code third provider
+in issue #62, see [capture-evaluation.md](capture-evaluation.md) §16), and notes retention
 decided for issue #31 (document-and-stop, keep-forever default, reserved
 `notesRetentionDays` setting, no retention cleanup implementation — the
 separate `uninstall --delete-notes` local notes-ref opt-in is not retention;

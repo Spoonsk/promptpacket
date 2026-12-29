@@ -76,7 +76,7 @@ model. PromptPacket keeps the prompts.
 
 | Step | What PromptPacket does |
 | --- | --- |
-| **1. Capture** | Collects every prompt a human types into a coding agent (VS Code / GitHub Copilot, OpenCode, Claude Code planned), grouped by conversation, with the model name and version. |
+| **1. Capture** | Collects every prompt a human types into a coding agent (VS Code / GitHub Copilot, OpenCode, Claude Code), grouped by conversation, with the model name and version. |
 | **2. Redact** | Replaces passwords, API keys, connection strings, and other secrets with typed placeholders like `[REDACTED:api-key]` at capture time. The raw prompt is never written anywhere — the signal (they knew where the database lives, they set the agent up to test locally) survives; the secret does not. |
 | **3. Attach** | Connects the log to the commits it produced via git hooks: `commit-msg` writes the identifier trailer before the commit exists, and `post-commit` attaches the note. Identifiers live in a commit trailer; the full redacted transcript lives in git notes. The log travels with the code, and the commit message stays clean. |
 | **4. Surface** | Renders an easily reviewable prompt/model table on the pull request using copy-and-own example pipelines for Azure DevOps and GitHub. Presentation is optional; the review tooling reads the log straight from git. |
@@ -95,7 +95,7 @@ hooks capture automatically at `commit-msg` time.
 | `uninstall` | Safely and idempotently reverses only what `init` installed: managed hook shims (restoring preserved pre-existing hooks), unmodified managed review skill files, init-managed config fields leaving unrelated fields, and per-clone notes wiring (preserving other config). Notes and `refs/notes/promptpacket` are never deleted by default (`--delete-notes` explicitly deletes only the local ref, with caveats); supports `--dry-run` and value-free `--json`. After a clean uninstall, `doctor` reports the uninstalled clean state honestly. |
 | `config` | Shows effective behavior settings with their source layer and org policy state. |
 | `doctor` | Diagnoses why a prompt log was not attached: read-only by default, with safe reversible `--fix` repairs for hooks and per-clone notes wiring. Capture-dependent checks are live: harness session locations, recent sessions, capture watermark state/overrides, and pending spool. |
-| `capture` | Reads local OpenCode and VS Code/Copilot session data (legacy `workspaceStorage` chat sessions and the Copilot CLI session store used by newer agent-host sessions) at hook time and writes only redacted entries into the per-worktree pending spool. |
+| `capture` | Reads local OpenCode, VS Code/Copilot (legacy `workspaceStorage` chat sessions and the Copilot CLI session store used by newer agent-host sessions) and Claude Code (`~/.claude/projects` JSONL session transcripts, read-only) session data at hook time and writes only redacted entries into the per-worktree pending spool. |
 | `backfill` | Reconstructs missing prompt-log notes for existing commits from local harness sessions (notes only, no history rewrite; see [`docs/backfill.md`](docs/backfill.md)). |
 | `redact` | Applies the capture-time redaction engine to stdin. |
 | `extract` | Reads the prompt log for a commit range. |
@@ -168,13 +168,15 @@ org policy are served from per-clone caches; refresh stays in `init`).
 - **Capture reads local session data read-only:** OpenCode SQLite, VS Code
   workspace storage, the Copilot CLI session store
   (`~/.copilot/session-store.db`, read-only) and its sibling
-  `session-state/<session-id>/events.jsonl` (decoded reasoning text only) are
-  read without analytics, cloud sync or telemetry. Copilot session files,
-  workspace metadata and events files are byte-capped. OpenCode and Copilot CLI
-  SQLite queries are bounded by query context, a 1s busy timeout and
+  `session-state/<session-id>/events.jsonl` (decoded reasoning text only), and
+  Claude Code JSONL session transcripts under `~/.claude/projects` are read
+  without analytics, cloud sync or telemetry. Copilot session files, workspace
+  metadata, events files, Claude Code session files (64 MiB) and the Claude
+  Code file scan (2,000 files) are byte/count-capped; symlinks and Windows
+  UNC/device paths are rejected before filesystem access. OpenCode and Copilot
+  CLI SQLite queries are bounded by query context, a 1s busy timeout and
   incremental cursors rather than a per-row byte cap, and an unchanged Copilot
-  CLI store is skipped by file identity. Windows UNC/device paths are rejected
-  before filesystem access.
+  CLI store or Claude Code session file set is skipped by file identity.
 - **Commit hooks are bounded by `hookTimeoutSeconds`** (built-in default 5s).
   Timeout cancellation is cooperative at checkpoints between local
   file/SQLite reads and child git processes: byte-capped reads, the SQLite busy
@@ -231,7 +233,7 @@ Implemented commands are listed in [Implemented commands](#implemented-commands)
 config, review skill and redaction-layer/org-policy validation and pinning;
 `config` shows effective settings and source layers; `doctor` runs read-only
 diagnostics with safe reversible `--fix` repairs and live capture checks;
-`capture` reads hook-time OpenCode/Copilot sessions into the redacted pending
+`capture` reads hook-time OpenCode/Copilot/Claude Code sessions into the redacted pending
 spool; `backfill` reconstructs missing prompt-log notes for existing commits
 from local sessions; `redact` redacts stdin; `rules` validates/tests rules
 files and runs synthetic corpus regression cases; and `extract`, `review-table`
@@ -436,18 +438,18 @@ promptpacket doctor
 - `doctor` is read-only and names why a prompt log is not attached (exit `0`
   healthy, `1` degraded warnings, `3` broken; `promptpacket doctor --fix`
   applies safe, reversible hook/notes repairs).
-- Capture is active: after an OpenCode or VS Code/Copilot session for this
-  repository has persisted a prompt, the next ordinary commit captures and
-  redacts it automatically through the installed hooks.
+- Capture is active: after an OpenCode, VS Code/Copilot or Claude Code session
+  for this repository has persisted a prompt, the next ordinary commit captures
+  and redacts it automatically through the installed hooks.
 - Re-run `init` in every fresh clone: the notes wiring and hooks are per-clone
   and not committed.
 
 ### Step 3: make a commit and inspect the captured log
 
-**Real path:** open an OpenCode or VS Code/Copilot conversation in this
-repository, then make an ordinary commit after the turn finishes. The installed
-`commit-msg` hook captures only newly appended session data into the redacted
-pending spool, and `post-commit` attaches the trailer and git note.
+**Real path:** open an OpenCode, VS Code/Copilot or Claude Code conversation in
+this repository, then make an ordinary commit after the turn finishes. The
+installed `commit-msg` hook captures only newly appended session data into the
+redacted pending spool, and `post-commit` attaches the trailer and git note.
 
 Inspect the result with:
 
@@ -693,12 +695,17 @@ per-clone fetch refspec, rewrite configuration and warn-only hooks (details in
 
 ### Capture at hook time
 
-- **Sources:** `opencode` (OpenCode 2.x SQLite read-only) and `copilot`
-  (VS Code/Copilot legacy `workspaceStorage/chatSessions`, the Copilot CLI
-  session store `~/.copilot/session-store.db`, and its sibling `session-state`
-  events for decoded reasoning text, all read-only) prompts are captured
-  automatically by the installed `commit-msg` hook before the pending spool is
-  drained.
+- **Sources:** `opencode` (OpenCode 2.x SQLite read-only), `copilot` (VS
+  Code/Copilot legacy `workspaceStorage/chatSessions`, the Copilot CLI session
+  store `~/.copilot/session-store.db`, and its sibling `session-state` events
+  for decoded reasoning text, all read-only) and `claudecode` (Claude Code
+  JSONL session transcripts directly under `~/.claude/projects/<project>/`,
+  read-only) prompts are captured automatically by the installed `commit-msg`
+  hook before the pending spool is drained. Human-typed user prompts are
+  captured by default; tool results, assistant messages, sidechain/subagent
+  records, meta/compaction/warmup/slash-command/shell `!` records and other
+  non-prompt records are excluded, and malformed Claude Code transcript
+  structure warns loudly value-free rather than silently dropping prompts.
 - **Redaction and spool:** entries are redacted at capture time with the
   built-in plus repo/org/local rule layers and merged into
   `.git/promptpacket/pending.json`.
@@ -714,8 +721,10 @@ per-clone fetch refspec, rewrite configuration and warn-only hooks (details in
 - **Remote-SSH/dev containers:** mount the host VS Code user-data directory and
   set
   `git config --local --add promptpacket.copilotideUserDataDir copilotide:<mount>/Code`
-  (see
-  [docs/configuration.md](docs/configuration.md#harness-session-discovery-and-remote-ssh--dev-container-override)).
+  (or mount the host `~/.claude` directory and set
+  `git config --local --add promptpacket.claudecodeUserDataDir <mount>/.claude`);
+  see
+  [docs/configuration.md](docs/configuration.md#harness-session-discovery-and-remote-ssh--dev-container-override).
 - **Preview:** `promptpacket capture --dry-run` previews a capture without
   writing; the synthetic pending spool below remains useful for tests and
   fallback.
@@ -868,9 +877,11 @@ promptpacket doctor --fix    # safe, reversible, announced repairs
 
 ### Capture checks
 
-Doctor checks harness session locations (OpenCode SQLite database and VS Code
-Copilot `workspaceStorage` overrides), recent sessions, the per-clone capture
-watermark state (sane / stale / ahead of reality / invalid), configured
+Doctor checks harness session locations (OpenCode SQLite database, VS Code
+Copilot `workspaceStorage` overrides and the Copilot CLI session store, and
+Claude Code `~/.claude/projects` directories and
+`promptpacket.claudecodeUserDataDir` overrides), recent sessions, the per-clone
+capture watermark state (sane / stale / ahead of reality / invalid), configured
 Remote-SSH/dev-container overrides (missing visibility warns loudly as a missing
 log), pending spool validity/count and the effective `attachStaleWindowDays`
 staleness cutoff. Full check details, JSON shape, visibility behavior and test

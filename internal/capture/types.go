@@ -1,5 +1,5 @@
 // Package capture implements the internal capture interface and the built-in
-// borrow-backed harness providers (OpenCode and VS Code/Copilot). It reads
+// harness providers (OpenCode, VS Code/Copilot and Claude Code). It reads
 // persisted local session data at hook time, normalizes it into an in-memory
 // session contract, applies our own capture-time redaction, maps entries to the
 // promptpacket-log/0.2 schema, and appends newly captured entries to the
@@ -21,8 +21,9 @@ import (
 // by the built-in providers. New providers own their own source id; shared
 // sync/watermark/doctor code never switches on these values.
 const (
-	SourceOpenCode = "opencode"
-	SourceCopilot  = "copilot"
+	SourceOpenCode   = "opencode"
+	SourceCopilot    = "copilot"
+	SourceClaudeCode = "claudecode"
 )
 
 // CopilotUserDataDirConfigKey is the local per-clone git config key

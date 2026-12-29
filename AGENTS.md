@@ -45,7 +45,7 @@ feature-developed product. Keep process proportional:
 Single static Go binary core (ADR 0001); thin pinned wrappers per ecosystem
 (npm dev dependency, pip, config pin). One capture integration (per-harness field mappers, behind an internal
 interface) normalizes harness session data (VS Code/Copilot, OpenCode,
-Claude Code planned) into one schema; post-commit hook attaches redacted
+Claude Code) into one schema; post-commit hook attaches redacted
 logs to commits via trailer + git notes; optional PR pipelines (Azure DevOps, GitHub) render
 the prompt/model table; review evaluates prompt + model against acceptance
 criteria.

@@ -1,6 +1,6 @@
 # ADR 0004: Prompt-log schema and independent schema versioning
 
-Status: Accepted (2026-12-28); amended (2026-12-28)
+Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-29)
 
 ## Context
 
@@ -223,3 +223,27 @@ evidence live in [schema-proposal.md](../schema-proposal.md).
   Copilot CLI session-store source is recorded in ADR 0015.
 - Evidence: `internal/capture/copilot_store.go`, `mapper.go`,
   `copilot_store_test.go`; `docs/schema-proposal.md` §8; `docs/backfill.md`.
+
+### 2026-12-29 — issue #62 Claude Code mapper (no schema change)
+
+- **Claude Code is no longer future work:** the third built-in provider
+  (`claudecode`) in `internal/capture/claudecode.go` maps Claude Code JSONL
+  session transcripts (see [ADR 0002](0002-capture-integration.md) 2026-12-29
+  amendment and [capture-evaluation.md](../capture-evaluation.md) §16) as
+  human-origin prompts with per-message `message.model` / `messageModels`,
+  decoded thinking-block `reasoningTail` (opaque omitted), assistant tool_use
+  `filesChanged`/path evidence, normalized usage and prompt RFC 3339 UTC
+  timestamps; `reasoningEffort` stays absent (no authoritative effort field);
+  sidechain/subagent records are orchestrator-classified and excluded.
+- **No schema or optional-field change:** `promptpacket-log/0.2` stays the
+  writer version and the closed v1 optional-field list is unchanged; D4/D5/D7
+  behavior uses the existing optional-field and mapper rules. Real-world
+  Claude Code transcript validation still needs a volunteer tester (synthetic
+  fixtures only in issue #62); this amendment records the mapper implementation
+  and does not settle unobserved format assumptions.
+- Topic docs updated: [schema-proposal.md](../schema-proposal.md) §8,
+  [capture-evaluation.md](../capture-evaluation.md) §16,
+  [configuration.md](../configuration.md), [doctor.md](../doctor.md),
+  [backfill.md](../backfill.md).
+- Evidence: issue #62; `internal/capture/claudecode.go`,
+  `internal/capture/claudecode_test.go`; `docs/schema-proposal.md` §8.

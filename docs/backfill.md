@@ -4,7 +4,9 @@
 `refs/notes/promptpacket` notes for existing commits from local harness
 session data, using the same capture providers, redaction engine and
 `promptpacket-log/0.2` schema as normal hook-time capture. Recorded in
-[ADR 0015](adr/0015-copilot-cli-session-store-and-backfill.md).*
+[ADR 0015](adr/0015-copilot-cli-session-store-and-backfill.md); Claude Code
+capture provider posture in the
+[ADR 0002](adr/0002-capture-integration.md#amendments) (2026-12-29 amendment).*
 
 ## When to use it
 
@@ -46,10 +48,12 @@ the non-force push fails/diverges), `2` usage error.
 
 1. Performs a full, cursor-independent scan of the configured capture
    providers for this repository (OpenCode SQLite, legacy VS Code Copilot
-   `workspaceStorage/chatSessions`, and the Copilot CLI session store
+   `workspaceStorage/chatSessions`, the Copilot CLI session store
    `~/.copilot/session-store.db` plus its sibling
    `~/.copilot/session-state/<session-id>/events.jsonl` used by newer VS Code
-   agent-host sessions). Prompts and reasoning text are redacted with the
+   agent-host sessions, and Claude Code JSONL session transcripts under
+   `~/.claude/projects` / `$CLAUDE_CONFIG_DIR` / `promptpacket.claudecodeUserDataDir`).
+   Prompts and reasoning text are redacted with the
    current built-in plus repo/org/local rule layers before they leave the
    capture package; raw prompt/reasoning text is never written to notes.
 2. Considers commits in `--range` ordered chronologically by committer
@@ -120,6 +124,41 @@ Remote-SSH/dev-container mounts or controlled runs; a missing default store in
 a Remote-SSH/dev-container environment warns loudly as a missing log, matching
 the legacy Copilot source. `doctor` reports the store path, visible
 sessions/turns and cursor-ahead checks without reading prompt text.
+
+## Claude Code JSONL support
+
+Claude Code writes local session transcripts as JSONL under its config
+directory's `projects/` tree (`~/.claude/projects/<encoded-project>/<session-id>.jsonl`
+by default, or `$CLAUDE_CONFIG_DIR/projects`; a local per-clone
+`promptpacket.claudecodeUserDataDir` override names either the Claude config
+directory containing `projects/` or a `projects` directory for mounts/tests).
+Backfill works automatically through the same provider scan with no Claude
+Code special-case:
+
+- only direct `*.jsonl` session transcripts under project directories are read
+  (nested `subagents/` and `tool-results/` are not prompts; `*.orphaned-*`
+  backups are skipped; symlinks are not followed; 64 MiB per file and a
+  2,000-file scan cap); reads are read-only with no network calls;
+- human prompts are `type:"user"` text records, excluding tool results,
+  sidechain/subagent records, meta/compaction/warmup/slash-command and `!`
+  shell records; malformed transcript structure fails loud value-free and skips
+  that session's prompts;
+- assistant `message.model` supplies model identity, decoded `thinking` blocks
+  supply the optional redacted/truncated `reasoningTail` (opaque ignored),
+  write/edit `tool_use` paths supply `filesChanged` and path/shell inputs give
+  multi-repo evidence, and timestamps are the prompt record's RFC 3339 UTC time;
+- deterministic `entryId` is the native prompt `uuid` and `sequence` is the
+  human-prompt ordinal; backfill's full scan ignores the capture cursor and
+  attaches matching notes to commits whose committer-time window includes the
+  prompt; the normal capture watermark advances only under the generic backfill
+  conditions above;
+- branch attribution uses the worktree reflog at backfill time (ambiguous
+  remains explicit `unknown`); the provider never stamps branch;
+- **validation note:** no live real-world Claude Code transcript validation was
+  run for the provider (synthetic fixtures only); a volunteer Claude Code
+  tester should confirm real record shapes/markers before relying on backfill
+  for a live Claude Code install (see
+  [capture-evaluation.md](capture-evaluation.md) §16).
 
 ## Backfill caveats (what backfill cannot fully reproduce)
 

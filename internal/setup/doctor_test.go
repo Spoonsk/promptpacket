@@ -145,7 +145,7 @@ func TestDoctorHealthyRepoDiagnosesAllLinks(t *testing.T) {
 		t.Errorf("capture summary does not report healthy capture: %q", capture.Summary)
 	}
 	if !strings.Contains(capture.Summary, "no local harness session locations were found") {
-		t.Errorf("healthy capture summary must not claim locations are readable when both providers are absent: %q", capture.Summary)
+		t.Errorf("healthy capture summary must not claim locations are readable when no providers are present: %q", capture.Summary)
 	}
 	joinedCapture := strings.Join(capture.Details, "\n")
 	for _, want := range []string{

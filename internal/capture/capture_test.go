@@ -29,6 +29,13 @@ func newCaptureRepo(t *testing.T) (gitutil.Repo, string, string) {
 	}
 	common := filepath.Join(dir, ".git")
 	pending := filepath.Join(common, "promptpacket", "pending.json")
+	// Isolate the Claude Code provider's default discovery from any ambient
+	// host ~/.claude/projects store so capture tests stay hermetic.
+	claudeConfig := filepath.Join(t.TempDir(), "claude-empty")
+	if err := os.MkdirAll(filepath.Join(claudeConfig, "projects"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", claudeConfig)
 	return gitutil.Repo{Root: dir, GitDir: common}, common, pending
 }
 
