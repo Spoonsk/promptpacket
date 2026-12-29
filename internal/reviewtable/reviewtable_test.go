@@ -104,6 +104,81 @@ func TestRenderBranchColumnKnownUnknownAndAbsent(t *testing.T) {
 	}
 }
 
+func TestRenderOrchestratorOriginLabelConditionalAndSafe(t *testing.T) {
+	human := testEntry("opencode", "ses_parent", "h1", 1, "Human prompt", logschema.Model{Name: "GPT-4o", RawID: "gpt-4o"})
+	human.PromptOrigin = "human"
+	orch := testEntry("opencode", "ses_child", "c1", 1, "Orchestrator prompt | untrusted <script>", logschema.Model{Name: "GPT-4o", RawID: "gpt-4o"})
+	orch.PromptOrigin = "orchestrator"
+	orch.Conversation.ParentID = "ses_parent"
+	absent := testEntry("opencode", "ses_other", "a1", 1, "Legacy entry", logschema.Model{Name: "GPT-4o", RawID: "gpt-4o"})
+
+	// No orchestrator entries => no Origin column (default/README sample pinned).
+	plain, err := Render(Input{Range: "HEAD", Extract: presentResult(human, absent)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(plain.Markdown, "| Origin |") {
+		t.Errorf("Origin column rendered without orchestrator entries:\n%s", plain.Markdown)
+	}
+	if !strings.Contains(plain.Markdown, "| Conversation (short) | Prompt (redacted, quoted data) | Model |") {
+		t.Errorf("default header changed:\n%s", plain.Markdown)
+	}
+
+	// Mixed entries => conditional Origin column labels orchestrator, human and
+	// absent-origin entries unambiguously; labels are escaped data (fixed enum).
+	res, err := Render(Input{Range: "main..HEAD", Extract: presentResult(human, orch, absent)})
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	md := res.Markdown
+	if !strings.Contains(md, "| Conversation (short) | Origin | Prompt (redacted, quoted data) | Model |") {
+		t.Errorf("Origin column header missing:\n%s", md)
+	}
+	for _, want := range []string{
+		"| opencode/ses_parent | human |",
+		"| opencode/ses_child | orchestrator |",
+		"| opencode/ses_other | — |",
+		`"Orchestrator prompt \| untrusted &lt;script&gt;"`,
+	} {
+		if !strings.Contains(md, want) {
+			t.Errorf("markdown missing %q:\n%s", want, md)
+		}
+	}
+	if strings.Contains(md, "<script>") || strings.Contains(md, "| orchestrator | untrusted") {
+		t.Errorf("orchestrator row/framing escaped:\n%s", md)
+	}
+	for _, line := range strings.Split(md, "\n") {
+		if !strings.HasPrefix(line, "|") {
+			continue
+		}
+		if got := strings.Count(strings.ReplaceAll(line, `\|`, ""), "|"); got != 5 {
+			t.Errorf("origin table line has %d unescaped pipes, want 5: %q", got, line)
+		}
+	}
+	if res.Report.Rows[1].PromptOrigin != "orchestrator" || res.Report.Rows[0].PromptOrigin != "human" || res.Report.Rows[2].PromptOrigin != "" {
+		t.Errorf("row promptOrigin fields = %q/%q/%q", res.Report.Rows[0].PromptOrigin, res.Report.Rows[1].PromptOrigin, res.Report.Rows[2].PromptOrigin)
+	}
+	reportJSON, err := json.Marshal(res.Report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(reportJSON), `"promptOrigin":"orchestrator"`) || strings.Contains(string(reportJSON), `"promptOrigin":null`) {
+		t.Errorf("JSON report promptOrigin = %s", reportJSON)
+	}
+
+	// Column order with branch and origin both shown: Conversation, Branch,
+	// Origin, Prompt, Model (then tail when shown).
+	orch.Branch = "feature/orch"
+	orch.BranchBasis = logschema.BranchBasisReflog
+	withBranch, err := Render(Input{Range: "HEAD", Extract: presentResult(human, orch)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(withBranch.Markdown, "| Conversation (short) | Branch | Origin | Prompt (redacted, quoted data) | Model |") {
+		t.Errorf("branch+origin header order wrong:\n%s", withBranch.Markdown)
+	}
+}
+
 func TestRenderOldLogWithoutBranchAttributionOmitsBranchColumn(t *testing.T) {
 	old := testEntry("opencode", "ses_1", "e1", 1, "Old log prompt", logschema.Model{Name: "GPT-4o", RawID: "gpt-4o"})
 	old.SchemaVersion = logschema.LegacySchemaVersion

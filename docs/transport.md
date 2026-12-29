@@ -562,8 +562,26 @@ default (matching D10 default top-level/human-only; existing entries with
 `promptOrigin` absent or `"human"` are unaffected). Post-commit warns loudly
 with a count and sanitized `<source>/<id>` labels only. System/generated/
 synthetic/tool/compaction/warmup exclusion remains a capture mapper obligation
-(D11); orchestrator entries never attach by default, and deeper/nested prompt
-levels may become configurable later.
+(D11); orchestrator entries never attach by default.
+
+**Opt-in (issue #51, [ADR 0016](adr/0016-opt-in-orchestrator-prompt-capture.md)):**
+when the effective `orchestratorPromptCapture` setting is true **and** at least
+one matcher rule is configured (committed `orchestratorCaptureRules` and/or
+local per-clone `git config --local --add
+promptpacket.captureOrchestratorSession <source>/<id>` exact-session rules), both
+`commit-msg` and `post-commit` pass the same include flag so opted-in
+orchestrator entries survive the pollution filter and attach with a matching
+trailer hash; the default orchestrator count/source-id warning is not emitted
+for attached entries. Capture is the matching enforcement point (only matched
+OpenCode direct-child entries are emitted; grandchildren are never read) and
+transport trusts that provenance rather than re-matching title/agent metadata
+(not stored on entries). Local malformed/empty values warn loudly naming
+`promptpacket.captureOrchestratorSession` only (never echoed) and are ignored;
+read errors fail open to no local rules with a value-free warning. An org policy
+force/lock-off (`{"forced":false}`/`{"allowed":[false]}`) or the setting
+resolving false keeps the default exclusion. Documented residual: a manually
+seeded or stale orchestrator pending entry attaches when the effective opt-in is
+active even if it would not match a committed rule.
 
 ### Future-skew guard (vector 9)
 
@@ -668,7 +686,9 @@ implements these obligations:
   `TestCopilotRemoteDevContainerTopologyAndMissingOverrideWarning` and
   `TestE2EMultiRepoWorkspaceTargetingTwoSiblingRepos`.
 - **Opt-out and privacy notice (implemented):** capture-time filtering excludes
-  non-human/child-orchestrator records; the local per-clone
+  non-human/child-orchestrator records by default; ADR 0016 adds the opt-in
+  matcher for matched OpenCode direct-child sessions (same capture-time
+  redaction and never-store-raw rules); the local per-clone
   `promptpacket.excludeConversation` key remains the transport-side drop for
   conversations already spooled; the privacy warning that attached prompts are
   published into repo history and readable by anyone with repo access remains
@@ -681,13 +701,17 @@ implements these obligations:
   cursor with a loud value-free warning (at-least-once; transport dedupe).
 - **Double capture (implemented):** one capture path per source/provider and
   one watermark key per `(source, conversation.id)`.
-- **Non-human entries (implemented):** mappers exclude OpenCode
+- **Non-human entries (implemented; opt-in orchestrator extension issue #51):**
+  mappers exclude OpenCode
   `system`/`synthetic`/`skill`/`compaction`/`idle`/lifecycle and `shell` (`!`
-  command) records and child sessions (`parent_id` set, classified orchestrator
-  and not emitted by default; no opt-in added here); Copilot empty/synthetic
-  editing-only requests are skipped; images/attachments are never captured
-  (attachment bodies are not read, binary/NUL/invalid-UTF-8 prompt text is
-  dropped). Human prompts carry `promptOrigin: "human"`.
+  command) records; OpenCode direct child sessions (`parent_id` set,
+  classified orchestrator) are not read/emitted by default and, when the ADR
+  0016 matcher is active, only matched direct children are captured with
+  `promptOrigin: "orchestrator"` + `conversation.parentId` (grandchildren never
+  selected); Copilot empty/synthetic editing-only requests are skipped;
+  images/attachments are never captured (attachment bodies are not read,
+  binary/NUL/invalid-UTF-8 prompt text is dropped). Human prompts carry
+  `promptOrigin: "human"`.
 - **Optional author identity:** unchanged accepted limitation (vector 5); no
   author field is inferred.
 - **Clock skew (implemented):** mappers emit prompt timestamps in UTC RFC 3339
@@ -704,9 +728,14 @@ implements these obligations:
   provider behind the `Provider` (`Name`/`Capture`/`Inspect`) interface does
   not change shared sync/watermark/doctor/CLI logic. On each sync only new
   appended session data is read: an unchanged session skips message reads
-  (OpenCode signature) or file parsing (Copilot file identity), an unchanged
-  OpenCode database/WAL file identity skips reopening SQLite entirely, and a
-  commit with no new prompts leaves the pending spool untouched. The watermark
+  (OpenCode signature) or file parsing (Copilot file identity); when the ADR
+  0016 orchestrator opt-in matcher is inactive an unchanged OpenCode
+  database/WAL file identity skips reopening SQLite entirely, while an active
+  matcher always re-reads session metadata so a changed rule can select an
+  existing direct child (unchanged message histories still skip via per-session
+  signatures; unmatched children are skipped before message reads and are not
+  watermarked), and a commit with no new prompts leaves the pending spool
+  untouched. The watermark
   advances only after new redacted entries are durably written (temp + fsync +
   atomic rename) to the per-worktree pending spool; a failed pending write
   leaves the watermark unchanged, and a failed watermark write after a pending
@@ -861,7 +890,8 @@ container format to the per-worktree spool:
 - Every entry must carry `schemaVersion: "promptpacket-log/0.2"` (or legacy
   `"promptpacket-log/0.1"`). Before validation, transport applies the
   pollution filters (local conversation exclusions, default orchestrator
-  exclusion, 30-day stale window) and drops matched entries intentionally; it
+  exclusion unless the ADR 0016 opt-in matcher is active, 30-day stale window)
+  and drops matched entries intentionally; it
   then validates each remaining entry (including any `branch`/`branchBasis`
   fields), deduplicates on `(conversation.source, conversation.id, entryId)`,
   applies attach-time branch attribution, stamps the current schema version, and
@@ -1346,11 +1376,16 @@ Real-git tests build the binary and exercise temporary repositories:
 - extractor range/order/dedupe, missing vs empty states, unknown schema
   warning, legacy 0.1 compatibility (no warning, no branch fields), malformed
   note error, invalid range;
-- pollution guards (issue #26): local per-clone `excludeConversation`
+- pollution guards (issue #26, plus ADR 0016 opt-in orchestrator include):
+  local per-clone `excludeConversation`
   multivalue exclusion (partial and all-excluded spool consumption, malformed
-  config warning naming setting only), stale window (default 30-day with
+  config warning naming setting only), local per-clone
+  `promptpacket.captureOrchestratorSession` exact-session matcher key (malformed
+  warning naming key only), stale window (default 30-day with
   configured override test) with count-only warning naming the configured days
-  and drain, orchestrator default exclusion with count/source warning,
+  and drain, orchestrator default exclusion with count/source warning and
+  opt-in include surviving both hooks with matching trailer hash (default
+  unchanged),
   future-skew count-only warning with branch attribution unknown, per-worktree
   and clone spool isolation, resumed-session duplicate triple attach/read dedupe,
   real-git merge commit skip (automatic and conflict-resolution), automatic

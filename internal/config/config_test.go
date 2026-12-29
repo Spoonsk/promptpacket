@@ -101,8 +101,8 @@ func assertSettingsTableMatches(t *testing.T, label, doc string) {
 
 func TestDefinitionsDefaultsAndDocDrift(t *testing.T) {
 	defs := Definitions()
-	if len(defs) != 8 {
-		t.Fatalf("definitions = %d, want 8 canonical settings", len(defs))
+	if len(defs) != 9 {
+		t.Fatalf("definitions = %d, want 9 canonical settings", len(defs))
 	}
 	wantInts := map[string]int{
 		SettingAttachStaleWindowDays:         30,
@@ -120,6 +120,9 @@ func TestDefinitionsDefaultsAndDocDrift(t *testing.T) {
 	}
 	if !DefaultBool(SettingReviewSkill) {
 		t.Errorf("DefaultBool(reviewSkill) = false, want true")
+	}
+	if DefaultBool(SettingOrchestratorPromptCapture) {
+		t.Errorf("DefaultBool(orchestratorPromptCapture) = true, want false (human-first default)")
 	}
 	notesDef, ok := Lookup(SettingNotesRetentionDays)
 	if !ok {
@@ -264,7 +267,7 @@ func TestResolutionPrecedenceAndPolicyConstraints(t *testing.T) {
 		if err := eff.HardError(); err != nil {
 			t.Fatalf("defaults hard error: %v", err)
 		}
-		for _, key := range []string{SettingAttachStaleWindowDays, SettingHookTimeoutSeconds, SettingReasoningTailLength, SettingOrgRulesFetchTimeoutSeconds, SettingVisibilityCheckTimeoutSeconds, SettingLocalLogRetentionDays, SettingNotesRetentionDays, SettingReviewSkill} {
+		for _, key := range []string{SettingAttachStaleWindowDays, SettingHookTimeoutSeconds, SettingReasoningTailLength, SettingOrgRulesFetchTimeoutSeconds, SettingVisibilityCheckTimeoutSeconds, SettingLocalLogRetentionDays, SettingNotesRetentionDays, SettingReviewSkill, SettingOrchestratorPromptCapture} {
 			if sv, ok := eff.ByKey[key]; !ok || sv.Source != SourceDefault {
 				t.Errorf("%s = %+v, want source default", key, sv)
 			}
@@ -792,6 +795,187 @@ func TestNotesRetentionDaysDefaultOverrideValidationAndPolicy(t *testing.T) {
 		svLock := effLock.ByKey[SettingNotesRetentionDays]
 		if svLock.IntValue != 30 || svLock.Source != SourceOrgPolicy || !svLock.PolicyLocked || !strings.Contains(svLock.PolicyConstraint, "locked to 30 by org policy") {
 			t.Errorf("locked notesRetentionDays = %+v, want 30 locked", svLock)
+		}
+	})
+}
+
+// Orchestrator prompt capture (ADR 0016) config surface: default false,
+// layered bool setting with org-policy force-off/locking and strict
+// orchestratorCaptureRules parsing (value-free failures).
+func TestOrchestratorPromptCaptureSettingAndRules(t *testing.T) {
+	t.Run("default human-first false", func(t *testing.T) {
+		root := t.TempDir()
+		eff := Load(LoadOptions{RepoRoot: root, MachineConfigPath: filepath.Join(t.TempDir(), "missing.json"), CommonGitDir: t.TempDir()})
+		if err := eff.HardError(); err != nil {
+			t.Fatalf("defaults hard error: %v", err)
+		}
+		sv := eff.ByKey[SettingOrchestratorPromptCapture]
+		if sv.Kind != KindBool || sv.BoolValue || sv.Source != SourceDefault {
+			t.Errorf("orchestratorPromptCapture default = %+v, want false default", sv)
+		}
+		if len(eff.OrchestratorRules) != 0 {
+			t.Errorf("default rules = %+v, want none", eff.OrchestratorRules)
+		}
+	})
+
+	t.Run("repo opt-in and rules parsed strictly", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, RepoConfigFile), `{
+			"settings":{"orchestratorPromptCapture":true},
+			"orchestratorCaptureRules":[
+				{"source":"opencode","sessionId":"ses_one"},
+				{"source":"opencode","title":"nightly-*"},
+				{"source":"opencode","agent":"build"},
+				{"matchAll":true}
+			]
+		}`)
+		eff := Load(LoadOptions{RepoRoot: root, MachineConfigPath: filepath.Join(t.TempDir(), "missing.json"), CommonGitDir: t.TempDir()})
+		if err := eff.HardError(); err != nil {
+			t.Fatalf("valid repo orchestrator config rejected: %v", err)
+		}
+		sv := eff.ByKey[SettingOrchestratorPromptCapture]
+		if !sv.BoolValue || sv.Source != SourceRepo {
+			t.Errorf("orchestratorPromptCapture = %+v, want true repo", sv)
+		}
+		if len(eff.OrchestratorRules) != 4 || eff.OrchestratorRules[0].SessionID != "ses_one" || eff.OrchestratorRules[1].Title != "nightly-*" || eff.OrchestratorRules[2].Agent != "build" || !eff.OrchestratorRules[3].MatchAll {
+			t.Errorf("parsed rules = %+v", eff.OrchestratorRules)
+		}
+	})
+
+	t.Run("machine can opt in locally", func(t *testing.T) {
+		root := t.TempDir()
+		machinePath := filepath.Join(t.TempDir(), "promptpacket", "config.json")
+		writeTestFile(t, machinePath, `{"settings":{"orchestratorPromptCapture":true}}`)
+		eff := Load(LoadOptions{RepoRoot: root, MachineConfigPath: machinePath, CommonGitDir: t.TempDir()})
+		if err := eff.HardError(); err != nil {
+			t.Fatalf("machine opt-in rejected: %v", err)
+		}
+		sv := eff.ByKey[SettingOrchestratorPromptCapture]
+		if !sv.BoolValue || sv.Source != SourceMachine {
+			t.Errorf("machine orchestratorPromptCapture = %+v, want true machine", sv)
+		}
+	})
+
+	t.Run("org policy can force and lock off", func(t *testing.T) {
+		for _, policyBody := range []string{
+			`{"settings":{"orchestratorPromptCapture":{"forced":false}}}`,
+			`{"settings":{"orchestratorPromptCapture":{"allowed":[false]}}}`,
+		} {
+			policyBytes := []byte(policyBody)
+			pointer := validPolicyPointer(policyBytes)
+			root := t.TempDir()
+			// Add rules alongside the pointer to prove force-off overrides them.
+			writeTestFile(t, filepath.Join(root, RepoConfigFile), `{"settings":{},"orchestratorCaptureRules":[{"matchAll":true}],"orgPolicy":{"source":"`+pointer.Source+`","path":"`+pointer.Path+`","commit":"`+pointer.Commit+`","sha256":"`+pointer.SHA256+`"}}`)
+			common := t.TempDir()
+			if err := rulelayers.WriteOrgPolicyCache(common, pointer, policyBytes); err != nil {
+				t.Fatalf("WriteOrgPolicyCache: %v", err)
+			}
+			eff := Load(LoadOptions{RepoRoot: root, MachineConfigPath: filepath.Join(t.TempDir(), "missing.json"), CommonGitDir: common})
+			if err := eff.HardError(); err != nil {
+				t.Fatalf("policy force-off hard error: %v", err)
+			}
+			sv := eff.ByKey[SettingOrchestratorPromptCapture]
+			if sv.BoolValue || !sv.PolicyLocked || !strings.Contains(sv.PolicyConstraint, "locked to false") || (sv.Source != SourceDefault && sv.Source != SourceOrgPolicy) {
+				t.Errorf("policy force-off (%s) = %+v, want false locked to false by org policy", policyBody, sv)
+			}
+			if len(eff.OrchestratorRules) != 1 {
+				t.Errorf("rules should remain parsed while disabled: %+v", eff.OrchestratorRules)
+			}
+		}
+	})
+
+	t.Run("explicit repo true out of policy fails loud fallback false", func(t *testing.T) {
+		policyBytes := []byte(`{"settings":{"orchestratorPromptCapture":{"forced":false}}}`)
+		pointer := validPolicyPointer(policyBytes)
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, RepoConfigFile), `{"settings":{"orchestratorPromptCapture":true},"orchestratorCaptureRules":[{"matchAll":true}],"orgPolicy":{"source":"`+pointer.Source+`","path":"`+pointer.Path+`","commit":"`+pointer.Commit+`","sha256":"`+pointer.SHA256+`"}}`)
+		common := t.TempDir()
+		if err := rulelayers.WriteOrgPolicyCache(common, pointer, policyBytes); err != nil {
+			t.Fatalf("WriteOrgPolicyCache: %v", err)
+		}
+		eff := Load(LoadOptions{RepoRoot: root, MachineConfigPath: filepath.Join(t.TempDir(), "missing.json"), CommonGitDir: common})
+		if eff.HardError() == nil {
+			t.Fatal("explicit repo true against forced-false policy was accepted")
+		}
+		if findProblemContaining(eff.Problems, "orchestratorPromptCapture", "not allowed by org policy", "forced to false") == "" {
+			t.Errorf("missing out-of-policy problem: %v", eff.Problems)
+		}
+		sv := eff.ByKey[SettingOrchestratorPromptCapture]
+		if sv.BoolValue || !sv.PolicyLocked || !strings.Contains(sv.PolicyConstraint, "locked to false") {
+			t.Errorf("fallback orchestratorPromptCapture = %+v, want false locked by org policy", sv)
+		}
+	})
+
+	t.Run("wrong type fails loud naming setting", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, RepoConfigFile), `{"settings":{"orchestratorPromptCapture":"yes"}}`)
+		eff := Load(LoadOptions{RepoRoot: root, MachineConfigPath: filepath.Join(t.TempDir(), "missing.json"), CommonGitDir: t.TempDir()})
+		if eff.HardError() == nil || findProblemContaining(eff.Problems, "orchestratorPromptCapture", "must be true or false") == "" {
+			t.Errorf("wrong type problems = %v", eff.Problems)
+		}
+		if eff.Bool(SettingOrchestratorPromptCapture) {
+			t.Errorf("rejected explicit value used instead of safe false default")
+		}
+	})
+
+	t.Run("invalid orchestratorCaptureRules fail loud value-free", func(t *testing.T) {
+		const marker = "MARKER_SESSION_VALUE_SHOULD_NOT_ECHO"
+		cases := []struct {
+			name string
+			body string
+			want []string
+		}{
+			{"not array", `{"orchestratorCaptureRules":{"sessionId":"x"}}`, []string{"orchestratorCaptureRules", "JSON array"}},
+			{"unknown field", `{"orchestratorCaptureRules":[{"bogus":"` + marker + `"}]}`, []string{"orchestratorCaptureRules", "rule 1", "unknown field"}},
+			{"duplicate key", `{"orchestratorCaptureRules":[{"sessionId":"a","SessionId":"b"}]}`, []string{"duplicate JSON object key"}},
+			{"empty rule", `{"orchestratorCaptureRules":[{}]}`, []string{"orchestratorCaptureRules", "rule 1", "at least one of"}},
+			{"bad type", `{"orchestratorCaptureRules":[{"matchAll":"yes"}]}`, []string{"orchestratorCaptureRules", "rule 1", "matchAll"}},
+			{"bad session chars", `{"orchestratorCaptureRules":[{"sessionId":"` + marker + ` bad"}]}`, []string{"orchestratorCaptureRules", "rule 1", "sessionId"}},
+			{"matchAll combined", `{"orchestratorCaptureRules":[{"matchAll":true,"title":"x"}]}`, []string{"orchestratorCaptureRules", "rule 1", "cannot be combined"}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				root := t.TempDir()
+				writeTestFile(t, filepath.Join(root, RepoConfigFile), tc.body)
+				eff := Load(LoadOptions{RepoRoot: root, MachineConfigPath: filepath.Join(t.TempDir(), "missing.json"), CommonGitDir: t.TempDir()})
+				if eff.HardError() == nil {
+					t.Fatalf("invalid rules accepted")
+				}
+				joined := strings.Join(eff.Problems, "\n")
+				for _, want := range tc.want {
+					if !strings.Contains(joined, want) {
+						t.Errorf("problems = %q, want %q", joined, want)
+					}
+				}
+				if strings.Contains(joined, marker) {
+					t.Errorf("problems echoed raw rule value: %q", joined)
+				}
+				if len(eff.OrchestratorRules) != 0 {
+					t.Errorf("invalid rules applied: %+v", eff.OrchestratorRules)
+				}
+			})
+		}
+	})
+
+	t.Run("machine config rejects top-level rules key", func(t *testing.T) {
+		root := t.TempDir()
+		machinePath := filepath.Join(t.TempDir(), "promptpacket", "config.json")
+		writeTestFile(t, machinePath, `{"orchestratorCaptureRules":[{"matchAll":true}]}`)
+		eff := Load(LoadOptions{RepoRoot: root, MachineConfigPath: machinePath, CommonGitDir: t.TempDir()})
+		if eff.HardError() == nil || findProblemContaining(eff.Problems, "machine config", "unknown key", "orchestratorCaptureRules") == "" {
+			t.Errorf("machine rules key problems = %v", eff.Problems)
+		}
+	})
+
+	t.Run("rules with setting false stay inert (parsed but disabled)", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, RepoConfigFile), `{"orchestratorCaptureRules":[{"matchAll":true}]}`)
+		eff := Load(LoadOptions{RepoRoot: root, MachineConfigPath: filepath.Join(t.TempDir(), "missing.json"), CommonGitDir: t.TempDir()})
+		if err := eff.HardError(); err != nil {
+			t.Fatalf("rules without opt-in should be valid inert config: %v", err)
+		}
+		if eff.Bool(SettingOrchestratorPromptCapture) || len(eff.OrchestratorRules) != 1 {
+			t.Errorf("inert rules state = enabled %v rules %+v", eff.Bool(SettingOrchestratorPromptCapture), eff.OrchestratorRules)
 		}
 	})
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/Spoonsk/promptpacket/internal/orchestrator"
 	"github.com/Spoonsk/promptpacket/internal/rulelayers"
 )
 
@@ -68,11 +69,15 @@ type Effective struct {
 	RepoExists    bool
 	MachineExists bool
 	Policy        PolicyStatus
-	Problems      []string
-	Warnings      []string
-	policyData    *Policy
-	repoLayer     RepoLayer
-	machineLayer  MachineLayer
+	// OrchestratorRules are the validated committed top-level
+	// orchestratorCaptureRules matcher rules (ADR 0016). nil when absent or
+	// invalid (invalid rules are reported in Problems and never applied).
+	OrchestratorRules []orchestrator.Rule
+	Problems          []string
+	Warnings          []string
+	policyData        *Policy
+	repoLayer         RepoLayer
+	machineLayer      MachineLayer
 }
 
 // LoadOptions locates the configuration layers. RepoRoot and CommonGitDir may
@@ -156,6 +161,9 @@ func Load(opts LoadOptions) Effective {
 		policyData:    policy,
 		repoLayer:     repo,
 		machineLayer:  machine,
+	}
+	if !repo.OrchestratorRulesInvalid {
+		eff.OrchestratorRules = append([]orchestrator.Rule(nil), repo.OrchestratorRules...)
 	}
 	eff.Policy = status
 

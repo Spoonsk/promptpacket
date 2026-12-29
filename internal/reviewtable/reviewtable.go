@@ -58,6 +58,7 @@ type Row struct {
 	Conversation    string `json:"conversation"`
 	Branch          string `json:"branch,omitempty"`
 	BranchBasis     string `json:"branchBasis,omitempty"`
+	PromptOrigin    string `json:"promptOrigin,omitempty"`
 	Sequence        int    `json:"sequence"`
 	Entry           string `json:"entry"`
 	Prompt          string `json:"prompt"`
@@ -175,6 +176,7 @@ func Render(in Input) (Result, error) {
 			Conversation:    conversationLabel(e.Conversation),
 			Branch:          e.Branch,
 			BranchBasis:     e.BranchBasis,
+			PromptOrigin:    e.PromptOrigin,
 			Sequence:        e.Sequence,
 			Entry:           entryKey(e),
 			Prompt:          e.Prompt,
@@ -303,6 +305,21 @@ func branchCell(row Row) string {
 	}
 }
 
+// originCell renders the fixed prompt-origin enum for the conditional Origin
+// column (shown only when at least one entry is orchestrator-classified).
+// Orchestrator entries are labelled unambiguously as data so reviewers can
+// distinguish them from human prompts; absent origin renders an em dash.
+func originCell(row Row) string {
+	switch row.PromptOrigin {
+	case "orchestrator":
+		return escapeLabel("orchestrator")
+	case "human":
+		return escapeLabel("human")
+	default:
+		return "—"
+	}
+}
+
 func normalizeText(s string) string {
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	return strings.ReplaceAll(s, "\r", "\n")
@@ -423,6 +440,7 @@ func renderMarkdown(report Report, criteria string, hasCriteria bool, tableOnly 
 		b.WriteString("\n## Prompt/model table\n\n")
 		hasTail := false
 		hasBranch := false
+		hasOrchestratorOrigin := false
 		for _, row := range report.Rows {
 			if row.ReasoningTail != "" {
 				hasTail = true
@@ -430,10 +448,16 @@ func renderMarkdown(report Report, criteria string, hasCriteria bool, tableOnly 
 			if row.Branch != "" || row.BranchBasis != "" {
 				hasBranch = true
 			}
+			if row.PromptOrigin == "orchestrator" {
+				hasOrchestratorOrigin = true
+			}
 		}
 		headerCells := []string{"Conversation (short)"}
 		if hasBranch {
 			headerCells = append(headerCells, "Branch")
+		}
+		if hasOrchestratorOrigin {
+			headerCells = append(headerCells, "Origin")
 		}
 		headerCells = append(headerCells, "Prompt (redacted, quoted data)", "Model")
 		if hasTail {
@@ -449,6 +473,9 @@ func renderMarkdown(report Report, criteria string, hasCriteria bool, tableOnly 
 			cells := []string{escapeLabel(row.Conversation)}
 			if hasBranch {
 				cells = append(cells, branchCell(row))
+			}
+			if hasOrchestratorOrigin {
+				cells = append(cells, originCell(row))
 			}
 			cells = append(cells, quoteData(row.Prompt), escapeLabel(row.Model))
 			if hasTail {

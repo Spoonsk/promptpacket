@@ -27,6 +27,7 @@ import (
 	"github.com/Spoonsk/promptpacket/internal/extract"
 	"github.com/Spoonsk/promptpacket/internal/gitutil"
 	"github.com/Spoonsk/promptpacket/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/orchestrator"
 	"github.com/Spoonsk/promptpacket/internal/redaction"
 	"github.com/Spoonsk/promptpacket/internal/redaction/corpus"
 	"github.com/Spoonsk/promptpacket/internal/reviewtable"
@@ -1235,6 +1236,19 @@ type captureReport struct {
 	Providers        []capture.ProviderInfo `json:"providers,omitempty"`
 }
 
+// orchestratorMatcherForCLI builds the effective direct-child orchestrator
+// matcher (ADR 0016) for manual command paths from the effective
+// orchestratorPromptCapture setting, committed repo orchestratorCaptureRules
+// and the local per-clone exact-session key, printing value-free local-rule
+// warnings on stderr.
+func orchestratorMatcherForCLI(repo gitutil.Repo, eff config.Effective, stderr io.Writer) orchestrator.Matcher {
+	local := orchestrator.LoadLocalRulesContext(context.Background(), repo)
+	for _, w := range orchestrator.LocalRuleWarnings(local) {
+		fmt.Fprintf(stderr, "%s: warning: %s\n", binaryName, w)
+	}
+	return orchestrator.NewMatcher(eff.Bool(config.SettingOrchestratorPromptCapture), orchestrator.CombineRules(eff.OrchestratorRules, local.Rules))
+}
+
 func runCapture(args []string, stdout, stderr io.Writer) int {
 	dryRun := false
 	jsonOutput := false
@@ -1277,12 +1291,14 @@ func runCapture(args []string, stdout, stderr io.Writer) int {
 	if _, ok := eff.ByKey[config.SettingReasoningTailLength]; ok {
 		reasoningLen = eff.Int(config.SettingReasoningTailLength)
 	}
+	matcher := orchestratorMatcherForCLI(repo, eff, stderr)
 	res, err := capture.Sync(context.Background(), capture.Options{
 		Repo:                repo,
 		CommonGitDir:        repo.CommonGitDir(),
 		PendingPath:         transport.PendingPath(repo),
 		RuleSets:            loadedRules.RuleSets,
 		ReasoningTailLength: reasoningLen,
+		OrchestratorMatcher: matcher,
 		DryRun:              dryRun,
 	})
 	for _, w := range res.Warnings {
@@ -1415,6 +1431,7 @@ func runBackfill(args []string, stdout, stderr io.Writer) int {
 	if _, ok := eff.ByKey[config.SettingAttachStaleWindowDays]; ok {
 		staleDays = eff.Int(config.SettingAttachStaleWindowDays)
 	}
+	matcher := orchestratorMatcherForCLI(repo, eff, stderr)
 	res, err := backfill.Run(context.Background(), backfill.Options{
 		Repo:                repo,
 		CommonGitDir:        repo.CommonGitDir(),
@@ -1422,6 +1439,7 @@ func runBackfill(args []string, stdout, stderr io.Writer) int {
 		RuleSets:            loadedRules.RuleSets,
 		ReasoningTailLength: reasoningLen,
 		StaleWindowDays:     staleDays,
+		OrchestratorMatcher: matcher,
 		DryRun:              dryRun,
 		Push:                push,
 		Remote:              remote,

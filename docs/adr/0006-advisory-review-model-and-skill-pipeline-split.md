@@ -1,6 +1,6 @@
 # ADR 0006: Advisory review model, prompt-injection safety and skill/pipeline split
 
-Status: Accepted (2026-12-28); amended (2026-12-28)
+Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-29)
 
 ## Context
 
@@ -151,3 +151,19 @@ states, exit codes, skill behavior and example helper behavior live in
   [ADR 0004](0004-prompt-log-schema-and-versioning.md),
   [ADR 0009](0009-product-versioning-and-release-process.md),
   [ADR 0011](0011-strict-parsing-and-value-free-diagnostics.md).
+
+## Amendments
+
+### 2026-12-29 — orchestrator origin label in the review table (issue #51)
+
+- Opted-in orchestrator entries (ADR 0016) are labelled in the deterministic
+  review table so reviewers can distinguish them from human prompts: a
+  conditional **Origin** column appears only when at least one rendered entry
+  has `promptOrigin: "orchestrator"` (default human-only tables and the README
+  sample are unchanged). When shown, rows render the fixed schema enum escaped
+  as data (`orchestrator`, `human`, or `—` for absent/legacy) and the JSON row
+  carries optional `promptOrigin` (omitted when absent). The advisory review
+  model, injection-as-data escaping and table-only pipeline comments are
+  otherwise unchanged.
+- Evidence: issue #51; [ADR 0016](0016-opt-in-orchestrator-prompt-capture.md);
+  `internal/reviewtable/reviewtable.go`; [review.md](../review.md).

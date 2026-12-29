@@ -122,6 +122,7 @@ func TestE2EConfigDefaultsPlainAndJSONInspection(t *testing.T) {
 		"localLogRetentionDays = 30 (source: default)",
 		"notesRetentionDays = 0 (source: default)",
 		"reviewSkill = true (source: default)",
+		"orchestratorPromptCapture = false (source: default)",
 		"Org policy: not configured",
 		"Redaction floor:",
 		"immutable",
@@ -141,8 +142,8 @@ func TestE2EConfigDefaultsPlainAndJSONInspection(t *testing.T) {
 	if rep.SchemaVersion != "promptpacket-config/0.1" {
 		t.Errorf("schemaVersion = %q", rep.SchemaVersion)
 	}
-	if len(rep.Settings) != 8 {
-		t.Errorf("settings = %d, want 8", len(rep.Settings))
+	if len(rep.Settings) != 9 {
+		t.Errorf("settings = %d, want 9", len(rep.Settings))
 	}
 	if rep.RepoConfigPath == "" || rep.MachineConfigPath == "" {
 		t.Errorf("config paths missing: repo=%q machine=%q", rep.RepoConfigPath, rep.MachineConfigPath)
@@ -150,7 +151,7 @@ func TestE2EConfigDefaultsPlainAndJSONInspection(t *testing.T) {
 	if rep.RepoConfigPresent || rep.MachineConfigPresent {
 		t.Errorf("config present flags = %v/%v, want false/false", rep.RepoConfigPresent, rep.MachineConfigPresent)
 	}
-	for _, key := range []string{"attachStaleWindowDays", "hookTimeoutSeconds", "reasoningTailLength", "orgRulesFetchTimeoutSeconds", "visibilityCheckTimeoutSeconds", "localLogRetentionDays", "notesRetentionDays", "reviewSkill"} {
+	for _, key := range []string{"attachStaleWindowDays", "hookTimeoutSeconds", "reasoningTailLength", "orgRulesFetchTimeoutSeconds", "visibilityCheckTimeoutSeconds", "localLogRetentionDays", "notesRetentionDays", "reviewSkill", "orchestratorPromptCapture"} {
 		_, source, _, _ := rep.setting(t, key)
 		if source != "default" {
 			t.Errorf("%s source = %q, want default", key, source)
@@ -181,7 +182,7 @@ func TestE2EConfigRepoAndMachineOverrideSources(t *testing.T) {
 	env := newE2EEnv(t)
 	r := newTestRepo(t, env)
 	r.addBareRemote("origin")
-	r.writeFile(".promptpacket.json", `{"settings":{"attachStaleWindowDays":14,"hookTimeoutSeconds":8,"notesRetentionDays":90}}`)
+	r.writeFile(".promptpacket.json", `{"settings":{"attachStaleWindowDays":14,"hookTimeoutSeconds":8,"notesRetentionDays":90,"orchestratorPromptCapture":true},"orchestratorCaptureRules":[{"source":"opencode","sessionId":"ses_sample"}]}`)
 	writeE2EMachineConfig(t, r, `{"settings":{"hookTimeoutSeconds":11}}`)
 
 	res := r.cli("config", "--json")
@@ -197,6 +198,9 @@ func TestE2EConfigRepoAndMachineOverrideSources(t *testing.T) {
 	}
 	if v, src, _, _ := rep.setting(t, "notesRetentionDays"); v != float64(90) || src != "repo" {
 		t.Errorf("notesRetentionDays = %v source %q, want 90 repo", v, src)
+	}
+	if v, src, _, _ := rep.setting(t, "orchestratorPromptCapture"); v != true || src != "repo" {
+		t.Errorf("orchestratorPromptCapture = %v source %q, want true repo", v, src)
 	}
 	if !rep.RepoConfigPresent || !rep.MachineConfigPresent {
 		t.Errorf("config present flags = %v/%v, want true/true", rep.RepoConfigPresent, rep.MachineConfigPresent)
@@ -236,6 +240,23 @@ func TestE2EConfigValidationErrorsFailLoudNamingSetting(t *testing.T) {
 		res := r.cli("config", "--json")
 		if res.code != 1 || res.stdout != "" || !strings.Contains(res.stderr, "attachStaleWindowDays") || !strings.Contains(res.stderr, "out of range") {
 			t.Errorf("config out of range = (%d, %q, %q)", res.code, res.stdout, res.stderr)
+		}
+	})
+
+	t.Run("repo invalid orchestratorCaptureRules fail loud value-free", func(t *testing.T) {
+		env := newE2EEnv(t)
+		r := newTestRepo(t, env)
+		r.writeFile(".promptpacket.json", `{"settings":{"orchestratorPromptCapture":true},"orchestratorCaptureRules":[{"bogus":"MARKER_RAW_RULE_VALUE"}]}`)
+		res := r.cli("config", "--json")
+		if res.code != 1 || res.stdout != "" || !strings.Contains(res.stderr, "orchestratorCaptureRules") || !strings.Contains(res.stderr, "rule 1") || !strings.Contains(res.stderr, "unknown field") {
+			t.Errorf("config invalid orchestrator rules = (%d, %q, %q)", res.code, res.stdout, res.stderr)
+		}
+		if strings.Contains(res.stderr, "MARKER_RAW_RULE_VALUE") {
+			t.Errorf("config error echoed raw rule value: %q", res.stderr)
+		}
+		initRes := r.cliInit()
+		if initRes.code != 1 || !strings.Contains(initRes.stderr, "orchestratorCaptureRules") || !strings.Contains(initRes.stderr, "rule 1") {
+			t.Errorf("init invalid orchestrator rules = (%d, %q, %q)", initRes.code, initRes.stdout, initRes.stderr)
 		}
 	})
 

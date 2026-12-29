@@ -14,6 +14,7 @@ import (
 
 	"github.com/Spoonsk/promptpacket/internal/gitutil"
 	"github.com/Spoonsk/promptpacket/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/orchestrator"
 	"github.com/Spoonsk/promptpacket/internal/redaction"
 )
 
@@ -36,8 +37,9 @@ const (
 const CopilotUserDataDirConfigKey = "promptpacket.copilotideUserDataDir"
 
 // PromptOrigin values exposed by the source or inferred from the harness's
-// conversation model. Capture emits human prompts by default; orchestrator
-// (child/subagent) prompts are classified and excluded from emission.
+// conversation model. Top-level prompts are human by default; direct-child
+// session prompts are structurally classified orchestrator and are captured
+// only when the opt-in orchestrator matcher selects the direct child (ADR 0016).
 const (
 	PromptOriginHuman        = "human"
 	PromptOriginOrchestrator = "orchestrator"
@@ -96,6 +98,14 @@ type ProviderOptions struct {
 	// Conversations maps conversation id to the persisted shared state for
 	// conversations owned by this provider (the provider decodes Cursor).
 	Conversations map[string]ConversationState
+
+	// OrchestratorMatcher is the effective opt-in matcher for direct-child
+	// orchestrator prompts (ADR 0016). The zero value is inactive: providers
+	// must not read child sessions by default. When active, providers may read
+	// direct child sessions structurally (a child session has ParentID set) and
+	// use Matcher.MayMatchSession to avoid reading obviously unmatched child
+	// history; shared Sync applies the exact per-prompt match.
+	OrchestratorMatcher orchestrator.Matcher
 }
 
 // ProviderInspection is a provider's value-free, read-only doctor snapshot.
@@ -133,6 +143,11 @@ type Options struct {
 	// ReasoningTailLength is the effective reasoningTailLength setting
 	// (redact-then-truncate; <= 0 keeps the whole redacted text).
 	ReasoningTailLength int
+	// OrchestratorMatcher is the effective opt-in matcher for direct-child
+	// orchestrator prompts (ADR 0016): setting enabled plus committed repo rules
+	// plus local per-clone exact-session rules. The zero value keeps the
+	// human-first default (orchestrator prompts excluded).
+	OrchestratorMatcher orchestrator.Matcher
 	// Now is the capture clock (tests inject a fixed UTC time).
 	Now time.Time
 
@@ -166,11 +181,17 @@ type PromptRecord struct {
 	MessageModels        []string
 	Reasoning            string
 	ReasoningEffort      string
+	Agent                string   // responding agent name in memory for matcher (never stored)
 	FilesChanged         []string // paths written/edited in response to the prompt
 	PathHints            []string // all path evidence (reads/searches/writes/shell)
 	Usage                *logschema.Usage
 	PromptOrigin         string // human | orchestrator
-	TimestampBasis       string // prompt | exchange | checkpoint (empty = prompt)
+	// OrchestratorOptIn is set only by shared Sync after an active
+	// OrchestratorMatcher matched this direct-child orchestrator prompt.
+	// Providers and other record builders never set it; mapPromptEntry drops
+	// orchestrator records unless it is true (defense in depth).
+	OrchestratorOptIn bool
+	TimestampBasis    string // prompt | exchange | checkpoint (empty = prompt)
 }
 
 // CapturedSession is a provider's incremental result for one conversation.
@@ -178,6 +199,7 @@ type CapturedSession struct {
 	Source          string
 	ConversationID  string
 	ParentID        string
+	Title           string // session title metadata for matcher (never stored)
 	WorkspaceRoots  []string
 	Direct          bool // session workspace is the repo root (or inside it)
 	Prompts         []PromptRecord

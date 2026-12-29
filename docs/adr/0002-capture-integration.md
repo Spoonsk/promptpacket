@@ -285,3 +285,37 @@ for known-format detection). Explicitly:
   §16; [schema-proposal.md](../schema-proposal.md) §8;
   [configuration.md](../configuration.md#harness-session-discovery-and-remote-ssh--dev-container-override);
   [doctor.md](../doctor.md); [backfill.md](../backfill.md).
+
+### 2026-12-29 — issue #51 opt-in direct-child orchestrator capture
+
+- **Capture interface preserved; one provider extended:** the OpenCode provider
+  (`internal/capture/opencode.go`) uses the existing `Provider` interface and
+  `ProviderOptions`/`Options` seam unchanged apart from an additive in-memory
+  `orchestrator.Matcher` field. By default it still queries only top-level
+  sessions (`parent_id IS NULL`) and ignores child sessions. When the effective
+  opt-in matcher is active (ADR 0016: `orchestratorPromptCapture=true` plus at
+  least one rule), it also selects **direct child sessions only** whose
+  `parent_id` is a top-level session id; grandchildren are never queried, and
+  obviously unmatched child history is skipped via metadata prefiltering.
+- **Structural classification and metadata:** child-session prompts are
+  classified `promptOrigin: "orchestrator"` with the existing
+  `conversation.parentId` link to the top-level parent. Session `title` and the
+  responding assistant `agent` are carried in memory for matcher evaluation only
+  and are never stored in the schema. Shared `Sync` applies the exact per-prompt
+  matcher, sets the internal opt-in flag that `mapPromptEntry` requires before
+  mapping an orchestrator record (defense in depth), and redacts with the same
+  capture-time engine as human prompts. Non-matched child prompts are excluded
+  (count only) and unmatched child sessions are not watermarked so a later rule
+  can select them; active opt-in re-reads session metadata even when the
+  OpenCode database file is unchanged so a changed rule can target an existing
+  child session, while unchanged message histories still skip via per-session
+  signatures.
+- **Scope limitation:** issue #51 implements opt-in structural child capture for
+  OpenCode only; Claude Code sidechain/subagent records and Copilot formats
+  remain excluded as before. A future provider with structural child sessions
+  can use the shared matcher seam without reshaping the configuration.
+- Evidence: issue #51; [ADR 0016](0016-opt-in-orchestrator-prompt-capture.md);
+  `internal/orchestrator`, `internal/capture/opencode.go`,
+  `internal/capture/capture.go`, `internal/capture/mapper.go`,
+  `internal/capture/orchestrator_capture_test.go`;
+  [configuration.md](../configuration.md); [transport.md](../transport.md).

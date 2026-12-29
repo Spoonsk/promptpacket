@@ -789,7 +789,10 @@ per-clone fetch refspec, rewrite configuration and warn-only hooks (details in
   hook before the pending spool is drained. Human-typed user prompts are
   captured by default; tool results, assistant messages, sidechain/subagent
   records, meta/compaction/warmup/slash-command/shell `!` records and other
-  non-prompt records are excluded, and malformed Claude Code transcript
+  non-prompt records are excluded (opt-in orchestrator capture for matched
+  OpenCode direct-child sessions is available via `orchestratorPromptCapture` +
+  `orchestratorCaptureRules` / local exact-session key; default remains
+  human-only), and malformed Claude Code transcript
   structure warns loudly value-free rather than silently dropping prompts.
 - **Redaction and spool:** entries are redacted at capture time with the
   built-in plus repo/org/local rule layers and merged into
@@ -830,10 +833,11 @@ validation:
 | Filter | Behaviour |
 | --- | --- |
 | Locally excluded conversations | `git config --local --add promptpacket.excludeConversation <source>/<id>`: skipped and intentionally dropped with count/source-id warnings. |
-| `promptOrigin: "orchestrator"` | Excluded by default with count/source-id warnings. |
+| `promptOrigin: "orchestrator"` | Excluded by default with count/source-id warnings. Opt-in direct-child capture (issue #51, [docs/adr/0016](docs/adr/0016-opt-in-orchestrator-prompt-capture.md)): when `orchestratorPromptCapture` is true and a committed `orchestratorCaptureRules` or local `promptpacket.captureOrchestratorSession` matcher rule exists, matched orchestrator entries attach and the review table labels them with an Origin column. |
 | Stale entries | Older than the stale window (default 30 days, `attachStaleWindowDays` setting; overridable at repo, machine and org-policy layers, see [docs/configuration.md](docs/configuration.md)): skipped and intentionally dropped with warnings naming the configured window. |
 
-- All-filtered spools drain; excluded/stale/orchestrator entries never attach.
+- All-filtered spools drain; excluded/stale/orchestrator entries never attach
+  (unless the opt-in orchestrator matcher includes them, see [docs/configuration.md](docs/configuration.md#orchestrator-prompt-capture-opt-in-adrs-0016)).
 - Remaining entries are validated and passed through the redaction engine
   defensively over prompt text before storing.
 - Each entry gets its branch derived from this worktree's HEAD reflog at attach
@@ -1070,6 +1074,11 @@ comments pass `--table-only` and omit these sections):
 > Acceptance criteria: **missing** — no externally supplied criteria were provided. No verdict; prompt review never invents criteria from the prompt log or PR description.
 >
 > No verdict — acceptance criteria missing. Prompt review never invents criteria.
+
+When a log includes opted-in orchestrator prompts, the table adds a
+conditional **Origin** column labelling `orchestrator` / `human` / `—` rows as
+data so reviewers can tell them apart; human-only logs such as the sample above
+omit the column.
 
 ## Example PR pipelines (copy and own)
 

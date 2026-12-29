@@ -15,6 +15,7 @@ import (
 	"github.com/Spoonsk/promptpacket/internal/config"
 	"github.com/Spoonsk/promptpacket/internal/gitutil"
 	"github.com/Spoonsk/promptpacket/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/orchestrator"
 	"github.com/Spoonsk/promptpacket/internal/redaction"
 	"github.com/Spoonsk/promptpacket/internal/rulelayers"
 )
@@ -174,6 +175,22 @@ func HookCommitMsgWithOptions(r gitutil.Repo, msgFile string, stderr io.Writer, 
 	return err
 }
 
+// orchestratorMatcherFor builds the effective direct-child orchestrator
+// matcher (ADR 0016) from the layered orchestratorPromptCapture setting, the
+// committed repo orchestratorCaptureRules list and the local per-clone
+// exact-session key parsed into cfg. Both commit hooks build it identically so
+// filtering decisions (and therefore the trailer hash) match. The matcher is
+// inactive unless the setting is true AND at least one rule exists.
+func orchestratorMatcherFor(eff *config.Effective, cfg FilterConfig) orchestrator.Matcher {
+	enabled := config.DefaultBool(config.SettingOrchestratorPromptCapture)
+	var repoRules []orchestrator.Rule
+	if eff != nil {
+		enabled = eff.Bool(config.SettingOrchestratorPromptCapture)
+		repoRules = eff.OrchestratorRules
+	}
+	return orchestrator.NewMatcher(enabled, orchestrator.CombineRules(repoRules, cfg.OrchestratorLocal.Rules))
+}
+
 // hookCommitMsg is the cancellable implementation behind HookCommitMsgWithOptions.
 // It only writes the commit message file once, after git interpret-trailers has
 // succeeded on the in-memory candidate, so cancellation/timeout leaves the
@@ -192,12 +209,18 @@ func hookCommitMsg(ctx context.Context, r gitutil.Repo, msgFile string, stderr i
 	if err := opts.step(ctx, "commit-msg:capture"); err != nil {
 		return err
 	}
+	filterCfg := loadFilterConfigContext(ctx, r)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	matcher := orchestratorMatcherFor(opts.effective, filterCfg)
 	capRes, capErr := capture.Sync(ctx, capture.Options{
 		Repo:                r,
 		CommonGitDir:        opts.commonGitDir,
 		PendingPath:         PendingPath(r),
 		RuleSets:            rules,
 		ReasoningTailLength: opts.reasoningTailLength(),
+		OrchestratorMatcher: matcher,
 		Now:                 opts.currentTime(),
 	})
 	for _, w := range capRes.Warnings {
@@ -240,11 +263,7 @@ func hookCommitMsg(ctx context.Context, r gitutil.Repo, msgFile string, stderr i
 	if err := opts.step(ctx, "commit-msg:filter"); err != nil {
 		return err
 	}
-	filterCfg := loadFilterConfigContext(ctx, r)
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	kept, _ := filterPendingEntriesWithDays(entries, filterCfg.Excluded, now, opts.staleWindowDays())
+	kept, _ := filterPendingEntriesWithOptions(entries, filterCfg.Excluded, now, opts.staleWindowDays(), matcher.Active())
 	if len(kept) == 0 {
 		return nil // post-commit warns about filtered entries and drains
 	}
@@ -491,7 +510,8 @@ func hookPostCommit(ctx context.Context, r gitutil.Repo, stderr io.Writer, opts 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	kept, report := filterPendingEntriesWithDays(entries, filterCfg.Excluded, now, opts.staleWindowDays())
+	matcher := orchestratorMatcherFor(opts.effective, filterCfg)
+	kept, report := filterPendingEntriesWithOptions(entries, filterCfg.Excluded, now, opts.staleWindowDays(), matcher.Active())
 	if len(kept) == 0 {
 		for _, w := range filterWarnings(report, filterCfg) {
 			warn(stderr, "%s", w)

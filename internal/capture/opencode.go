@@ -231,6 +231,7 @@ type opencodeSessionRow struct {
 	ID          string
 	ParentID    string
 	Directory   string
+	Title       string
 	Version     string
 	ModelJSON   string
 	TimeCreated int64
@@ -271,6 +272,7 @@ type opencodePendingPrompt struct {
 	lastSeq      int64
 	timestampMs  int64
 	text         string
+	agent        string
 	started      bool
 	closed       bool
 	hasAssistant bool
@@ -427,11 +429,16 @@ func captureOpenCode(ctx context.Context, pOpts ProviderOptions) (ProviderResult
 	if currentIdentity == nil {
 		return res, errors.New("OpenCode session database path is not a readable regular file; no OpenCode prompts were captured")
 	}
-	if len(pOpts.ProviderState) > 0 {
+	if len(pOpts.ProviderState) > 0 && !pOpts.OrchestratorMatcher.Active() {
 		var prevIdentity openCodeFileIdentity
 		if json.Unmarshal(pOpts.ProviderState, &prevIdentity) == nil && prevIdentity.matches(dbPath) {
-			// Unchanged database/WAL: no OpenCode write happened since the last
-			// capture, so skip opening SQLite and scanning session metadata entirely.
+			// Unchanged database/WAL and orchestrator opt-in inactive: no OpenCode
+			// write happened since the last capture, so skip opening SQLite and
+			// scanning session metadata entirely. When orchestrator capture is
+			// active the session metadata is always re-read so a changed matcher
+			// rule can select existing direct-child sessions; per-session
+			// signatures still skip unchanged message histories and unmatched
+			// children are skipped without reading messages.
 			res.Info.CachedSkip = true
 			res.State = cloneRawJSON(pOpts.ProviderState)
 			return res, nil
@@ -466,8 +473,12 @@ func captureOpenCode(ctx context.Context, pOpts ProviderOptions) (ProviderResult
 		return res, ctx.Err()
 	}
 
-	rows, err := db.QueryContext(ctx,
-		`SELECT id, IFNULL(parent_id, ''), IFNULL(directory, ''), IFNULL(version, ''), IFNULL(model, ''), time_created, time_updated
+	// Top-level sessions are always read (human-first default). Direct child
+	// sessions (parent_id set whose parent is a top-level session) are read only
+	// when the opt-in orchestrator matcher is active, and grandchildren are
+	// never selected (ADR 0016: direct children only, no deeper hierarchy).
+	sessions, err := readOpencodeSessionRows(ctx, db,
+		`SELECT id, IFNULL(parent_id, ''), IFNULL(directory, ''), IFNULL(title, ''), IFNULL(version, ''), IFNULL(model, ''), time_created, time_updated
 		 FROM session_v2 WHERE parent_id IS NULL ORDER BY time_created, id`)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -475,26 +486,20 @@ func captureOpenCode(ctx context.Context, pOpts ProviderOptions) (ProviderResult
 		}
 		return res, openCodeSchemaError()
 	}
-	var sessions []opencodeSessionRow
-	for rows.Next() {
-		if err := ctx.Err(); err != nil {
-			rows.Close()
-			return res, err
+	if pOpts.OrchestratorMatcher.Active() {
+		children, childErr := readOpencodeSessionRows(ctx, db,
+			`SELECT id, IFNULL(parent_id, ''), IFNULL(directory, ''), IFNULL(title, ''), IFNULL(version, ''), IFNULL(model, ''), time_created, time_updated
+			 FROM session_v2 WHERE parent_id IS NOT NULL
+			   AND parent_id IN (SELECT id FROM session_v2 WHERE parent_id IS NULL)
+			 ORDER BY time_created, id`)
+		if childErr != nil {
+			if ctx.Err() != nil {
+				return res, ctx.Err()
+			}
+			return res, openCodeSchemaError()
 		}
-		var s opencodeSessionRow
-		if scanErr := rows.Scan(&s.ID, &s.ParentID, &s.Directory, &s.Version, &s.ModelJSON, &s.TimeCreated, &s.TimeUpdated); scanErr != nil {
-			continue
-		}
-		sessions = append(sessions, s)
+		sessions = append(sessions, children...)
 	}
-	if rerr := rows.Err(); rerr != nil {
-		rows.Close()
-		if ctx.Err() != nil {
-			return res, ctx.Err()
-		}
-		return res, openCodeSchemaError()
-	}
-	rows.Close()
 
 	repoRoot := normalizeAbs(pOpts.RepoRoot)
 	for _, s := range sessions {
@@ -503,6 +508,18 @@ func captureOpenCode(ctx context.Context, pOpts ProviderOptions) (ProviderResult
 		}
 		if s.ID == "" {
 			continue
+		}
+		if s.ParentID != "" {
+			// Direct child session: structural orchestrator classification. Only
+			// read when the opt-in matcher could select it from known metadata;
+			// obviously unmatched child history is skipped without reading
+			// messages, and no watermark is stored for unmatched children.
+			if !pOpts.OrchestratorMatcher.Active() {
+				continue
+			}
+			if !pOpts.OrchestratorMatcher.MayMatchSession(SourceOpenCode, s.ID, s.Title) {
+				continue
+			}
 		}
 		sessionDirRaw := strings.TrimSpace(s.Directory)
 		if sessionDirRaw == "" || repoRoot == "" {
@@ -598,6 +615,8 @@ func captureOpenCode(ctx context.Context, pOpts ProviderOptions) (ProviderResult
 		res.Sessions = append(res.Sessions, CapturedSession{
 			Source:          SourceOpenCode,
 			ConversationID:  s.ID,
+			ParentID:        s.ParentID,
+			Title:           s.Title,
 			WorkspaceRoots:  []string{sessionDir},
 			Direct:          direct,
 			Prompts:         parsed.prompts,
@@ -610,6 +629,32 @@ func captureOpenCode(ctx context.Context, pOpts ProviderOptions) (ProviderResult
 		res.State, _ = json.Marshal(finalIdentity)
 	}
 	return res, nil
+}
+
+func readOpencodeSessionRows(ctx context.Context, db *sql.DB, query string) ([]opencodeSessionRow, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	rows, err := db.QueryContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var sessions []opencodeSessionRow
+	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		var s opencodeSessionRow
+		if scanErr := rows.Scan(&s.ID, &s.ParentID, &s.Directory, &s.Title, &s.Version, &s.ModelJSON, &s.TimeCreated, &s.TimeUpdated); scanErr != nil {
+			continue
+		}
+		sessions = append(sessions, s)
+	}
+	if rerr := rows.Err(); rerr != nil {
+		return nil, rerr
+	}
+	return sessions, nil
 }
 
 func openCodeSignatureMatches(c *openCodeCursor, sig opencodeSignature) bool {
@@ -770,6 +815,14 @@ func processOpenCodeExchange(session opencodeSessionRow, cursor openCodeCursor, 
 			Prompt:         p.text,
 			Model:          firstNonEmpty(p.models, sessionModel),
 			PromptOrigin:   PromptOriginHuman,
+			Agent:          strings.TrimSpace(p.agent),
+		}
+		if session.ParentID != "" {
+			// Structural direct-child identification (ADR 0016): a prompt from a
+			// child session is orchestrator-classified; shared Sync decides opt-in
+			// matching and ParentConversationID links to the top-level parent.
+			prompt.PromptOrigin = PromptOriginOrchestrator
+			prompt.ParentConversationID = session.ParentID
 		}
 		if p.timestampMs <= 0 {
 			prompt.TimestampBasis = "exchange"
@@ -846,6 +899,9 @@ func processOpenCodeExchange(session opencodeSessionRow, cursor openCodeCursor, 
 				continue
 			}
 			pending.hasAssistant = true
+			if agent := strings.TrimSpace(msg.Agent); agent != "" && pending.agent == "" {
+				pending.agent = agent
+			}
 			if msg.Model != nil && strings.TrimSpace(msg.Model.ID) != "" {
 				pending.models = append(pending.models, strings.TrimSpace(msg.Model.ID))
 			}

@@ -373,6 +373,93 @@ func TestE2EOrchestratorEntriesExcludedByDefault(t *testing.T) {
 	}
 }
 
+// Vector 8 opt-in (ADR 0016): when orchestratorPromptCapture is enabled and a
+// matcher rule is configured, orchestrator entries survive both transport hooks
+// and attach with the normal matching trailer hash; default exclusion is
+// covered above. A local exact-session rule mirrors excludeConversation.
+func TestE2EOrchestratorEntriesAttachWhenOptedIn(t *testing.T) {
+	env := newE2EEnv(t)
+	r := newTestRepo(t, env)
+	r.addBareRemote("origin")
+	r.initWired()
+
+	// Committed repo opt-in + matcher rule that does not select this entry;
+	// local per-clone exact-session key selects it.
+	r.writeFile(".promptpacket.json", `{"settings":{"orchestratorPromptCapture":true},"orchestratorCaptureRules":[{"source":"opencode","sessionId":"ses_not_this"}]}`)
+	r.git("config", "--local", "--add", "promptpacket.captureOrchestratorSession", "opencode/ses_local_orch")
+	const sentinel = "Synthetic opted-in orchestrator prompt SENTINEL-ORCH-OPTED-IN"
+	human := branchEntry("human1", "opencode", "ses_human", 1, "Synthetic human prompt", auditTimestamp(-time.Hour))
+	human.PromptOrigin = "human"
+	orch := branchEntry("orch1", "opencode", "ses_local_orch", 1, sentinel, auditTimestamp(-time.Hour))
+	orch.PromptOrigin = "orchestrator"
+	orch.Conversation.ParentID = "ses_parent"
+	r.writePending(human, orch)
+
+	sha, res := r.commitRes("Commit with opted-in orchestrator entry", map[string]string{"orch-opt.txt": "o\n"})
+	if res.code != 0 {
+		t.Fatalf("commit failed: %s", res.stderr)
+	}
+	entries := parseNoteEntries(t, r, sha)
+	if len(entries) != 2 {
+		t.Fatalf("note entries = %d, want human + opted-in orchestrator", len(entries))
+	}
+	foundOrch := false
+	for _, e := range entries {
+		if e.EntryID == "orch1" {
+			foundOrch = true
+			if e.PromptOrigin != "orchestrator" || e.Conversation.ParentID != "ses_parent" {
+				t.Errorf("attached orchestrator entry origin/parent = %q/%q", e.PromptOrigin, e.Conversation.ParentID)
+			}
+		}
+	}
+	if !foundOrch {
+		t.Errorf("opted-in orchestrator entry was not attached: %+v", entries)
+	}
+	trailers := transport.ParseTrailers(r.commitMessage(sha))
+	if got := trailers[transport.TrailerCount]; len(got) != 1 || got[0] != "2" {
+		t.Errorf("Count trailer = %v, want 2", got)
+	}
+	if strings.Contains(res.stderr, "promptOrigin orchestrator") {
+		t.Errorf("opted-in attach emitted default exclusion warning:\n%s", res.stderr)
+	}
+	if strings.Contains(res.stderr, "does not match") {
+		t.Errorf("false trailer mismatch on opted-in orchestrator attach:\n%s", res.stderr)
+	}
+	if strings.Contains(res.stderr, sentinel) {
+		t.Errorf("warning leaked prompt text:\n%s", res.stderr)
+	}
+	if r.pendingExists() {
+		t.Errorf("pending spool not consumed after opted-in orchestrator attach")
+	}
+
+	// Malformed local exact-session value warns loudly naming the key only
+	// (value-free) and is ignored; the valid local rule still includes entries.
+	r.git("config", "--local", "--add", "promptpacket.captureOrchestratorSession", "malformed-no-slash")
+	r.writePending(orch)
+	sha2, res2 := r.commitRes("Commit with malformed local orchestrator rule", map[string]string{"orch-opt.txt": "o2\n"})
+	if res2.code != 0 {
+		t.Fatalf("second commit failed: %s", res2.stderr)
+	}
+	entries2 := parseNoteEntries(t, r, sha2)
+	if len(entries2) != 1 || entries2[0].EntryID != "orch1" {
+		t.Errorf("second note entries = %+v, want opted-in orch1", entries2)
+	}
+	for _, want := range []string{"promptpacket.captureOrchestratorSession", "1 malformed or empty value(s)"} {
+		if !strings.Contains(res2.stderr, want) {
+			t.Errorf("malformed local rule warning missing %q:\n%s", want, res2.stderr)
+		}
+	}
+	if strings.Contains(res2.stderr, "malformed-no-slash") {
+		t.Errorf("malformed local rule value echoed in warning:\n%s", res2.stderr)
+	}
+	if strings.Contains(res2.stderr, "promptOrigin orchestrator") {
+		t.Errorf("opted-in attach emitted default orchestrator warning:\n%s", res2.stderr)
+	}
+	if r.pendingExists() {
+		t.Errorf("pending spool not consumed after second opted-in orchestrator attach")
+	}
+}
+
 // Vector 9: entries timestamped after the commit/now are warned about (count
 // only) and never used to guess a branch from the reflog.
 func TestE2EFutureSkewTimestampResolvesUnknownBranchAndWarnsCountOnly(t *testing.T) {

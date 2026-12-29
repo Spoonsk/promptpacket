@@ -1,6 +1,6 @@
 # ADR 0007: Layered configuration and pinned org policy
 
-Status: Accepted (2026-12-28); amended (2026-12-28)
+Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-29)
 
 ## Context
 
@@ -135,3 +135,25 @@ in PR #37.
   loudly as a missing log.
 - Evidence: issue #50; [configuration.md](../configuration.md); `internal/config`,
   `internal/capture`.
+
+### 2026-12-29 — issue #51 orchestrator prompt capture opt-in setting and matcher list
+
+- **New behavior setting `orchestratorPromptCapture`** (boolean, built-in
+  default **false**, layers default/repo/machine/org-policy) joins the canonical
+  settings table: the master opt-in for direct-child orchestrator prompt
+  capture (ADR 0016). Org policy can force/lock it off
+  (`{"forced":false}`/`{"allowed":[false]}`); explicit repo/machine `true`
+  against that policy fails loud and hooks fall back to the safe default false.
+  The setting alone captures nothing without at least one matcher rule.
+- **Committed matcher list placement:** `.promptpacket.json` accepts the strict
+  top-level `orchestratorCaptureRules` array (committed team opt-in; unknown
+  fields/duplicate keys/wrong types/empty rules rejected value-free; machine
+  config accepts only the boolean setting under `settings`). Local per-clone
+  exact-session rules use `git config --local --add
+  promptpacket.captureOrchestratorSession <source>/<id>`, mirroring
+  `promptpacket.excludeConversation` where local-only makes sense; malformed
+  values warn value-free naming the key and are ignored. No env override; no
+  redaction/visibility lock is weakened.
+- Evidence: issue #51; [ADR 0016](0016-opt-in-orchestrator-prompt-capture.md);
+  `internal/config/defs.go`, `parse.go`, `resolve.go`; `internal/orchestrator`;
+  [configuration.md](../configuration.md#canonical-settings-table).

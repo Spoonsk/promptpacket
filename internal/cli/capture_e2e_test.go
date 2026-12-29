@@ -277,6 +277,154 @@ func TestE2ECaptureOpenCodeHookAttachesRedactedNoteExtractReviewDoctor(t *testin
 	}
 }
 
+// Opt-in direct-child orchestrator capture end to end (issue #51, ADR 0016):
+// a committed setting + matcher rule captures a matching OpenCode direct child
+// session through the real capture hook, attaches it with promptOrigin
+// orchestrator + parentId, redacts at capture time, never reads the grandchild,
+// and the review table labels orchestrator vs human rows with the Origin column.
+func TestE2ECaptureOpenCodeOptInOrchestratorDirectChildHookReviewLabel(t *testing.T) {
+	env := newE2EEnv(t)
+	r := newTestRepo(t, env)
+	r.addBareRemote("origin")
+	r.initWired()
+	r.writeFile(".promptpacket.json", `{"settings":{"orchestratorPromptCapture":true},"orchestratorCaptureRules":[{"source":"opencode","title":"nightly-orch-*"}]}`)
+
+	dbPath := filepath.Join(t.TempDir(), "opencode.db")
+	writeOpenCodeE2EDB(t, dbPath, r.dir)
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(dbPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.SetMaxOpenConns(1)
+	dir := filepath.ToSlash(r.dir)
+	if runtime.GOOS == "windows" {
+		dir = strings.ToLower(dir)
+	}
+	nowMs := time.Now().UTC().Add(-time.Hour).UnixMilli()
+	mustExec := func(q string, args ...any) {
+		if _, err := db.Exec(q, args...); err != nil {
+			t.Fatalf("exec %s: %v", q, err)
+		}
+	}
+	insertSession := func(id, parent, title string) {
+		var parentVal any
+		if parent != "" {
+			parentVal = parent
+		}
+		mustExec(`INSERT INTO session_v2(id,parent_id,directory,title,version,model,time_created,time_updated) VALUES (?,?,?,?,?,?,?,?)`,
+			id, parentVal, dir, title, "2.4.3", `{"id":"claude-sonnet-4-5-20250929","providerID":"synthetic"}`, nowMs, nowMs)
+	}
+	insertMsg := func(sessionID, id, typ string, seq int, data map[string]any) {
+		raw, _ := json.Marshal(data)
+		mustExec(`INSERT INTO session_message(id,session_id,type,seq,time_created,time_updated,data) VALUES (?,?,?,?,?,?,?)`,
+			id, sessionID, typ, seq, nowMs, nowMs, string(raw))
+	}
+	assistant := func(agent string) map[string]any {
+		return map[string]any{
+			"time":    map[string]any{"created": nowMs + 10, "completed": nowMs + 20},
+			"agent":   agent,
+			"model":   map[string]any{"id": "claude-sonnet-4-5-20250929", "providerID": "synthetic"},
+			"finish":  "stop",
+			"tokens":  map[string]any{"input": 5, "output": 2},
+			"content": []any{},
+		}
+	}
+	insertSession("ses_e2e_child", "ses_e2e_hook", "nightly-orch-child")
+	insertMsg("ses_e2e_child", "msg_e2e_child_u", "user", 1, map[string]any{
+		"time": map[string]any{"created": nowMs},
+		"text": "Child orchestrator prompt with key=" + e2eCaptureSecret + " dispatch task",
+	})
+	insertMsg("ses_e2e_child", "msg_e2e_child_a", "assistant", 2, assistant("build"))
+	insertMsg("ses_e2e_child", "msg_e2e_child_idle", "idle", 3, map[string]any{"outcome": "succeeded"})
+	// Grandchild (child of child) must never be selected even though its title
+	// matches the glob and its agent would match an agent rule.
+	insertSession("ses_e2e_grand", "ses_e2e_child", "nightly-orch-grandchild")
+	insertMsg("ses_e2e_grand", "msg_e2e_grand_u", "user", 1, map[string]any{
+		"time": map[string]any{"created": nowMs},
+		"text": "GRANDCHILD-ORCHESTRATOR-SENTINEL should never be captured",
+	})
+	insertMsg("ses_e2e_grand", "msg_e2e_grand_a", "assistant", 2, assistant("build"))
+	insertMsg("ses_e2e_grand", "msg_e2e_grand_idle", "idle", 3, map[string]any{"outcome": "succeeded"})
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	extra := []string{"OPENCODE_DB=" + dbPath}
+	sha, res := r.commitWithEnv(extra, "Opt-in orchestrator capture commit", map[string]string{"src/orch.go": "package orch\n"})
+	if res.code != 0 {
+		t.Fatalf("commit failed (%d): %s", res.code, res.stderr)
+	}
+	if strings.Contains(res.stderr, e2eCaptureSecret) || strings.Contains(res.stderr, "GRANDCHILD-ORCHESTRATOR-SENTINEL") || strings.Contains(res.stderr, "Child orchestrator prompt") {
+		t.Errorf("commit stderr leaked raw prompt/secret:\n%s", res.stderr)
+	}
+	if strings.Contains(res.stderr, "promptOrigin orchestrator") {
+		t.Errorf("opted-in orchestrator attach emitted default exclusion warning:\n%s", res.stderr)
+	}
+	entries := storedNoteEntries(t, r, sha)
+	if len(entries) != 2 {
+		t.Fatalf("note entries = %d (%+v), want parent human + direct child orchestrator", len(entries), entries)
+	}
+	foundChild, foundGrand := false, false
+	for _, e := range entries {
+		switch e.Conversation.ID {
+		case "ses_e2e_hook":
+			if e.PromptOrigin != "human" {
+				t.Errorf("parent origin = %q, want human", e.PromptOrigin)
+			}
+		case "ses_e2e_child":
+			foundChild = true
+			if e.PromptOrigin != "orchestrator" || e.Conversation.ParentID != "ses_e2e_hook" {
+				t.Errorf("child origin/parent = %q/%q", e.PromptOrigin, e.Conversation.ParentID)
+			}
+			if strings.Contains(e.Prompt, e2eCaptureSecret) || !strings.Contains(e.Prompt, "[REDACTED:api-key]") {
+				t.Errorf("child prompt not redacted at capture: %q", e.Prompt)
+			}
+		case "ses_e2e_grand":
+			foundGrand = true
+		}
+	}
+	if !foundChild {
+		t.Errorf("direct child orchestrator entry missing from note: %+v", entries)
+	}
+	if foundGrand {
+		t.Errorf("grandchild entry was captured (direct-children-only guard breached)")
+	}
+	for _, dirPath := range []string{r.gitDir(), filepath.Join(r.dir, ".git")} {
+		_ = filepath.Walk(dirPath, func(path string, info os.FileInfo, err error) error {
+			if err != nil || info == nil || info.IsDir() || path == dbPath || strings.HasSuffix(path, ".db") {
+				return nil
+			}
+			if data, rerr := os.ReadFile(path); rerr == nil {
+				if strings.Contains(string(data), e2eCaptureSecret) || strings.Contains(string(data), "GRANDCHILD-ORCHESTRATOR-SENTINEL") || strings.Contains(string(data), "Child orchestrator prompt") {
+					t.Errorf("file %s leaked raw orchestrator prompt/secret", path)
+				}
+			}
+			return nil
+		})
+	}
+
+	reviewRes := r.cli("review-table", "HEAD", "--table-only")
+	if reviewRes.code != 0 {
+		t.Fatalf("review-table failed: %s", reviewRes.stderr)
+	}
+	md := reviewRes.stdout
+	for _, want := range []string{
+		"| Origin |",
+		"| opencode/ses_e2e_hook |",
+		"opencode/ses_e2e_chil…",
+		"| human |",
+		"| orchestrator |",
+		"REDACTED:api-key",
+	} {
+		if !strings.Contains(md, want) {
+			t.Errorf("review-table missing %q:\n%s", want, md)
+		}
+	}
+	if strings.Contains(md, "ses_e2e_grand") || strings.Contains(md, e2eCaptureSecret) || strings.Contains(md, "GRANDCHILD-ORCHESTRATOR-SENTINEL") {
+		t.Errorf("review-table leaked grandchild/raw values:\n%s", md)
+	}
+}
+
 // cliFileURI encodes a local path as a VS Code workspace.json file:// URI.
 func cliFileURI(path string) string {
 	p := filepath.ToSlash(path)

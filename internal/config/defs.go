@@ -26,6 +26,7 @@ const (
 	SettingLocalLogRetentionDays         = "localLogRetentionDays"
 	SettingNotesRetentionDays            = "notesRetentionDays"
 	SettingReviewSkill                   = "reviewSkill"
+	SettingOrchestratorPromptCapture     = "orchestratorPromptCapture"
 )
 
 // Config surface paths and formats.
@@ -167,11 +168,19 @@ var settingDefs = []SettingDef{
 		Effect:      "Whether init installs or updates the embedded version-stamped review skill; init --review-skill and --no-review-skill update the committed repo layer.",
 		Tradeoff:    "Disabling keeps skill files out of the repository; enabling keeps reviewers on the skill matched to the pinned binary version.",
 	},
+	{
+		Key:         SettingOrchestratorPromptCapture,
+		Kind:        KindBool,
+		DefaultBool: false,
+		Layers:      "default, repo, machine, org-policy",
+		Effect:      "Master opt-in for capturing direct-child orchestrator/subagent prompts. Default false keeps the human-first default (orchestrator prompts stay excluded with count warnings). When true, committed orchestratorCaptureRules (and local per-clone promptpacket.captureOrchestratorSession exact-session rules) select which direct-child sessions are captured as promptOrigin orchestrator; with no rules nothing is captured. Org policy can force/lock it off ({forced:false}/allowed:[false]); built-in redaction and visibility locks are unaffected.",
+		Tradeoff:    "Enabling includes orchestrator-authored prompts in repo history (same visibility and capture-time redaction as human prompts) and can add volume; keeping false preserves human-only logs by default.",
+	},
 }
 
 func init() {
 	// Defensive: fail fast at package init on a malformed definition table.
-	if len(settingDefs) != 8 {
+	if len(settingDefs) != 9 {
 		panic("config: unexpected setting definition count")
 	}
 	seen := map[string]bool{}

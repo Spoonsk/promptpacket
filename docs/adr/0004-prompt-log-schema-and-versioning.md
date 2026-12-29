@@ -249,3 +249,24 @@ evidence live in [schema-proposal.md](../schema-proposal.md).
   [backfill.md](../backfill.md).
 - Evidence: issue #62; `internal/capture/claudecode.go`,
   `internal/capture/claudecode_test.go`; `docs/schema-proposal.md` §8.
+
+### 2026-12-29 — issue #51 opt-in orchestrator entries use existing optional fields
+
+- **D10 default unchanged; opt-in uses existing fields:** ADR 0016 adds opt-in
+  direct-child orchestrator capture (`orchestratorPromptCapture` default false +
+  one matcher list). Captured orchestrator entries carry the existing optional
+  `promptOrigin: "orchestrator"` value and the existing optional
+  `conversation.parentId` (parent top-level session id) while
+  `conversation.id` stays the child session id (child conversations stay linked,
+  not merged; never invented links). Copilot/Claude Code mapping is unchanged
+  (still excluded).
+- **No schema version bump or new optional field:** writer schema stays
+  `promptpacket-log/0.2`; the closed v1 optional-field list is unchanged, and
+  matcher-only metadata (session title, responding agent) is never stored in the
+  schema. Existing readers/validation already accept `promptOrigin: "orchestrator"`
+  and `conversation.parentId`; old logs parse unchanged. Redaction runs at
+  capture before storage for opted-in entries exactly as for human prompts.
+- Evidence: issue #51; [ADR 0016](0016-opt-in-orchestrator-prompt-capture.md);
+  `internal/logschema` (unchanged validation), `internal/capture/mapper.go`,
+  `internal/capture/orchestrator_capture_test.go`;
+  [schema-proposal.md](../schema-proposal.md) §5.1/§5.2/§8.

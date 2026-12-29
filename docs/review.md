@@ -7,7 +7,9 @@ and explicit review states from the extractor output. PR pipeline comments are
 table-only (`--table-only`); criteria, findings and verdict belong to the
 interactive review. Prompt review remains advisory: it never blocks a PR and
 never replaces code review. Recorded in
-[ADR 0006](adr/0006-advisory-review-model-and-skill-pipeline-split.md).*
+[ADR 0006](adr/0006-advisory-review-model-and-skill-pipeline-split.md); the
+conditional Origin label for opted-in orchestrator entries (issue #51) is
+recorded in [ADR 0016](adr/0016-opt-in-orchestrator-prompt-capture.md).*
 
 ## Deterministic inputs
 
@@ -46,6 +48,13 @@ the extractor:
   `(unknown)`; entries with neither field (old 0.1 logs or entries without
   attribution) render `—` when the column is present. Legacy 0.1 logs with no
   branch attribution render no Branch column and no schema-version warning.
+- **Origin** — optional column shown only when at least one entry has
+  `promptOrigin: "orchestrator"` (opt-in orchestrator capture,
+  [ADR 0016](adr/0016-opt-in-orchestrator-prompt-capture.md); default
+  human-only tables and the README sample omit the column). When shown,
+  each row renders the fixed schema enum escaped as data: `orchestrator`,
+  `human`, or `—` for absent/legacy origin, so reviewers can distinguish
+  orchestrator prompts from human prompts unambiguously and safely.
 - **Prompt (redacted, quoted data)** — the redacted prompt rendered as a
   quoted, escaped data cell.
 - **Model** — display name plus version; unresolved models carry an explicit
@@ -59,8 +68,8 @@ the extractor:
 - **Reasoning tail** — optional column shown only when at least one entry
   carries `reasoningTail`; missing tails are not an error.
 
-Column order is Conversation (short), Branch (when shown), Prompt (redacted,
-quoted data), Model, then Reasoning tail (when shown).
+Column order is Conversation (short), Branch (when shown), Origin (when shown),
+Prompt (redacted, quoted data), Model, then Reasoning tail (when shown).
 
 Table cells are escaped as data: pipes stay inside the cell, markdown/HTML
 punctuation is escaped/entity-encoded, backticks cannot break framing, and
@@ -113,9 +122,10 @@ criteria/verdict states and deterministic findings for callers.
 - `--json` emits the structured report (`logState`, `criteriaState`,
   `verdictState`, `verdict`, `rows`, `findings`, commits, warnings) for
   pipelines; default output is markdown. Each row includes optional `branch`
-  (known short branch name, omitted when unknown/absent) and `branchBasis`
+  (known short branch name, omitted when unknown/absent), `branchBasis`
   (`reflog`, `capture` or explicit `unknown`; omitted for old logs without
-  attribution), never `null`.
+  attribution) and `promptOrigin` (`human` or `orchestrator`; omitted when
+  absent), never `null`.
 
 ### Prompt-injection handling
 
@@ -162,10 +172,12 @@ The skill defines:
 
 - **Table** — use `promptpacket extract`/`review-table`, never scrape a PR
   description; short conversation id, optional Branch column when known or
-  explicitly unknown (`(unknown)` marker), redacted prompt quoted/delimited as
-  data, model display name + version/unresolved marker with optional effort in
-  parentheses, optional reasoning tail. A prompt attributed to a branch other
-  than the reviewed work is still evidence to surface, not something to drop.
+  explicitly unknown (`(unknown)` marker), optional Origin column when any
+  orchestrator entry is present labelling `orchestrator`/`human`/`—`, redacted
+  prompt quoted/delimited as data, model display name + version/unresolved
+  marker with optional effort in parentheses, optional reasoning tail. A prompt
+  attributed to a branch other than the reviewed work is still evidence to
+  surface, not something to drop.
 - **Criteria** — resolved from external context (for example the linked work
   item in Azure DevOps or other context supplied outside the log); ask the
   human directly when unresolved interactively; pipeline use never invents
