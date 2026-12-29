@@ -10,16 +10,18 @@
 package corpus
 
 import (
-	"bytes"
 	"embed"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 
 	"github.com/Spoonsk/promptpacket/internal/redaction"
+	"github.com/Spoonsk/promptpacket/internal/strictjson"
 )
 
 //go:embed cases/*.json
@@ -86,18 +88,100 @@ func LoadFS(fsys fs.FS, pattern string) ([]Case, error) {
 	return cases, nil
 }
 
-// decodeCaseFile strictly decodes one corpus file (unknown fields and
-// trailing data are errors so typos do not silently drop expectations).
-func decodeCaseFile(name string, data []byte) ([]Case, error) {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	var file caseFile
-	if err := dec.Decode(&file); err != nil {
-		return nil, fmt.Errorf("corpus: parse %s: %w", name, err)
+// MaxCaseFileBytes bounds one case file read from disk (the embedded cases are
+// well under this). The bound keeps malformed/adversarial org-supplied input
+// from exhausting memory during strict decoding.
+const MaxCaseFileBytes = 4 << 20
+
+// LoadPath loads, strictly decodes and validates synthetic corpus cases from
+// an org/repo-supplied path: a single case file, or every *.json file directly
+// inside a directory (non-recursive) in deterministic sorted order. Errors are
+// value-free: they name only the file base name, case id/category slug or a
+// fixed reason category — never prompt text, secret values, untrusted field
+// values or raw OS path error lines.
+func LoadPath(path string) ([]Case, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, errors.New("corpus path does not exist")
+		}
+		return nil, errors.New("corpus path could not be read (inaccessible)")
 	}
-	var trailing any
-	if err := dec.Decode(&trailing); err != io.EOF {
-		return nil, fmt.Errorf("corpus: parse %s: unexpected trailing data after cases object", name)
+	if info.IsDir() {
+		return loadPathDir(path)
+	}
+	return loadPathFile(path, filepath.Base(path))
+}
+
+func loadPathDir(dir string) ([]Case, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, errors.New("corpus directory could not be read (inaccessible)")
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		names = append(names, entry.Name())
+	}
+	sort.Strings(names)
+	if len(names) == 0 {
+		return nil, errors.New("corpus: no *.json case files found in directory")
+	}
+	var cases []Case
+	for _, name := range names {
+		fileCases, err := readCaseFile(filepath.Join(dir, name), name)
+		if err != nil {
+			return nil, err
+		}
+		cases = append(cases, fileCases...)
+	}
+	if err := Validate(cases); err != nil {
+		return nil, err
+	}
+	return cases, nil
+}
+
+func loadPathFile(path, name string) ([]Case, error) {
+	fileCases, err := readCaseFile(path, name)
+	if err != nil {
+		return nil, err
+	}
+	if err := Validate(fileCases); err != nil {
+		return nil, err
+	}
+	return fileCases, nil
+}
+
+func readCaseFile(path, displayName string) ([]Case, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("corpus: read %s: file could not be read (missing or inaccessible)", displayName)
+	}
+	if info.IsDir() {
+		return nil, fmt.Errorf("corpus: %s is a directory, expected a case file", displayName)
+	}
+	if info.Size() > MaxCaseFileBytes {
+		return nil, fmt.Errorf("corpus: %s exceeds the maximum size of %d bytes", displayName, MaxCaseFileBytes)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("corpus: read %s: file could not be read (missing or inaccessible)", displayName)
+	}
+	return decodeCaseFile(displayName, data)
+}
+
+// decodeCaseFile strictly decodes one corpus file (duplicate keys, unknown
+// fields, trailing data, non-object roots and over-limit files are errors so
+// typos do not silently drop expectations). Decoder errors stay value-free.
+func decodeCaseFile(name string, data []byte) ([]Case, error) {
+	if len(data) > MaxCaseFileBytes {
+		return nil, fmt.Errorf("corpus: %s exceeds the maximum size of %d bytes", name, MaxCaseFileBytes)
+	}
+	var file caseFile
+	if err := strictjson.Decode(data, &file); err != nil {
+		return nil, fmt.Errorf("corpus: parse %s: %v", name, err)
 	}
 	if len(file.Cases) == 0 {
 		return nil, fmt.Errorf("corpus: %s has no cases", name)
@@ -156,11 +240,11 @@ func Validate(cases []Case) error {
 		ref := fmt.Sprintf("case #%d", i+1)
 		if c.ID == "" {
 			add("%s: missing id", ref)
+		} else if !isSlug(c.ID) {
+			// Never echo an invalid/untrusted id value.
+			add("%s: id must be a lowercase slug using letters, digits, '.', '_', '-', '/'", ref)
 		} else {
 			ref = c.ID
-			if !isSlug(c.ID) {
-				add("%s: id must be a lowercase slug using letters, digits, '.', '_', '-', '/'", ref)
-			}
 			if _, dup := seen[c.ID]; dup {
 				add("%s: duplicate id", ref)
 			}
@@ -201,10 +285,11 @@ func Validate(cases []Case) error {
 			}
 			for typ, count := range c.ExpectedPlaceholders {
 				if !redaction.IsKnownType(typ) {
-					add("%s: expected placeholder type %q is not in the redaction vocabulary", ref, typ)
+					// Never echo an untrusted placeholder type value.
+					add("%s: expected placeholder type is not in the redaction vocabulary", ref)
 				}
 				if count <= 0 {
-					add("%s: expected placeholder count for %q must be positive", ref, typ)
+					add("%s: expected placeholder count for a declared type must be positive", ref)
 				}
 			}
 		}

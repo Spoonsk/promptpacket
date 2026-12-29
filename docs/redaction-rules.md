@@ -270,6 +270,83 @@ promptpacket rules test rules.json samples.txt --json
 Organizations should run `rules test` against representative synthetic samples
 (never real secrets) before pinning a new org rules file or merging repo rules.
 
+## Regression-testing org/repo corpus cases — `promptpacket rules test --corpus`
+
+An organization or repository can keep its own synthetic corpus cases in the
+built-in corpus format (see
+[`internal/redaction/corpus/README.md`](../internal/redaction/corpus/README.md))
+and run them as a pass/fail CI gate against the effective redaction stack:
+
+```bash
+promptpacket rules test --corpus .promptpacket-corpus/            # every *.json file in a directory
+promptpacket rules test --corpus .promptpacket-corpus/acme.json   # one case file
+promptpacket rules test --corpus .promptpacket-corpus/ --json     # value-free JSON report
+```
+
+- **Case format:** same `{"cases":[...]}` structure, strict decoding and
+  validation as the built-in corpus: required `id`/`category`/`description`/
+  `prompt`, synthetic marker word in `prompt`, `expectedPlaceholders` minimum
+  counts and optional `syntheticSecrets` for secret-bearing cases, and
+  `acceptableLoss: true` under a `near-misses/` category for acceptable-loss
+  cases. Duplicate JSON object keys (including case-fold variants), unknown
+  fields, trailing data, non-object roots, duplicate ids, bad slugs, unknown
+  placeholder types and other validation problems fail loud naming the file
+  and case — never silently skipping a case.
+- **Effective stack:** each case runs against the redaction stack loaded for
+  the current repository inside its git work tree: always-on built-in rules,
+  committed repo rules (`.promptpacket-rules.json`), the pinned per-clone
+  `orgRules` cache, and a valid local `PROMPTPACKET_RULES_FILE` override. Org
+  rules are read from the cache only; the command never fetches the network
+  (refresh stays in `promptpacket init`, exactly like hooks). Run it from the
+  repository work tree; outside a git work tree only built-in rules run.
+  Single-file `promptpacket rules test <rules-file> <samples-file>` remains an
+  isolated mode that does not auto-load repo, org or local layers.
+- **Layer-in-force gate:** if a configured layer is not actually in force —
+  invalid committed repo rules, a missing/stale/digest-mismatched/invalid
+  `orgRules` cache (or malformed pointer/config) when `.promptpacket.json`
+  declares `orgRules`, or an invalid/unreadable `PROMPTPACKET_RULES_FILE` — the
+  command fails loud with a non-zero exit naming the layer-not-in-force
+  condition (`REPO`/`ORG`/`LOCAL REDACTION RULES ARE NOT IN FORCE`) instead of
+  silently testing a weaker stack. Valid layers with match-nothing advisory
+  warnings still run and the advisories are listed in the report.
+- **Pass/fail semantics:** any secret-bearing case that misses its declared
+  placeholder minimums or leaves a synthetic literal surviving is a loud
+  failure (exit `1`) and is reported by case id, category, expected/actual/
+  missing/extra placeholder types and counts, and survived synthetic-value
+  count. A corpus with no such misses exits `0`. Near-miss `acceptableLoss`
+  over-redaction is reported as an acceptable-loss observation and never fails
+  the command. (Unlike the built-in `cmd/redaction-corpus` visibility report,
+  which never fails on a miss, this surface is a CI gate.)
+- **Value-free output:** human output, `--json` output and errors/warnings are
+  value-free — case ids, categories, placeholder types/counts, miss/survival
+  counts and over-redaction observations only. Prompt text, secret or synthetic
+  values, rule patterns and untrusted field values are never printed. `--json`
+  emits schema `promptpacket-rules-test-corpus/0.1` with `passed`,
+  `secretCases`, `nearMissCases`, `categories`, `nearMissCategories`, `misses`,
+  `nearMissDetails` and optional `warnings`.
+- **Exit codes:**
+
+  | code | meaning |
+  | --- | --- |
+  | 0 | corpus valid and evaluated with no secret-bearing misses (near-miss over-redaction allowed) |
+  | 1 | any secret-bearing miss, malformed/unreadable corpus (malformed JSON, unknown/duplicate fields, trailing data, invalid case), redaction engine error, or a configured redaction layer not in force |
+  | 2 | usage errors: missing/invalid flags or arguments, `--corpus` without a path, a `--corpus` path that does not exist, or `--corpus` combined with positional arguments |
+
+**Synthetic-only and private-place sensitivity:** the corpus is synthetic-only
+by the same absolute rule as the built-in corpus — never commit a real secret,
+even a dead or expired one, and never paste real session or environment text.
+Keep org corpus cases in the same private place as the org rules they test
+(a private org repository), because cases and expected placeholder types reveal
+internal token formats; repo-level cases travel with the repository like repo
+rules. If you hit a real miss in the wild, reproduce it with a synthetic value
+of the same shape (see [`SECURITY.md`](../SECURITY.md)).
+
+An example synthetic corpus file lives at
+[`docs/examples/org-redaction-corpus-example.json`](examples/org-redaction-corpus-example.json).
+Its first case (`org/acme-token/example-case`) illustrates a rule shape that
+only passes when a matching org or repo rule is actually loaded; the other
+cases cover a built-in api-key shape and a near-miss acceptable-loss case.
+
 ## `init` status and help
 
 `promptpacket init` reports the redaction-layer state in its status output:

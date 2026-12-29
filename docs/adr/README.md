@@ -12,7 +12,7 @@ duplicating them.
 | --- | --- | --- |
 | [0001](0001-single-binary-core-thin-ecosystem-wrappers.md) | Accepted (2026-12-24); amended (2026-12-25) | Single static Go binary core with thin pinned per-ecosystem wrappers; `init` wires wrapper/pin, hooks and config. |
 | [0002](0002-capture-integration.md) | Accepted (2026-12-26); amended (2026-12-28) | Borrow SpecStory providers in-process behind one capture interface; per-harness fallback; image policy, dependency shape and #50 vendored-subset/field adaptation/override/Provider seam and read bounds. |
-| [0003](0003-redaction-security-model-and-immutable-floor.md) | Accepted (2026-12-28); amended (2026-12-28) | Capture-time deterministic redaction, never store raw, aggressive/no quarantine, corpus, immutable built-in floor and additive repo/org/local rule layers; #50 capture-time mapper fail-closed and bounded reasoning-suffix residual. |
+| [0003](0003-redaction-security-model-and-immutable-floor.md) | Accepted (2026-12-28); amended (2026-12-28) | Capture-time deterministic redaction, never store raw, aggressive/no quarantine, corpus, immutable built-in floor and additive repo/org/local rule layers; #50 capture-time mapper fail-closed and bounded reasoning-suffix residual; org/repo-supplied corpus regression surface (`rules test --corpus` effective-stack gate, must-redact non-zero vs acceptable-loss, synthetic-only/value-free, configured layer-not-in-force fails loud). |
 | [0004](0004-prompt-log-schema-and-versioning.md) | Accepted (2026-12-28); amended (2026-12-28) | Entry-level normalized prompt-log schema, D1–D13 decisions, independent per-entry `promptpacket-log/0.x` versioning and compatibility rules; #50 mapper field results, sparse sequence semantics, Copilot human origin and bounded reasoning suffix residual; Copilot CLI session-store `reasoningEffort` source (PR #66, ADR 0015). |
 | [0005](0005-git-notes-transport-and-commit-path-contract.md) | Accepted (2026-12-28); amended (2026-12-28) | Git-notes transport (`refs/notes/promptpacket`), warn-only split hooks, spool, rewrite/squash behavior, pollution guards, branch attribution, commit-path timeout/no-network contract; #50 hook-time capture phase, watermark, durable pending merge and honest cooperative timeout/capture-fixture wiring. |
 | [0006](0006-advisory-review-model-and-skill-pipeline-split.md) | Accepted (2026-12-28); amended (2026-12-28) | Advisory trust-based review, deterministic review table, external criteria only, prompt-injection safety, always-on secret scan, installed skill vs copy-and-own pipelines; pipeline comments are table-only. |
@@ -37,7 +37,7 @@ Trigger areas (non-exhaustive):
 
 - distribution core or wrapper/pin strategy (ADR 0001);
 - capture tool/interface or dependency shape (ADR 0002);
-- redaction policy, rule layers, placeholder format or security floor (ADR 0003);
+- redaction policy, rule layers, placeholder format, org/repo-supplied corpus regression surface or security floor (ADR 0003);
 - log schema fields, ordering/identity semantics or schema version compatibility (ADR 0004);
 - git-notes storage, hook mechanics, rewrite/squash, pollution/branch attribution or commit-path budget/timeout/network contract (ADR 0005);
 - review advisory model, criteria/verdict semantics, skill installation or pipeline policy (ADR 0006);
