@@ -99,7 +99,7 @@ hooks capture automatically at `commit-msg` time.
 | `backfill` | Reconstructs missing prompt-log notes for existing commits from local harness sessions (notes only, no history rewrite; see [`docs/backfill.md`](docs/backfill.md)). |
 | `redact` | Applies the capture-time redaction engine to stdin. |
 | `extract` | Reads the prompt log for a commit range. |
-| `review-table` | Renders the prompt/model table and explicit review states. |
+| `review-table` | Renders the prompt/model table or list view and explicit review states. |
 | `rules` | Validates and tests custom redaction rules files, and regression-tests org/repo-supplied synthetic corpus cases against the effective redaction stack. |
 | `hook` | Internal hook entry point the installed shims call. |
 
@@ -651,7 +651,7 @@ What to expect:
 | `git log -1 --format=%B` | Commit message plus `PromptPacket-Log: promptpacket-log/0.2`, `PromptPacket-Count: 1`, `PromptPacket-Hash: sha256:...`, `PromptPacket-Session: opencode/ses_workspace_demo` and `PromptPacket-Model: Claude Sonnet 4.5`. |
 | `git notes --ref refs/notes/promptpacket show HEAD` | Prints the JSON container (attach-time attribution adds `branch`/`branchBasis`). |
 | `promptpacket extract HEAD` | Reports `"state": "present"` with the entry. |
-| `promptpacket review-table HEAD` | Renders the prompt/model table (acceptance criteria missing means no verdict; prompt review stays advisory). |
+| `promptpacket review-table HEAD` | Renders the prompt/model section (table default or `--view list`; acceptance criteria missing means no verdict; prompt review stays advisory). |
 | `promptpacket doctor` | Shows the HEAD note/trailer as `[ok]`. If a log is missing later, `doctor` names the broken link and `doctor --fix` repairs hooks or notes wiring. |
 
 ### Step 5: push the log with the branch
@@ -1020,21 +1020,29 @@ promptpacket uninstall              # remove unmodified managed skill files; mod
 ### Deterministic review table
 
 `promptpacket review-table <range>` renders the deterministic prompt/model
-table and explicit log/criteria/verdict states. `--table-only` renders just the
-range/log state and prompt/model table (plus warnings); the copy-and-own PR
-pipeline comments use that mode so there are no "criteria missing" / "no
-verdict" placeholder sections. Criteria, findings and verdict belong to the
-interactive review, which posts separately.
+section (markdown table by default, or the list view with `--view list`) and
+explicit log/criteria/verdict states. `--table-only` renders just the
+range/log state and prompt/model section (plus warnings) in the selected view;
+the copy-and-own PR pipeline comments use that mode so there are no "criteria
+missing" / "no verdict" placeholder sections. Criteria, findings and verdict
+belong to the interactive review, which posts separately.
 
-- Columns: short conversation identifier, optional Branch column when at least
-  one entry has a known branch or explicit unknown attribution, safely quoted
-  redacted prompt, model display name + version or `(unresolved)`, optional
-  effort in parentheses, optional reasoning tail.
+- Columns/fields: short conversation identifier, optional Branch column/field
+  when at least one entry has a known branch or explicit unknown attribution,
+  safely quoted redacted prompt, model display name + version or
+  `(unresolved)`, optional effort in parentheses, optional reasoning tail.
+- `--view table` (default) renders the markdown table; `--view list` renders
+  one bold label/value block per entry, one field per paragraph, with entries
+  separated by a single-line horizontal rule `---` (between entries only). Both
+  views share the same optional fields, value escaping and injection safety;
+  any other `--view` value is a usage error (exit 2), and `--view` only changes
+  Markdown (`--json` report fields are unchanged).
 - Legacy `promptpacket-log/0.1` logs render no Branch column and no version
   warning; current logs stamp `0.2`.
 
 ```bash
 promptpacket review-table --table-only origin/main..HEAD
+promptpacket review-table --table-only --view list origin/main..HEAD
 promptpacket review-table HEAD --criteria-file criteria.txt --verdict follow-up-code-review
 promptpacket review-table HEAD --json
 ```
@@ -1045,7 +1053,8 @@ promptpacket review-table HEAD --json
   verdict (default full output; `--table-only` omits the section).
 - `--verdict` is rejected without external criteria and a present log.
 - `--table-only` cannot be combined with `--criteria`, `--criteria-file`,
-  `--verdict` or `--json` (usage error exit 2).
+  `--verdict` or `--json` (usage error exit 2); `--view table|list` is allowed
+  with `--table-only`.
 - Injection-shaped entries are escaped as data and surfaced as findings in the
   default full output, never followed. Line breaks in prompt/reasoning cells
   render as renderer-emitted `<br>` (prompt `<` stays entity-encoded, so literal
@@ -1098,10 +1107,11 @@ DevOps**. They are examples, never installed or managed by `init`.
 - On PR creation/update, each example fetches `refs/notes/promptpacket`
   explicitly (shallow CI clones would otherwise silently show "no log").
 - It computes the PR commit range deterministically (`git merge-base` .. head)
-  and runs `promptpacket extract` and `promptpacket review-table --table-only`
-  (table-only comment; no acceptance criteria, findings or verdict placeholder
-  sections — the interactive review adds those separately; no criteria are
-  invented, prompt review stays advisory).
+  and runs `promptpacket extract` and `promptpacket review-table --table-only
+  --view "$view"` (prompt/model-only comment; `PROMPTPACKET_VIEW` selects the
+  `table` default or `list` layout; no acceptance criteria, findings or verdict
+  placeholder sections — the interactive review adds those separately; no
+  criteria are invented, prompt review stays advisory).
 - It creates or updates **one** PR comment using the hidden marker
   `<!-- promptpacket-pr-comment -->`.
 - When the log is missing or empty, the comment shows an explicit **No prompt

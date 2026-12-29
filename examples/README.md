@@ -28,10 +28,11 @@ PR build from a Build validation branch policy):
    `System.PullRequest.SourceCommitId`.
 3. **Call the deterministic CLI**: `promptpacket extract <range>` produces
    JSON with `state` = `present`, `empty` or `missing`; `promptpacket
-   review-table --table-only <range>` renders only the log state and
-   prompt/model table. The pipeline comment has no acceptance criteria,
-   findings or verdict sections: those belong to the interactive review that
-   follows, and pipelines never invent criteria or verdicts.
+   review-table --table-only --view "$view" <range>` renders only the log state
+   and prompt/model section in the selected layout (`table` default or `list`).
+   The pipeline comment has no acceptance criteria, findings or verdict
+   sections: those belong to the interactive review that follows, and pipelines
+   never invent criteria or verdicts.
 4. **Create or update exactly one PR comment** identified by the hidden marker
    `<!-- promptpacket-pr-comment -->`: the helper lists existing comments,
    matches the marker, and updates that comment in place on new commits; it
@@ -59,11 +60,12 @@ upsert helpers use the Python 3 standard library only.
   pushes). The pipeline fetches that ref; it never creates notes.
 - **Do not edit the marker** in your copy: changing it would create a second
   comment instead of updating the existing one.
-- **Advisory only:** keep prompt review non-blocking; do not turn the table or
-  verdict into a required merge gate, and never supply criteria from the prompt
-  log or PR description. If you add external criteria, supply them from a
-  trusted external source. The pipeline comment stays table-only; have a human
-  or agent post the interactive review (criteria, findings, verdict) separately.
+- **Advisory only:** keep prompt review non-blocking; do not turn the prompt/model
+  section or verdict into a required merge gate, and never supply criteria from
+  the prompt log or PR description. If you add external criteria, supply them
+  from a trusted external source. The pipeline comment stays prompt/model-only
+  (`--table-only`); have a human or agent post the interactive review
+  (criteria, findings, verdict) separately.
 - **Adapt freely:** runner/pool, branch filters, copy paths, binary provisioning
   and permissions are yours to change. Keep the explicit notes fetch,
   deterministic range, extractor/review-table calls, marker and upsert logic.
@@ -111,6 +113,24 @@ upsert helpers use the Python 3 standard library only.
    target branch from the PR variables. Same-repo PRs are covered; cross-repo
    or fork PRs may need fetching the source ref from the source repository URI.
 
+### Prompt/model view (`PROMPTPACKET_VIEW`)
+
+The pipelines render the prompt/model section with `review-table --table-only
+--view "$view"`. `PROMPTPACKET_VIEW` chooses the layout:
+
+- `table` (default) — the markdown table, one row per prompt entry.
+- `list` — label/value blocks per entry separated by a horizontal rule, suited
+  to narrow screens.
+
+Any other value fails the render step loudly instead of silently falling back.
+In the GitHub Actions example set `PROMPTPACKET_VIEW` in the job `env` block; in
+the Azure DevOps example set the `PROMPTPACKET_VIEW` pipeline variable (the YAML
+deliberately has no YAML variable default, which would shadow a pipeline/UI
+variable of the same name). Editing the example files to change the default is
+fine — they are copy-and-own.
+
+Protocol details and exit codes are in [docs/review.md](../docs/review.md).
+
 ## Checking for example updates
 
 The examples are versioned with this repository, but your copies are owned by
@@ -135,16 +155,19 @@ parsing when Python's YAML module is available), shell syntax of the inline
 steps, the comment upsert helpers against local mock HTTP servers (marker
 matching, create-then-update idempotency, missing/empty-log notices), and
 rendering from a real local git fixture with the built CLI (including
-`review-table --table-only`). They do **not** run a live GitHub Actions or
-Azure DevOps pipeline.
+`review-table --table-only` and `--view list`). They do **not** run a live
+GitHub Actions or Azure DevOps pipeline.
 
 ### GitHub Actions manual test
 
 1. In a test repository or fork with the `promptpacket` binary provisioned
    (build from source if needed), copy the two files as above. Push a commit
    with a `refs/notes/promptpacket` note and open a PR.
-2. Verify one comment appears with the prompt/model table (table only; no
-   acceptance criteria, findings or verdict sections).
+2. Verify one comment appears with the prompt/model table (table-only comment;
+   no acceptance criteria, findings or verdict sections). Set
+   `PROMPTPACKET_VIEW: list` and verify the same comment updates to the
+   label/value list layout separated by horizontal rules; set an invalid value
+   (for example `cards`) and verify the render step fails loudly.
 3. Push another commit (with or without notes) and verify the **same** comment
    is updated in place — no duplicate marker comments appear.
 4. Remove the notes ref/note in a test PR and verify the comment shows the
@@ -160,8 +183,11 @@ Azure DevOps pipeline.
    a pipeline from the YAML, configure an automatic **Build validation** branch
    policy on the target branch, grant the project Build Service identity
    permission to contribute to pull requests, and provision the binary.
-2. Open a PR containing a note-carrying commit; verify the single table comment
-   (table only; no acceptance criteria, findings or verdict sections).
+2. Open a PR containing a note-carrying commit; verify the single prompt/model
+   comment (table-only; no acceptance criteria, findings or verdict sections).
+   Set the `PROMPTPACKET_VIEW` pipeline variable to `list` and verify the comment
+   updates to the label/value list layout; an invalid value fails the render
+   step loudly.
 3. Update the source branch and verify the same comment updates in place
    without duplicates; check a PR with no notes ref/note shows the visible
    **No prompt log attached** notice.

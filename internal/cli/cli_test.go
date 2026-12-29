@@ -297,12 +297,29 @@ func TestReviewTableUsageErrors(t *testing.T) {
 	if code != 2 || stdout != "" || !strings.Contains(stderr, "not both") {
 		t.Errorf("review-table both criteria sources = (%d, %q, %q), want exit 2 and mutual-exclusion message", code, stdout, stderr)
 	}
+	code, stdout, stderr = run(t, "review-table", "HEAD", "--view")
+	if code != 2 || stdout != "" || !strings.Contains(stderr, "--view requires a value") || !strings.Contains(stderr, "table, list") {
+		t.Errorf("review-table missing --view value = (%d, %q, %q), want exit 2 and --view value message", code, stdout, stderr)
+	}
+	for _, args := range [][]string{
+		{"review-table", "HEAD", "--view", "cards"},
+		{"review-table", "HEAD", "--view", ""},
+		{"review-table", "HEAD", "--view=cards"},
+		{"review-table", "HEAD", "--view="},
+		{"review-table", "HEAD", "--view", "LIST"},
+	} {
+		code, stdout, stderr = run(t, args...)
+		if code != 2 || stdout != "" || !strings.Contains(stderr, "invalid --view") || !strings.Contains(stderr, "table, list") {
+			t.Errorf("args %v = (%d, %q, %q), want exit 2 invalid --view message naming table, list", args, code, stdout, stderr)
+		}
+	}
 	for _, args := range [][]string{
 		{"review-table", "HEAD", "--table-only", "--verdict", ""},
 		{"review-table", "HEAD", "--table-only", "--verdict="},
 		{"review-table", "HEAD", "--table-only", "--criteria", "x"},
 		{"review-table", "HEAD", "--table-only", "--criteria-file", "criteria.txt"},
 		{"review-table", "HEAD", "--table-only", "--json"},
+		{"review-table", "HEAD", "--table-only", "--view", "list", "--json"},
 	} {
 		code, stdout, stderr = run(t, args...)
 		if code != 2 || stdout != "" || !strings.Contains(stderr, "--table-only cannot be combined") {

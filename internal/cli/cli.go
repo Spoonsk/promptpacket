@@ -430,22 +430,29 @@ Transport details: docs/transport.md`,
 		help: `promptpacket review-table — render the prompt/model review table for a commit range
 
 Usage:
-  promptpacket review-table <range> [--table-only] [--criteria <text> | --criteria-file <path>] [--verdict <value>] [--json]
+  promptpacket review-table <range> [--view table|list] [--table-only] [--criteria <text> | --criteria-file <path>] [--verdict <value>] [--json]
 
 <range> is either a Git range containing ".." or a single commit-ish such as
 HEAD. Notes are read through the deterministic extractor (never by scraping a
-PR description); the command renders the prompt/model table with short
+PR description); the command renders the prompt/model section with short
 conversation identifiers, safely quoted redacted prompts, model display labels
 (unresolved marker and optional effort in parentheses), an optional Branch
-column when at least one entry carries a known branch or explicit unknown
-attribution, and an optional reasoning tail.
+field when at least one entry carries a known branch or explicit unknown
+attribution, an optional Origin field when any orchestrator entry is present,
+and an optional reasoning tail.
 
---table-only renders only the log state and prompt/model table (plus
-warnings), with no acceptance criteria, findings or verdict sections. PR
-pipeline comments use this mode so the deterministic comment stays a prompt
-table; the interactive review adds criteria, findings and verdict separately.
---table-only cannot be combined with --criteria, --criteria-file, --verdict
-or --json.
+--view selects the prompt/model section layout: "table" (the default, one
+markdown table row per entry) or "list" (label/value blocks per entry
+separated by a horizontal rule, suited to narrow screens). Any other value is
+a usage error. --view only changes markdown output; --json report fields are
+unchanged.
+
+--table-only renders only the log state and prompt/model section (in the
+selected view, plus warnings), with no acceptance criteria, findings or verdict
+sections. PR pipeline comments use this mode so the deterministic comment stays
+prompt/model-only; the interactive review adds criteria, findings and verdict
+separately. --table-only cannot be combined with --criteria, --criteria-file,
+--verdict or --json.
 
 In the default full output, states are explicit:
   Log state: present | empty | missing (missing log is an advisory finding)
@@ -456,9 +463,9 @@ In the default full output, states are explicit:
   from the prompt log; --verdict is rejected without external criteria and a
   present log.
 
-Table cells quote/escape entry text as data; entries that appear to instruct
-the reviewer are surfaced as findings, never followed. Advisory only: prompt
-review never blocks a PR and never replaces code review.
+Table/list text quote/escape entry text as data; entries that appear to
+instruct the reviewer are surfaced as findings, never followed. Advisory only:
+prompt review never blocks a PR and never replaces code review.
 
 Exit codes: 0 for valid states (including missing/empty log and missing
 criteria), 1 for a Git/malformed-note/file error, 2 for usage errors or a
@@ -1622,6 +1629,8 @@ func runReviewTable(args []string, stdout, stderr io.Writer) int {
 		verdictRaw    string
 		verdictGiven  bool
 		criteriaGiven bool
+		viewRaw       string
+		viewGiven     bool
 		jsonOutput    bool
 		tableOnly     bool
 	)
@@ -1636,6 +1645,17 @@ func runReviewTable(args []string, stdout, stderr io.Writer) int {
 			jsonOutput = true
 		case arg == "--table-only":
 			tableOnly = true
+		case arg == "--view":
+			if i+1 >= len(args) {
+				fmt.Fprintf(stderr, "%s review-table: --view requires a value (allowed: table, list)\n", binaryName)
+				return 2
+			}
+			i++
+			viewRaw = args[i]
+			viewGiven = true
+		case strings.HasPrefix(arg, "--view="):
+			viewRaw = strings.TrimPrefix(arg, "--view=")
+			viewGiven = true
 		case arg == "--criteria":
 			if i+1 >= len(args) {
 				fmt.Fprintf(stderr, "%s review-table: --criteria requires text\n", binaryName)
@@ -1689,6 +1709,16 @@ func runReviewTable(args []string, stdout, stderr io.Writer) int {
 	if spec == "" {
 		fmt.Fprintf(stderr, "%s review-table: missing commit range\nRun %q for usage.\n", binaryName, binaryName+" review-table --help")
 		return 2
+	}
+	view := reviewtable.ViewTable
+	if viewGiven {
+		switch viewRaw {
+		case reviewtable.ViewTable, reviewtable.ViewList:
+			view = viewRaw
+		default:
+			fmt.Fprintf(stderr, "%s review-table: invalid --view %q (allowed: table, list)\n", binaryName, viewRaw)
+			return 2
+		}
 	}
 	if tableOnly && (criteriaGiven || criteriaFile != "" || verdictGiven || jsonOutput) {
 		fmt.Fprintf(stderr, "%s review-table: --table-only cannot be combined with --criteria, --criteria-file, --verdict or --json\n", binaryName)
@@ -1748,6 +1778,7 @@ func runReviewTable(args []string, stdout, stderr io.Writer) int {
 		Criteria:       criteria,
 		CriteriaSource: criteriaSource,
 		Verdict:        verdict,
+		View:           view,
 		TableOnly:      tableOnly,
 	})
 	if err != nil {
