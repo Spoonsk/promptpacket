@@ -85,8 +85,10 @@ consideration, ADR 0010).
 - The complete network call sites are: `init`'s best-effort forge visibility
   check; `doctor`'s read-only forge visibility check (same API, bounded
   timeout, no acknowledgment writes); `init`'s pinned org-rules and org-policy
-  `git fetch`; the warn-only `pre-push` notes push; and example pipelines/canary
-  tooling only when run by users. Commit hooks, redaction, extraction,
+  `git fetch`; the warn-only `pre-push` notes push; the explicit
+  `promptpacket backfill --push` notes push (only when requested, never with
+  `--dry-run`); and example pipelines/canary tooling only when run by users.
+  Commit hooks, `backfill` without `--push`, redaction, extraction,
   review-table rendering and `doctor` local checks otherwise run locally with no
   network; commit-path no-network is audited (ADR 0005).
 - The project is open source with no monetization.
@@ -118,6 +120,17 @@ consideration, ADR 0010).
   [ADR 0013](0013-init-and-doctor-trust-boundaries.md).
 
 ## Amendments
+
+### 2026-12-28 — explicit backfill notes push (ADR 0015)
+
+- `promptpacket backfill --push` adds one explicit, user-invoked network call
+  site: a non-force `git push <remote> refs/notes/promptpacket:refs/notes/promptpacket`
+  using existing git credentials. It never runs with `--dry-run` or without
+  `--push`; `backfill` without `--push` stays local-only. No prompt data is
+  sent beyond the git notes ref, and no new telemetry or background network
+  path is introduced. This completes the network call-site enumeration in
+  [architecture.md](../architecture.md) and [transport.md](../transport.md);
+  see [ADR 0015](0015-copilot-cli-session-store-and-backfill.md).
 
 ### 2026-12-28 — issue #50 capture privacy and no-telemetry boundary
 

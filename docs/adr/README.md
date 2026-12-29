@@ -17,7 +17,7 @@ duplicating them.
 | [0005](0005-git-notes-transport-and-commit-path-contract.md) | Accepted (2026-12-28); amended (2026-12-28) | Git-notes transport (`refs/notes/promptpacket`), warn-only split hooks, spool, rewrite/squash behavior, pollution guards, branch attribution, commit-path timeout/no-network contract; #50 hook-time capture phase, watermark, durable pending merge and honest cooperative timeout/capture-fixture wiring. |
 | [0006](0006-advisory-review-model-and-skill-pipeline-split.md) | Accepted (2026-12-28) | Advisory trust-based review, deterministic review table, external criteria only, prompt-injection safety, always-on secret scan, installed skill vs copy-and-own pipelines. |
 | [0007](0007-layered-configuration-and-org-policy.md) | Accepted (2026-12-28); amended (2026-12-28) | Canonical documented behavior settings, default→repo→machine→org-policy bounds/locks precedence, no env overrides, pinned `orgPolicy` fetch/cache and immutable redaction floor; #50 reasoning-tail capture wiring and local Copilot user-data override topology key. |
-| [0008](0008-privacy-visibility-and-network-boundary.md) | Accepted (2026-12-28); amended (2026-12-28) | Repo-reader visibility model, public/unknown-repository acknowledgment lock, pollution exclusions, authorship limitation, no telemetry and enumerated network boundary; #50 capture exclusion and no-analytics vendored subset. |
+| [0008](0008-privacy-visibility-and-network-boundary.md) | Accepted (2026-12-28); amended (2026-12-28) | Repo-reader visibility model, public/unknown-repository acknowledgment lock, pollution exclusions, authorship limitation, no telemetry and enumerated network boundary; #50 capture exclusion and no-analytics vendored subset; explicit `backfill --push` notes push added to the network call sites (ADR 0015). |
 | [0009](0009-product-versioning-and-release-process.md) | Accepted (2026-12-28) | One product semver for binary/wrappers/skill, `0.x` policy, tag-as-release strict guardrails, tag-minus-`v` distribution versions, GitHub Releases and checksummed assets. |
 | [0010](0010-notes-retention-keep-forever-default.md) | Accepted (2026-12-28) | Keep notes forever by default; no v1 fetch-side/archive/prune cleanup; reserved `notesRetentionDays=0` and future sequencing/prune constraints. |
 | [0011](0011-strict-parsing-and-value-free-diagnostics.md) | Accepted (2026-12-28) | Strict JSON/input validation everywhere, bounded hardened pointers, and value-free/sanitized errors, warnings, findings and diagnostics. |
@@ -48,7 +48,8 @@ Trigger areas (non-exhaustive):
 - strict parsing, value-free diagnostics or secret-handling posture (ADR 0011);
 - testing layers, CI gates, live canary or credential policy (ADR 0012);
 - `init` safety/hook chaining or `doctor` diagnostic/repair boundaries (ADR 0013);
-- product/repository/package identity, canonical identifiers or retired-name compatibility/aliases (ADR 0014).
+- product/repository/package identity, canonical identifiers or retired-name compatibility/aliases (ADR 0014);
+- Copilot CLI session-store capture, backfill/history-repair commands or explicit backfill notes pushes (ADR 0015).
 
 If it is unclear whether a decision is expensive to reverse, flag it in the
 issue/PR for the maintainer to decide; do not silently skip the ADR step.

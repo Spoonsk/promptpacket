@@ -151,12 +151,13 @@ requires.
 | **`doctor` visibility check** | Same repository/project path and optional tokens as `init`. | Read-only best-effort query with the effective `visibilityCheckTimeoutSeconds`, only to compare with the committed public-repo acknowledgment. Never sends prompt data, never writes an acknowledgment; offline/timed-out/unknown is treated as public. The other doctor checks are local reads only; `doctor` never fetches org rules/policy (refresh stays in `init`). |
 | **`init` org rules / org policy fetch** | `git fetch` against the configured source using your existing git credentials. | Only when the committed `orgRules` or `orgPolicy` pointer is configured and the per-clone cache does not already match the pin. Bounded by `orgRulesFetchTimeoutSeconds` (default 30s); `--dry-run` plans it without fetching. Hooks read the per-clone caches only and never fetch. |
 | **Pre-push notes push** | Pushes `refs/notes/promptpacket` to the remote you are pushing to. | Warn-only; skip one push with `PROMPTPACKET_PRE_PUSH_ACTIVE=1`. |
+| **Explicit `backfill --push`** | Pushes `refs/notes/promptpacket` to the selected remote. | Only when `promptpacket backfill --push` is explicitly requested (not with `--dry-run`); non-force `git push` using existing git credentials. Never sends prompt data outside the git notes ref. |
 | **Example pipelines and canary** | Forge APIs when you run them. | Copy-and-own CI examples and test tooling, not part of the binary's runtime. |
 
-The `commit-msg` and `post-commit` hooks, hook-time `capture`, `redact`,
-`config`, extraction, `review-table` and `rules` run locally without network
-access (org rules and org policy are served from per-clone caches; refresh
-stays in `init`).
+The `commit-msg` and `post-commit` hooks, hook-time `capture`, `backfill`
+(without `--push`), `redact`, `config`, extraction, `review-table` and `rules`
+run locally without network access (org rules and org policy are served from
+per-clone caches; refresh stays in `init`).
 
 ### Local-only operations and limits
 
@@ -164,10 +165,10 @@ stays in `init`).
   workspace storage and the Copilot CLI session store
   (`~/.copilot/session-store.db`, read-only) are read without analytics, cloud
   sync or telemetry. Copilot session files and workspace metadata are
-  byte-capped. OpenCode SQLite
-  queries are bounded by query context, a 1s busy timeout and incremental
-  cursors rather than a per-row byte cap. Windows UNC/device paths are rejected
-  before filesystem access.
+  byte-capped. OpenCode and Copilot CLI SQLite queries are bounded by query
+  context, a 1s busy timeout and incremental cursors rather than a per-row byte
+  cap, and an unchanged Copilot CLI store is skipped by file identity. Windows
+  UNC/device paths are rejected before filesystem access.
 - **Commit hooks are bounded by `hookTimeoutSeconds`** (built-in default 5s).
   Timeout cancellation is cooperative at checkpoints between local
   file/SQLite reads and child git processes: byte-capped reads, the SQLite busy

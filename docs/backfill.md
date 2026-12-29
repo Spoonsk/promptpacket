@@ -32,11 +32,11 @@ Options:
 
 | Option | Meaning |
 | --- | --- |
-| `--range <range>` | Commits to consider: a git range such as `main..HEAD` (recommended) or a single commit-ish such as `HEAD` (default). Ranges are resolved with `git rev-list --reverse`. |
-| `--dry-run` | Read, redact and plan without writing notes, updating the capture watermark or pushing. |
+| `--range <range>` | Commits to consider: a git range such as `main..HEAD` (recommended) resolved with `git rev-list --reverse`, or a single commit-ish such as `HEAD` (default) resolved with `git rev-parse`. For a parentless root commit there is no lower time bound, so all scanned prompts up to its committer time are eligible. |
+| `--dry-run` | Read, redact and plan without writing notes, updating the capture watermark or pushing. Cannot be combined with `--push`. |
 | `--json` | Value-free JSON report (`promptpacket-backfill/0.1`): counts and commit SHAs only, never prompt text. |
-| `--push` | After writing notes, push `refs/notes/promptpacket` to the selected remote so a PR pipeline can fetch it. |
-| `--remote <name>` | Remote for `--push` (default `origin`). Requires `--push`. |
+| `--push` | After writing notes, push `refs/notes/promptpacket` to the selected remote so a PR pipeline can fetch it. This is the only network operation in `backfill`; it is non-force and uses existing git credentials. |
+| `--remote <name>` | Remote for `--push` (default `origin`). Requires `--push`; names beginning with `-` or containing whitespace are rejected. |
 
 Exit codes: `0` success (including nothing to do), `1` repository/git/backfill
 error, `2` usage error.
@@ -62,10 +62,12 @@ error, `2` usage error.
    using the same branch-attribution algorithm as the hooks, encodes the
    `promptpacket-log/0.2` container and writes the note with
    `git notes --ref=refs/notes/promptpacket add`.
-5. Updates the per-clone capture watermark only when no scanned prompt is
-   newer than the last commit processed, so a future commit's prompts are not
-   marked consumed. `--push` then pushes the notes ref (non-force; a diverged
-   remote notes ref fails loudly).
+5. Updates the per-clone capture watermark only when every scanned entry was
+   accounted for (no skipped pre-range/existing-note/excluded/stale entries)
+   and no scanned prompt is newer than the last commit processed, so neither a
+   skipped prompt nor a future commit's prompt is silently marked consumed.
+   `--push` then pushes the notes ref (non-force; a diverged remote notes ref
+   fails loudly).
 
 The PR pipeline and review table read notes, so once the notes ref is pushed
 and the pipeline runs again the prompt table appears for the backfilled
@@ -106,11 +108,12 @@ Backfill is a repair path, not identical to live hook-time capture:
 | Branch attribution | Reflog at commit time | Reflog at backfill time; trimmed/expired reflog, branch renames, detached/orphan switches and future-skew guards still resolve conservatively to `unknown` as documented in [transport.md](transport.md#branch-attribution-schema-v02-issue-25). |
 | Redaction rules | Rules in force when the prompt was captured | Current built-in plus repo/org/local rules in force when backfill runs (stronger/newer rules apply; old rule versions are not replayed). |
 | Existing notes | Hooks append/update carefully | Never overwritten; commits with a note are counted and skipped. |
-| Capture watermark | Advances on hook capture | Advanced only if no scanned prompt is newer than the last backfilled range commit; otherwise it is left untouched so future prompts are not skipped (next normal capture may re-emit some prompts; transport deduplicates). |
+| Capture watermark | Advances on hook capture | Advanced only if no scanned entry was skipped (pre-range, existing-note bucket, excluded or stale) and no scanned prompt is newer than the last backfilled range commit; otherwise it is left untouched so skipped/newer prompts are not silently consumed (subsequent normal capture may re-emit prompts; transport deduplicates). |
 | Push | Pre-push helper runs on branch push | `--push` pushes `refs/notes/promptpacket` explicitly, non-force; a diverged remote notes ref fails loudly. |
 
 Backfill never stores raw prompt text and never changes code, commits or
-working-tree files; it only writes local git notes and (with `--push`)
-publishes the notes ref. Writes are one note per commit: if a run fails
-mid-way, earlier notes remain written; re-running backfill is idempotent and
-skips commits that already have notes.
+working-tree files; it writes local git notes, may update the local capture
+watermark under the conditions above, and (with `--push`) publishes the notes
+ref. Writes are one note per commit: if a run fails mid-way, earlier notes
+remain written; re-running backfill is idempotent and skips commits that
+already have notes.

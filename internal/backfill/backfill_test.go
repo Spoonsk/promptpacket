@@ -225,6 +225,33 @@ func TestRunDoesNotAdvanceWatermarkPastFuturePrompt(t *testing.T) {
 	}
 }
 
+func TestRunDoesNotAdvanceWatermarkWhenEntriesSkipped(t *testing.T) {
+	repo, shaA, _, base := newBackfillRepo(t)
+	provider := fixedProvider{sessions: []capture.CapturedSession{{
+		Source: capture.SourceCopilot, ConversationID: "session-1", Direct: true,
+		Prompts: []capture.PromptRecord{
+			// Older than the range base (main): skipped, not attached.
+			{Source: capture.SourceCopilot, ConversationID: "session-1", EntryID: "pre-range", Sequence: 1, Timestamp: base.Add(-10 * time.Second), Prompt: "Pre-range prompt", Model: "gpt-6-luna", PromptOrigin: capture.PromptOriginHuman},
+		},
+	}}}
+	res, err := Run(context.Background(), Options{
+		Repo: repo, CommonGitDir: repo.GitDir, Range: "main..HEAD", StaleWindowDays: 30,
+		Now: time.Now().UTC(), Providers: []capture.Provider{provider},
+	})
+	if err != nil {
+		t.Fatalf("backfill: %v", err)
+	}
+	if res.EntriesAttached != 0 || res.EntriesSkipped != 1 {
+		t.Fatalf("result = %+v", res)
+	}
+	if _, exists, _ := repo.ReadNote(logschema.NoteRef, shaA); exists {
+		t.Errorf("unexpected note on commit A")
+	}
+	if _, exists, _ := capture.LoadWatermark(repo.GitDir); exists {
+		t.Errorf("watermark advanced even though the scanned entry was skipped")
+	}
+}
+
 func TestRunPushPublishesNotesRef(t *testing.T) {
 	repo, shaA, shaB, base := newBackfillRepo(t)
 	remote := filepath.Join(t.TempDir(), "origin.git")

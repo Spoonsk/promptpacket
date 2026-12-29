@@ -232,10 +232,12 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	res.EntriesSkipped += len(remaining)
 
 	if !opts.DryRun {
-		// Advance the normal capture watermark only when the scan has no
-		// prompts newer than the last commit processed; otherwise a future
-		// prompt could be skipped by the watermark.
-		if !scan.MaxEntryTimestamp().IsZero() && !scan.MaxEntryTimestamp().After(lowerBound) {
+		// Advance the normal capture watermark only when every scanned entry
+		// was accounted for (no skipped entries: pre-range, existing-note
+		// bucket, excluded or stale) and no prompt is newer than the last
+		// commit processed. Otherwise leave the watermark untouched so a
+		// skipped/newer prompt is not silently consumed.
+		if res.EntriesSkipped == 0 && !scan.MaxEntryTimestamp().IsZero() && !scan.MaxEntryTimestamp().After(lowerBound) {
 			if werr := scan.CommitWatermark(commonGitDir, opts.Now); werr != nil {
 				res.Warnings = append(res.Warnings, "capture watermark could not be updated after backfill; the next capture may re-emit prompts (transport deduplicates): "+werr.Error())
 			}
@@ -244,6 +246,9 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 			remote := strings.TrimSpace(opts.Remote)
 			if remote == "" {
 				remote = "origin"
+			}
+			if strings.HasPrefix(remote, "-") || remote == "" || strings.ContainsAny(remote, " \t\r\n") {
+				return res, fmt.Errorf("invalid remote name %q", remote)
 			}
 			exists, xerr := opts.Repo.NotesRefExistsContext(ctx, logschema.NoteRef)
 			if xerr != nil {

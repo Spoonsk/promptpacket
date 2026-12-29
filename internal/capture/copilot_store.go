@@ -31,6 +31,54 @@ type copilotStoreCursor struct {
 	LastTurnIndex int    `json:"lastTurnIndex"`
 }
 
+// copilotStoreFileIdentity is local database/WAL metadata only (no prompt or
+// session content) stored in the capture watermark so an unchanged session
+// store skips SQLite entirely on the next hook run.
+type copilotStoreFileIdentity struct {
+	Path               string `json:"path"`
+	Size               int64  `json:"size"`
+	ModTimeUnixNano    int64  `json:"modTimeUnixNano"`
+	WALSize            int64  `json:"walSize,omitempty"`
+	WALModTimeUnixNano int64  `json:"walModTimeUnixNano,omitempty"`
+}
+
+type copilotStoreState struct {
+	DBs []copilotStoreFileIdentity `json:"dbs,omitempty"`
+}
+
+func copilotStoreIdentityFor(path string) *copilotStoreFileIdentity {
+	path = filepath.Clean(path)
+	if path == "" || isNonLocalWindowsPath(path) {
+		return nil
+	}
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil
+	}
+	id := &copilotStoreFileIdentity{
+		Path:            path,
+		Size:            info.Size(),
+		ModTimeUnixNano: info.ModTime().UnixNano(),
+	}
+	if walInfo, werr := os.Stat(path + "-wal"); werr == nil && walInfo.Mode().IsRegular() {
+		id.WALSize = walInfo.Size()
+		id.WALModTimeUnixNano = walInfo.ModTime().UnixNano()
+	}
+	return id
+}
+
+func (f copilotStoreFileIdentity) matches(path string) bool {
+	if !pathsEqual(f.Path, path) {
+		return false
+	}
+	cur := copilotStoreIdentityFor(path)
+	if cur == nil {
+		return false
+	}
+	return cur.Size == f.Size && cur.ModTimeUnixNano == f.ModTimeUnixNano &&
+		cur.WALSize == f.WALSize && cur.WALModTimeUnixNano == f.WALModTimeUnixNano
+}
+
 type copilotStoreDiscovery struct {
 	dbs                []string
 	missingOverrides   []string
@@ -167,6 +215,30 @@ func captureCopilotStore(ctx context.Context, pOpts ProviderOptions) (ProviderRe
 	if len(discovery.dbs) == 0 {
 		return res, nil
 	}
+	currentIdentities := make([]copilotStoreFileIdentity, 0, len(discovery.dbs))
+	for _, dbPath := range discovery.dbs {
+		if id := copilotStoreIdentityFor(dbPath); id != nil {
+			currentIdentities = append(currentIdentities, *id)
+		}
+	}
+	if len(pOpts.ProviderState) > 0 && len(currentIdentities) == len(discovery.dbs) {
+		var prev copilotStoreState
+		if json.Unmarshal(pOpts.ProviderState, &prev) == nil && len(prev.DBs) == len(currentIdentities) {
+			allMatch := true
+			for i, id := range prev.DBs {
+				if !id.matches(currentIdentities[i].Path) {
+					allMatch = false
+					break
+				}
+			}
+			if allMatch {
+				res.Info.CachedSkip = true
+				res.State = cloneRawJSON(pOpts.ProviderState)
+				return res, nil
+			}
+		}
+	}
+	stateComplete := true
 	seenSessions := map[string]bool{}
 	for _, dbPath := range discovery.dbs {
 		if err := ctx.Err(); err != nil {
@@ -174,6 +246,7 @@ func captureCopilotStore(ctx context.Context, pOpts ProviderOptions) (ProviderRe
 		}
 		db, err := sql.Open("sqlite", copilotStoreDSN(dbPath))
 		if err != nil {
+			stateComplete = false
 			res.Warnings = append(res.Warnings, "copilot session store is unreadable or has an unsupported schema; no Copilot CLI prompts were captured from "+dbPath)
 			continue
 		}
@@ -185,6 +258,7 @@ func captureCopilotStore(ctx context.Context, pOpts ProviderOptions) (ProviderRe
 			if ctx.Err() != nil {
 				return res, ctx.Err()
 			}
+			stateComplete = false
 			res.Warnings = append(res.Warnings, "copilot session store cannot be read (database error); no Copilot CLI prompts were captured from "+dbPath)
 			continue
 		}
@@ -194,6 +268,7 @@ func captureCopilotStore(ctx context.Context, pOpts ProviderOptions) (ProviderRe
 			if ctx.Err() != nil {
 				return res, ctx.Err()
 			}
+			stateComplete = false
 			res.Warnings = append(res.Warnings, "copilot session store has an unsupported schema (sessions/turns tables are required); no Copilot CLI prompts were captured from "+dbPath)
 			continue
 		}
@@ -208,6 +283,7 @@ func captureCopilotStore(ctx context.Context, pOpts ProviderOptions) (ProviderRe
 			if ctx.Err() != nil {
 				return res, ctx.Err()
 			}
+			stateComplete = false
 			res.Warnings = append(res.Warnings, "copilot session store sessions query failed; no Copilot CLI prompts were captured from "+dbPath)
 			continue
 		}
@@ -232,6 +308,7 @@ func captureCopilotStore(ctx context.Context, pOpts ProviderOptions) (ProviderRe
 			if ctx.Err() != nil {
 				return res, ctx.Err()
 			}
+			stateComplete = false
 			res.Warnings = append(res.Warnings, "copilot session store sessions read failed; no Copilot CLI prompts were captured from "+dbPath)
 			continue
 		}
@@ -245,8 +322,43 @@ func captureCopilotStore(ctx context.Context, pOpts ProviderOptions) (ProviderRe
 			if seenSessions[sess.id] {
 				continue
 			}
-			// File evidence for the session (all turns; used for repo relevance
-			// and direct-vs-multi-root detection).
+			prevLast := -1
+			if pOpts.Conversations != nil {
+				if st, ok := pOpts.Conversations[sess.id]; ok && len(st.Cursor) > 0 {
+					var c copilotStoreCursor
+					if json.Unmarshal(st.Cursor, &c) == nil && c.Store == "copilotcli" {
+						prevLast = c.LastTurnIndex
+					}
+				}
+			}
+			// Cheap metadata query before reading any prompt text: skip
+			// unchanged conversations and detect a shrunk/replaced store.
+			var turnCount, maxTurnInDB int
+			if merr := db.QueryRowContext(ctx,
+				`SELECT count(*), IFNULL(max(turn_index), -1) FROM turns WHERE session_id = ?`, sess.id).
+				Scan(&turnCount, &maxTurnInDB); merr != nil {
+				if ctx.Err() != nil {
+					_ = db.Close()
+					return res, ctx.Err()
+				}
+				stateComplete = false
+				res.Warnings = append(res.Warnings, "copilot session store turn metadata query failed for a session; Copilot CLI prompts for that session were not captured")
+				continue
+			}
+			if maxTurnInDB < 0 {
+				continue
+			}
+			resetCursor := false
+			if prevLast >= 0 && (prevLast >= turnCount || prevLast > maxTurnInDB) {
+				resetCursor = true
+				prevLast = -1
+				res.Warnings = append(res.Warnings, "copilot-cli: Copilot CLI session store has fewer turns than the watermark cursor (store truncated or replaced); reprocessing conversation safely (at-least-once; transport deduplicates)")
+			}
+			if !resetCursor && prevLast >= maxTurnInDB {
+				continue // unchanged: no new turns, no prompt text read
+			}
+			// File evidence for the session (loaded only when new turns exist;
+			// spans all turns for repo relevance and direct detection).
 			type fileRow struct {
 				turn int
 				path string
@@ -257,16 +369,28 @@ func captureCopilotStore(ctx context.Context, pOpts ProviderOptions) (ProviderRe
 				fq, ferr := db.QueryContext(ctx,
 					`SELECT IFNULL(turn_index, 0), IFNULL(file_path, ''), IFNULL(tool_name, '')
 					 FROM session_files WHERE session_id = ? ORDER BY turn_index, id`, sess.id)
-				if ferr == nil {
-					for fq.Next() {
-						var f fileRow
-						if scanErr := fq.Scan(&f.turn, &f.path, &f.tool); scanErr == nil {
-							fileRows = append(fileRows, f)
-						}
+				if ferr != nil {
+					if ctx.Err() != nil {
+						_ = db.Close()
+						return res, ctx.Err()
 					}
-					_ = fq.Err()
-					fq.Close()
+					stateComplete = false
+					res.Warnings = append(res.Warnings, "copilot session store file evidence query failed for a session; prompts for that session were not captured")
+					continue
 				}
+				for fq.Next() {
+					var f fileRow
+					if scanErr := fq.Scan(&f.turn, &f.path, &f.tool); scanErr == nil {
+						fileRows = append(fileRows, f)
+					}
+				}
+				if rerr := fq.Err(); rerr != nil {
+					fq.Close()
+					stateComplete = false
+					res.Warnings = append(res.Warnings, "copilot session store file evidence read failed for a session; prompts for that session were not captured")
+					continue
+				}
+				fq.Close()
 			}
 			cwd := ""
 			if strings.TrimSpace(sess.cwd) != "" && !isNonLocalWindowsPath(sess.cwd) {
@@ -297,16 +421,6 @@ func captureCopilotStore(ctx context.Context, pOpts ProviderOptions) (ProviderRe
 			res.Info.VisibleCount++
 			seenSessions[sess.id] = true
 
-			prevLast := -1
-			if pOpts.Conversations != nil {
-				if st, ok := pOpts.Conversations[sess.id]; ok && len(st.Cursor) > 0 {
-					var c copilotStoreCursor
-					if json.Unmarshal(st.Cursor, &c) == nil && c.Store == "copilotcli" {
-						prevLast = c.LastTurnIndex
-					}
-				}
-			}
-
 			type turnRow struct {
 				index int
 				text  string
@@ -315,12 +429,14 @@ func captureCopilotStore(ctx context.Context, pOpts ProviderOptions) (ProviderRe
 			var turns []turnRow
 			tq, terr := db.QueryContext(ctx,
 				`SELECT turn_index, IFNULL(user_message, ''), IFNULL(timestamp, '')
-				 FROM turns WHERE session_id = ? ORDER BY turn_index`, sess.id)
+				 FROM turns WHERE session_id = ? AND turn_index > ? ORDER BY turn_index`, sess.id, prevLast)
 			if terr != nil {
 				if ctx.Err() != nil {
 					_ = db.Close()
 					return res, ctx.Err()
 				}
+				stateComplete = false
+				res.Warnings = append(res.Warnings, "copilot session store turns query failed for a session; prompts for that session were not captured")
 				continue
 			}
 			for tq.Next() {
@@ -329,16 +445,30 @@ func captureCopilotStore(ctx context.Context, pOpts ProviderOptions) (ProviderRe
 					turns = append(turns, t)
 				}
 			}
-			_ = tq.Err()
+			if rerr := tq.Err(); rerr != nil {
+				tq.Close()
+				stateComplete = false
+				res.Warnings = append(res.Warnings, "copilot session store turns read failed for a session; prompts for that session were not captured")
+				continue
+			}
 			tq.Close()
+			if len(turns) == 0 {
+				continue
+			}
 
 			models := map[int]string{}
 			efforts := map[int]string{}
 			if hasUsage {
 				uq, uerr := db.QueryContext(ctx,
 					`SELECT turn_index, IFNULL(model, ''), IFNULL(reasoning_effort, '')
-					 FROM assistant_usage_events WHERE session_id = ? ORDER BY id`, sess.id)
-				if uerr == nil {
+					 FROM assistant_usage_events WHERE session_id = ? AND turn_index > ? ORDER BY id`, sess.id, prevLast)
+				if uerr != nil {
+					if ctx.Err() != nil {
+						_ = db.Close()
+						return res, ctx.Err()
+					}
+					res.Warnings = append(res.Warnings, "copilot session store usage metadata query failed for a session; model metadata may be missing")
+				} else {
 					for uq.Next() {
 						var idx int
 						var model, effort string
@@ -355,13 +485,14 @@ func captureCopilotStore(ctx context.Context, pOpts ProviderOptions) (ProviderRe
 							}
 						}
 					}
-					_ = uq.Err()
+					if rerr := uq.Err(); rerr != nil {
+						res.Warnings = append(res.Warnings, "copilot session store usage metadata read failed for a session; model metadata may be missing")
+					}
 					uq.Close()
 				}
 			}
 
-			maxTurn := prevLast
-			newTurn := false
+			maxTurn := maxTurnInDB
 			session := CapturedSession{
 				Source:         SourceCopilot,
 				ConversationID: sess.id,
@@ -374,10 +505,6 @@ func captureCopilotStore(ctx context.Context, pOpts ProviderOptions) (ProviderRe
 			for _, t := range turns {
 				if t.index <= prevLast {
 					continue
-				}
-				newTurn = true
-				if t.index > maxTurn {
-					maxTurn = t.index
 				}
 				ts, perr := time.Parse(time.RFC3339Nano, strings.TrimSpace(t.ts))
 				if perr != nil {
@@ -417,15 +544,17 @@ func captureCopilotStore(ctx context.Context, pOpts ProviderOptions) (ProviderRe
 				}
 				session.Prompts = append(session.Prompts, rec)
 			}
-			if !newTurn {
-				continue
-			}
 			res.Info.ScannedCount++
 			cursorJSON, _ := json.Marshal(copilotStoreCursor{Store: "copilotcli", LastTurnIndex: maxTurn})
 			session.Cursor = cursorJSON
 			res.Sessions = append(res.Sessions, session)
 		}
 		_ = db.Close()
+	}
+	if stateComplete && len(currentIdentities) > 0 {
+		if stateJSON, merr := json.Marshal(copilotStoreState{DBs: currentIdentities}); merr == nil {
+			res.State = stateJSON
+		}
 	}
 	return res, nil
 }
@@ -543,7 +672,6 @@ func inspectCopilotStore(ctx context.Context, pOpts ProviderOptions) (ProviderIn
 				recent++
 			}
 		}
-		_ = db.Close()
 		out.VisibleCount += visible
 		out.RecentCount += recent
 		out.Details = append(out.Details, fmt.Sprintf("Copilot CLI session store: %s (present; %d session(s) visible for this repository; %d turn(s); %d updated in the last 24h)", dbPath, visible, turnsTotal, recent))
@@ -561,31 +689,20 @@ func inspectCopilotStore(ctx context.Context, pOpts ProviderOptions) (ProviderIn
 				if !sessionKnown[st.ConversationID] {
 					continue
 				}
-				var n int
-				if err := sqlQueryCount(ctx, dbPath, `SELECT count(*) FROM turns WHERE session_id = ?`, st.ConversationID, &n); err != nil {
+				var maxTurn int
+				if err := db.QueryRowContext(ctx,
+					`SELECT IFNULL(max(turn_index), -1) FROM turns WHERE session_id = ?`, st.ConversationID).Scan(&maxTurn); err != nil {
 					continue
 				}
-				if c.LastTurnIndex+1 > n || c.LastTurnIndex < -1 {
+				if c.LastTurnIndex > maxTurn || c.LastTurnIndex < -1 {
 					out.AheadReasons = append(out.AheadReasons, "capture watermark Copilot CLI session cursor is ahead of the session store")
 					break
 				}
 			}
 		}
+		_ = db.Close()
 	}
 	return out, nil
-}
-
-func sqlQueryCount(ctx context.Context, dbPath, query string, arg string, out *int) error {
-	db, err := sql.Open("sqlite", copilotStoreDSN(dbPath))
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	db.SetMaxOpenConns(1)
-	if err := db.QueryRowContext(ctx, query, arg).Scan(out); err != nil {
-		return err
-	}
-	return nil
 }
 
 func mergeCopilotResults(a, b ProviderResult) ProviderResult {
@@ -598,7 +715,7 @@ func mergeCopilotResults(a, b ProviderResult) ProviderResult {
 	out.Info.Present = out.Info.Present || b.Info.Present
 	out.Info.VisibleCount += b.Info.VisibleCount
 	out.Info.ScannedCount += b.Info.ScannedCount
-	out.Info.CachedSkip = out.Info.CachedSkip && b.Info.CachedSkip
+	out.Info.CachedSkip = out.Info.CachedSkip || b.Info.CachedSkip
 	out.Info.Locations = append(out.Info.Locations, b.Info.Locations...)
 	out.Info.Notes = append(out.Info.Notes, b.Info.Notes...)
 	if len(out.State) == 0 {

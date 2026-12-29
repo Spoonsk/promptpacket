@@ -51,8 +51,11 @@ cannot attach to the already-created commits).
   commits that lack notes. Existing notes are never overwritten. Backfill
   writes notes only: existing commit messages are **not** rewritten and gain
   no `PromptPacket-*` trailers. It advances the capture watermark only when
-  no scanned prompt is newer than the last processed range commit. `--push`
-  explicitly pushes `refs/notes/promptpacket` non-force.
+  every scanned entry was accounted for (no skipped pre-range/existing-note/
+  excluded/stale entries) and no scanned prompt is newer than the last
+  processed range commit. `--push` explicitly pushes
+  `refs/notes/promptpacket` non-force and is recorded as a user-invoked network
+  call site in the ADR 0008 amendment.
 - **Backfill is honest about fidelity.** It uses current redaction rules,
   turn-record timestamps (Copilot CLI `turns.timestamp` is turn completion
   time), reflog-at-backfill-time branch attribution, and the subset of

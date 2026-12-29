@@ -1098,7 +1098,7 @@ func runBackfill(args []string, stdout, stderr io.Writer) int {
 		case arg == "--push":
 			push = true
 		case arg == "--range":
-			if i+1 >= len(args) {
+			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
 				fmt.Fprintf(stderr, "%s backfill: --range requires a value\n", binaryName)
 				return 2
 			}
@@ -1107,7 +1107,7 @@ func runBackfill(args []string, stdout, stderr io.Writer) int {
 		case strings.HasPrefix(arg, "--range="):
 			rangeSpec = strings.TrimPrefix(arg, "--range=")
 		case arg == "--remote":
-			if i+1 >= len(args) {
+			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
 				fmt.Fprintf(stderr, "%s backfill: --remote requires a value\n", binaryName)
 				return 2
 			}
@@ -1123,12 +1123,20 @@ func runBackfill(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 	}
-	if strings.TrimSpace(rangeSpec) == "" {
-		fmt.Fprintf(stderr, "%s backfill: --range must not be empty\n", binaryName)
+	if strings.TrimSpace(rangeSpec) == "" || strings.HasPrefix(strings.TrimSpace(rangeSpec), "-") {
+		fmt.Fprintf(stderr, "%s backfill: --range must be a non-empty git range or commit\n", binaryName)
 		return 2
 	}
 	if remote != "" && !push {
 		fmt.Fprintf(stderr, "%s backfill: --remote requires --push\n", binaryName)
+		return 2
+	}
+	if strings.HasPrefix(strings.TrimSpace(remote), "-") || strings.ContainsAny(strings.TrimSpace(remote), " \t\r\n") {
+		fmt.Fprintf(stderr, "%s backfill: invalid --remote value\n", binaryName)
+		return 2
+	}
+	if dryRun && push {
+		fmt.Fprintf(stderr, "%s backfill: --push cannot be combined with --dry-run\n", binaryName)
 		return 2
 	}
 	repo, err := gitutil.Discover("")

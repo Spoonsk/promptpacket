@@ -189,6 +189,57 @@ func TestCopilotStoreCapturesRedactsAndIsIncremental(t *testing.T) {
 	}
 }
 
+func TestCopilotStoreTruncatedStoreResetsCursorAndCachesUnchanged(t *testing.T) {
+	repo, common, pending := newCaptureRepo(t)
+	storeDir := t.TempDir()
+	dbPath := filepath.Join(storeDir, copilotStoreFilename)
+	db := openCopilotStoreFixture(t, dbPath)
+	defer db.Close()
+	insertCopilotStoreSession(t, db, "store-trunc", repo.Root, "2026-12-29T01:40:00Z")
+	for i, ts := range []string{"2026-12-29T01:34:19Z", "2026-12-29T01:36:42Z", "2026-12-29T01:40:26Z"} {
+		insertCopilotStoreTurn(t, db, "store-trunc", i, "Direct prompt "+intToString(i), ts, "gpt-6-luna", "medium")
+	}
+	opts := testOptions(t, repo, common, pending)
+	setTestProviderLocations(&opts, filepath.Join(t.TempDir(), "no-opencode.db"), []string{emptyCopilotUserDataDir(t), copilotCLIExplicitPrefix + storeDir})
+	res, err := Sync(context.Background(), opts)
+	if err != nil || res.CapturedEntries != 3 {
+		t.Fatalf("first sync captured=%d err=%v warnings=%v", res.CapturedEntries, err, res.Warnings)
+	}
+	// Simulate a replaced/truncated store: only the first turn remains while
+	// the watermark cursor still points at turn index 2.
+	if _, err := db.Exec(`DELETE FROM turns WHERE session_id = ? AND turn_index > 0`, "store-trunc"); err != nil {
+		t.Fatal(err)
+	}
+	opts.PendingPath = filepath.Join(t.TempDir(), "pending-after-reset.json")
+	res2, err := Sync(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("second sync: %v", err)
+	}
+	if res2.CapturedEntries != 1 {
+		t.Fatalf("second sync captured=%d, want 1 after cursor reset; warnings=%v", res2.CapturedEntries, res2.Warnings)
+	}
+	if joined := strings.Join(res2.Warnings, "\n"); !strings.Contains(joined, "fewer turns than the watermark cursor") {
+		t.Errorf("truncation warning missing: %q", joined)
+	}
+	entries2 := readPendingEntries(t, opts.PendingPath)
+	if len(entries2) != 1 || entries2[0].EntryID != "turn-0" {
+		t.Errorf("entries after reset = %+v", entries2)
+	}
+	// With no further store change, the provider state identity skips SQLite
+	// on the next sync.
+	opts.PendingPath = filepath.Join(t.TempDir(), "pending-cached.json")
+	res3, err := Sync(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("third sync: %v", err)
+	}
+	if res3.CapturedEntries != 0 {
+		t.Errorf("third sync captured=%d, want 0", res3.CapturedEntries)
+	}
+	if len(res3.Providers) < 2 || !res3.Providers[1].CachedSkip {
+		t.Errorf("third sync provider info = %+v, want copilot CachedSkip", res3.Providers)
+	}
+}
+
 func TestCopilotStoreMissingOverrideWarns(t *testing.T) {
 	repo, common, pending := newCaptureRepo(t)
 	opts := testOptions(t, repo, common, pending)

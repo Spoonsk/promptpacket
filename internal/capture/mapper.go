@@ -218,7 +218,20 @@ func mapPromptEntry(rec PromptRecord, filesChanged []string, opts Options) (entr
 		Model:     DisplayModel(modelID),
 	}
 	if effort := strings.TrimSpace(rec.ReasoningEffort); effort != "" {
-		entry.ReasoningEffort = effort
+		effRes, rerr := redactionApply(effort, opts.RuleSets)
+		if rerr != nil {
+			return logschema.Entry{}, false, nil, fmt.Errorf("redaction failed for reasoning effort metadata; entry not stored")
+		}
+		for typ, n := range effRes.Counts {
+			counts[typ] += n
+		}
+		effText := strings.TrimSpace(effRes.Text)
+		if utf8.RuneCountInString(effText) > 64 {
+			effText = string([]rune(effText)[:64])
+		}
+		if effText != "" {
+			entry.ReasoningEffort = effText
+		}
 	}
 	if rec.PromptOrigin != "" {
 		entry.PromptOrigin = rec.PromptOrigin

@@ -441,15 +441,18 @@ no session history rescan runs on the commit path.
   visibility check (`internal/setup/visibility.go`), `init`'s pinned org-rules
   `git fetch` (`internal/rulelayers/org.go`,
   `FetchOrgRules`/`FetchOrgRulesWithTimeout`), `init`'s pinned org-policy
-  `git fetch` (`internal/rulelayers/org.go`, `FetchOrgPolicyWithTimeout`) and
-  the `pre-push` notes push (`internal/transport/hooks.go`, `HookPrePush`).
+  `git fetch` (`internal/rulelayers/org.go`, `FetchOrgPolicyWithTimeout`), the
+  `pre-push` notes push (`internal/transport/hooks.go`, `HookPrePush`) and the
+  explicit `promptpacket backfill --push` notes push
+  (`internal/backfill/backfill.go`, only when requested; never `--dry-run`).
   `commit-msg` and `post-commit` use only local git commands and file reads;
   org rules are served from the per-clone cache (`rulelayers.CheckOrgCache`
   reads files, verifies the pinned sha256 and parses rules), org policy is
   served from its per-clone cache (`rulelayers.CheckOrgPolicyCache` +
   `internal/config` parse; read-only), and the refresh stays off the commit
-  path (`init` only). Pre-push notes push is a real network operation by design
-  and is not the commit path (see its side effects above).
+  path (`init` only). Pre-push notes push and explicit `backfill --push` are
+  real network operations by design and are not the commit path (see its side
+  effects above); `backfill` without `--push` is local-only.
 - **Proofs:** `TestE2ECommitPathMakesNoNetworkCalls` points both `origin` and
   the committed `orgRules` source at unreachable URLs with the org cache
   absent: the commit succeeds, attaches its note with a synthetic fake key
