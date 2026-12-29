@@ -4,21 +4,29 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build and publish (strict vX.Y.Z from an existing tag)'
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 jobs:
   release:
-    name: Release ${{ github.ref_name }}
+    name: Release ${{ inputs.tag || github.ref_name }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
-      TAG: ${{ github.ref_name }}
-      REF_TYPE: ${{ github.ref_type }}
+      TAG: ${{ inputs.tag || github.ref_name }}
+      REF_TYPE: ${{ inputs.tag != '' && 'tag' || github.ref_type }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -176,3 +184,46 @@ jobs:
             exit 1
           fi
           echo "Published release $TAG with 6 binaries and SHA256SUMS (7 assets)"
+
+  publish-npm:
+    name: Publish npm wrapper
+    needs: release
+    if: github.repository == 'Spoonsk/promptpacket'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Validate release tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          go run ./cmd/release-tag "$TAG"
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: Run npm wrapper tests
+        working-directory: npm
+        run: node --test
+
+      - name: Publish npm wrapper
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_TRUSTED_PUBLISHING: ${{ vars.NPM_TRUSTED_PUBLISHING }}
+        run: node npm/scripts/publish.mjs --tag "$TAG"

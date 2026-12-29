@@ -1,6 +1,6 @@
 # ADR 0012: Testing and live canary strategy
 
-Status: Accepted (2026-12-28); amended (2026-12-28)
+Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-29)
 
 ## Context
 
@@ -138,3 +138,24 @@ fixture) remain tracked on #27/#29.
   [ADR 0011](0011-strict-parsing-and-value-free-diagnostics.md),
   [ADR 0013](0013-init-and-doctor-trust-boundaries.md),
   [ADR 0014](0014-promptpacket-product-identity-and-rename.md).
+
+## Amendments
+
+### 2026-12-29 — npm thin wrapper tests and dry-run packaging in PR CI (issue #44)
+
+- `.github/workflows/ci.yml` adds an `npm-wrapper` job on Ubuntu and Windows
+  running the npm thin-wrapper Node test suite (`node --test` in `npm/`),
+  `npm pack --dry-run` and
+  `node npm/scripts/publish.mjs --tag v0.2.0 --check-only` (staging/pack
+  verification with no registry call). Tests are offline and use synthetic
+  fake binaries/checksums plus injected fetch/spawn seams; no real tokens or
+  secrets are referenced in PR CI and no live npm publish runs on PRs, forks or
+  CI pushes.
+- The npm publish path itself runs only in the release workflow
+  (`publish-npm` job, tag push/manual dispatch, same-repo guard); its
+  credential boundary (`NPM_TOKEN` env-only/redacted, optional OIDC trusted
+  publishing, clean skip without credentials) is recorded in the ADR 0009
+  2026-12-29 amendment. Layer 4 live canary credential policy is unchanged.
+- Evidence: issue #44; `npm/`; `.github/workflows/ci.yml`; `.github/workflows/release.yml`;
+  [integration-testing.md](../integration-testing.md);
+  [release-process.md](../release-process.md#npm-publish-automation-issue-44).

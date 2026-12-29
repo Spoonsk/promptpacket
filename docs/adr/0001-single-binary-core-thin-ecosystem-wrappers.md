@@ -1,6 +1,6 @@
 # ADR 0001: Single static binary core, thin per-ecosystem wrappers
 
-Status: Accepted (2026-12-24); amended (2026-12-25)
+Status: Accepted (2026-12-24); amended (2026-12-25); amended (2026-12-29)
 
 ## Context
 
@@ -43,3 +43,54 @@ repo, including Python, Go, and .NET repos. That defeats the purpose.
 - Go is a new toolchain relative to the maintainer's TypeScript projects;
   accepted because the tool is build-well-then-maintain, not continuously
   feature-developed.
+
+## Amendments
+
+### 2026-12-29 — npm thin wrapper resolution strategy (issue #44)
+
+- The npm wrapper is a **single pure-JS package** (`npm/`, package and bin
+  `promptpacket`) with **no install scripts** and no per-platform
+  optional-dependency packages. Per-platform optional-dependency packages were
+  considered and rejected: they require publishing/coordinating extra packages
+  per release, duplicate version-parity bookkeeping across packages and still
+  need native platform selection; one package keeps one version/tag source of
+  truth and one auditable resolution path.
+- **Version parity:** the package version equals the distribution version
+  (release tag minus its leading `v`; `v0.2.0` -> `0.2.0`, `v0.2.0-rc.1` ->
+  `0.2.0-rc.1`). The wrapper resolves the matching release asset of the
+  matching tag and must see `promptpacket v<version>` from the binary before
+  running it. The checked-in `npm/package.json` carries the development
+  placeholder `0.0.0-dev`; the npm publish automation stamps the release
+  distribution version at publish time (no version-bump commit; publish
+  boundary in the ADR 0009 amendment).
+- **Resolution and verification:** on first use for a version and target
+  (linux/darwin/windows x amd64/arm64) the wrapper downloads the matching
+  `promptpacket_<tag>_<goos>_<goarch>[.exe]` asset and `SHA256SUMS` from the
+  GitHub Release of the matching tag, verifies the SHA-256 checksum before
+  caching or executing, and checks the binary's `--version` output. Malformed
+  or missing `SHA256SUMS`, checksum mismatch, version mismatch, unsupported
+  platform/architecture, download errors and offline-without-cache all fail
+  closed; a checksum-valid cache entry that fails version verification is
+  removed and fails closed (never executed).
+- **Cache outside the working tree:** the verified binary is cached per user,
+  keyed by release tag and target, in the OS user cache directory
+  (`$XDG_CACHE_HOME/promptpacket/bin-cache` or `~/.cache/promptpacket/bin-cache`
+  on Linux/other POSIX, `~/Library/Caches/promptpacket/bin-cache` on macOS,
+  `%LOCALAPPDATA%\promptpacket\bin-cache` on Windows). An absolute
+  `PROMPTPACKET_BIN_CACHE_DIR` overrides the location (documented for CI).
+  Every run re-verifies the cached binary against its cached checksum and its
+  `--version` output; offline runs use the verified cache and fail clearly when
+  the cache is empty or corrupt. Downloads use an atomic temp file + rename;
+  nothing is cached or executed before verification.
+- **Thin pass-through:** the wrapper forwards argv unchanged, inherits
+  stdin/stdout/stderr, forwards terminal signals (POSIX SIGINT/SIGTERM/SIGHUP/
+  SIGQUIT; SIGINT/SIGTERM on Windows) and returns the child exit code/signal
+  status. It never reimplements capture, redaction or any PromptPacket logic.
+- **`init` follow-up:** the wrapper works standalone and with manual exact
+  pins (`npm install --save-dev --save-exact promptpacket@<version>`,
+  `npx promptpacket`); `init` ecosystem detection and automatic wrapper/pin
+  installation remain follow-up work (not in issue #44). The pip wrapper stays
+  issue #45.
+- Delivered in issue #44; details in [release-process.md](../release-process.md)
+  and [`npm/README.md`](../../npm/README.md); network call site in the ADR 0008
+  amendment.
