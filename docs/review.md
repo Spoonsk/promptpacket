@@ -62,10 +62,16 @@ the extractor:
 Column order is Conversation (short), Branch (when shown), Prompt (redacted,
 quoted data), Model, then Reasoning tail (when shown).
 
-Table cells are escaped as data: pipes stay inside the cell, newlines become a
-visible literal `\n`, markdown/HTML punctuation is escaped/entity-encoded, and
-backticks cannot break framing. Prompt text can never escape its cell to
-become markdown structure or reviewer instructions.
+Table cells are escaped as data: pipes stay inside the cell, markdown/HTML
+punctuation is escaped/entity-encoded, backticks cannot break framing, and
+prompt-supplied `<`/`>` are entity-encoded so literal HTML such as `<br>`
+renders as inert text (`&lt;br&gt;`). Line breaks in prompt and reasoning-tail
+text (CRLF, LF or lone CR, normalized to LF first) render as renderer-emitted
+`<br>` line breaks inside the cell; tabs render as a single space (markdown
+collapses whitespace in cells). Prompt text can never escape its cell to
+become markdown structure or reviewer instructions. The full redacted prompt is
+rendered with no row-level truncation, so a long multi-line prompt produces a
+tall row.
 
 ### Table-only pipeline comments
 
@@ -116,8 +122,10 @@ criteria/verdict states and deterministic findings for callers.
 Stored prompts are untrusted text fed to a reviewer. The deterministic
 renderer treats every entry as data:
 
-- Entry text is quoted/escaped so markdown, pipes, newlines and HTML cannot
-  break table framing or start new instructions.
+- Entry text is quoted/escaped so markdown, pipes, backticks and HTML cannot
+  break table framing or start new instructions; newlines render only as
+  renderer-emitted `<br>` line breaks inside the cell, and prompt-supplied
+  HTML (including literal `<br>`) is entity-encoded inert text.
 - Criteria and verdict state are computed only from flags/config supplied
   outside the log; criteria-looking or verdict-looking text inside an entry
   changes nothing.

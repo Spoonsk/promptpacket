@@ -958,7 +958,10 @@ promptpacket review-table HEAD --json
 - `--table-only` cannot be combined with `--criteria`, `--criteria-file`,
   `--verdict` or `--json` (usage error exit 2).
 - Injection-shaped entries are escaped as data and surfaced as findings in the
-  default full output, never followed.
+  default full output, never followed. Line breaks in prompt/reasoning cells
+  render as renderer-emitted `<br>` (prompt `<` stays entity-encoded, so literal
+  prompt `<br>` renders as `&lt;br&gt;`), tabs render as a space, and the full
+  redacted prompt is shown without row-level truncation.
 
 Details and exit codes are in [docs/review.md](docs/review.md).
 
