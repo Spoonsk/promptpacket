@@ -23,10 +23,12 @@ import (
 )
 
 // LocalSessionRuleConfigKey is the local per-clone git config key (multivalue)
-// mirroring promptpacket.excludeConversation: each value is
-// `<source>/<session-id>` and adds an exact session-id matcher rule for that
-// clone only. It is never committed; malformed/empty values are ignored with a
-// loud value-free warning naming the key.
+// mirroring promptpacket.excludeConversation's `<source>/<id>` value shape
+// (with stricter safe source/session-id validation): each value adds an exact
+// session-id matcher rule for that clone only. It is never committed;
+// malformed/empty values are ignored with a loud value-free warning naming the
+// key. The key is read only while the effective orchestratorPromptCapture
+// setting is true.
 const LocalSessionRuleConfigKey = "promptpacket.captureOrchestratorSession"
 
 // Structural bounds on committed matcher rules (fixed constants, not behavior
@@ -84,13 +86,6 @@ func CombineRules(repoRules, localRules []Rule) []Rule {
 // Active reports whether orchestrator capture is opted in: the effective
 // setting is enabled and at least one matcher rule exists.
 func (m Matcher) Active() bool { return m.active }
-
-// Rules returns a copy of the configured rules.
-func (m Matcher) Rules() []Rule {
-	out := make([]Rule, len(m.rules))
-	copy(out, m.rules)
-	return out
-}
 
 // Matches reports whether the direct-child prompt identified by source, child
 // session id, session title and responding agent name is selected. Empty
@@ -309,7 +304,8 @@ func parseRuleObject(raw json.RawMessage) (Rule, error) {
 }
 
 // ParseLocalSessionRule parses one local `<source>/<session-id>` value into an
-// exact session-id rule. It mirrors the promptpacket.excludeConversation shape.
+// exact session-id rule. It mirrors the promptpacket.excludeConversation
+// `<source>/<id>` shape with stricter safe source/session-id validation.
 func ParseLocalSessionRule(raw string) (Rule, bool) {
 	v := strings.TrimSpace(raw)
 	if v == "" {

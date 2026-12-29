@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -304,6 +305,117 @@ func TestOpenCodeOrchestratorOptInSyncPersistsParentLinkRedactsAndRescansOnRuleC
 	}
 	if res4.CapturedEntries != 0 {
 		t.Errorf("disabled matcher captured %d entries, want 0", res4.CapturedEntries)
+	}
+}
+
+type foldedOrchestratorTestProvider struct{}
+
+func (foldedOrchestratorTestProvider) Name() string { return "folded-test" }
+func (foldedOrchestratorTestProvider) Capture(_ context.Context, opts ProviderOptions) (ProviderResult, error) {
+	return ProviderResult{
+		Info: ProviderInfo{Source: "folded-test", Present: true},
+		Sessions: []CapturedSession{{
+			Source:         "folded-test",
+			ConversationID: "ses_folded_top",
+			ParentID:       "", // top-level session: folded subagent messages, no structural child linkage
+			Title:          "nightly-orchestrator-folded",
+			Direct:         true,
+			Cursor:         json.RawMessage(`{"position":1}`),
+			Prompts: []PromptRecord{{
+				EntryID:              "folded-orch-1",
+				Sequence:             1,
+				Timestamp:            opts.Now,
+				Prompt:               "Synthetic folded subagent prompt should never be captured",
+				Model:                "gpt-5",
+				PromptOrigin:         PromptOriginOrchestrator,
+				ParentConversationID: "",
+			}},
+		}},
+	}, nil
+}
+func (foldedOrchestratorTestProvider) Inspect(context.Context, ProviderOptions) (ProviderInspection, error) {
+	return ProviderInspection{Source: "folded-test"}, nil
+}
+
+// TestFoldedTopLevelOrchestratorRecordIsNotOptedInByMatchAll proves the shared
+// structural guard: an orchestrator-labelled record folded into a top-level
+// session (no session ParentID and no explicit record parent id) is rejected
+// even when match-all/source rules are active, so a future provider cannot
+// opt folded subagent messages in accidentally.
+func TestFoldedTopLevelOrchestratorRecordIsNotOptedInByMatchAll(t *testing.T) {
+	repo, common, pending := newCaptureRepo(t)
+	opts := testOptions(t, repo, common, pending)
+	opts.Providers = []Provider{foldedOrchestratorTestProvider{}}
+	opts.ProviderLocations = nil
+	opts.OrchestratorMatcher = orchestratorMatcherFromJSON(t, true, `[{"matchAll":true}]`)
+	res, err := Sync(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	if res.CapturedEntries != 0 || res.PendingWritten || res.ExcludedCount != 1 {
+		t.Errorf("folded record result = %+v, want 0 captured, no pending write, 1 excluded", res)
+	}
+	if _, statErr := os.Stat(pending); !os.IsNotExist(statErr) {
+		t.Errorf("folded orchestrator record wrote pending spool: err=%v", statErr)
+	}
+	if strings.Contains(strings.Join(res.Warnings, "\n"), "folded subagent") {
+		t.Errorf("warnings leaked folded prompt text: %v", res.Warnings)
+	}
+}
+
+// TestLocalSessionRuleOnlyActivatesCaptureSelection proves the local
+// per-clone exact-session key alone (setting true, no committed
+// orchestratorCaptureRules) activates capture through the real loader/matcher/
+// Sync path.
+func TestLocalSessionRuleOnlyActivatesCaptureSelection(t *testing.T) {
+	repo, dbPath := buildOrchestratorFixture(t)
+	cmd := exec.Command("git", "config", "--local", "--add", orchestrator.LocalSessionRuleConfigKey, SourceOpenCode+"/"+orchChildID)
+	cmd.Dir = repo.Root
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git config local: %v\n%s", err, out)
+	}
+	local := orchestrator.LoadLocalRulesContext(context.Background(), repo)
+	if local.ReadErr != nil || local.Malformed != 0 || len(local.Rules) != 1 {
+		t.Fatalf("LoadLocalRulesContext = %+v, want 1 valid rule no errors", local)
+	}
+	if orchestrator.NewMatcher(false, orchestrator.CombineRules(nil, local.Rules)).Active() {
+		t.Fatalf("local rule activated while setting false")
+	}
+	matcher := orchestrator.NewMatcher(true, orchestrator.CombineRules(nil, local.Rules))
+	if !matcher.Active() || !matcher.Matches(SourceOpenCode, orchChildID, orchChildTitle, orchChildAgent) {
+		t.Fatalf("local-only matcher not active/matching: %+v", local.Rules)
+	}
+	common := repo.GitDir
+	pending := filepath.Join(common, "promptpacket", "pending.json")
+	opts := testOptions(t, repo, common, pending)
+	setTestProviderLocations(&opts, dbPath, []string{emptyCopilotUserDataDir(t)})
+	opts.OrchestratorMatcher = matcher
+	res, err := Sync(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	if res.CapturedEntries != 2 || !res.PendingWritten {
+		t.Fatalf("local-only capture result = %+v, want top-level human + selected child", res)
+	}
+	entries := readPendingEntries(t, pending)
+	if len(entries) != 2 {
+		t.Fatalf("pending entries = %d, want 2", len(entries))
+	}
+	foundChild := false
+	for _, e := range entries {
+		switch e.Conversation.ID {
+		case orchParentID:
+		case orchChildID:
+			foundChild = true
+			if e.PromptOrigin != PromptOriginOrchestrator || e.Conversation.ParentID != orchParentID {
+				t.Errorf("local-selected child origin/parent = %q/%q", e.PromptOrigin, e.Conversation.ParentID)
+			}
+		default:
+			t.Errorf("unexpected captured conversation with local-only rule: %s", e.Conversation.ID)
+		}
+	}
+	if !foundChild {
+		t.Errorf("child selected by local-only rule was not captured")
 	}
 }
 

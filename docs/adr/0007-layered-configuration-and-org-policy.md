@@ -150,9 +150,11 @@ in PR #37.
   fields/duplicate keys/wrong types/empty rules rejected value-free; machine
   config accepts only the boolean setting under `settings`). Local per-clone
   exact-session rules use `git config --local --add
-  promptpacket.captureOrchestratorSession <source>/<id>`, mirroring
-  `promptpacket.excludeConversation` where local-only makes sense; malformed
-  values warn value-free naming the key and are ignored. No env override; no
+  promptpacket.captureOrchestratorSession <source>/<id>`, mirroring the
+  `promptpacket.excludeConversation` `<source>/<id>` value shape (with stricter
+  safe source/session-id validation) where local-only makes sense; malformed
+  values warn value-free naming the key and are ignored, and the key is read
+  only while the effective setting is true. No env override; no
   redaction/visibility lock is weakened.
 - Evidence: issue #51; [ADR 0016](0016-opt-in-orchestrator-prompt-capture.md);
   `internal/config/defs.go`, `parse.go`, `resolve.go`; `internal/orchestrator`;

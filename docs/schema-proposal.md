@@ -689,6 +689,9 @@ sessions in issue #50 (details in
   child sessions are not watermarked; active opt-in re-reads session metadata on
   an unchanged database file so a changed rule can select an existing child,
   while unchanged message histories still skip via per-session signatures.
+  Child-session watermarks are per-session: once a child session matches and
+  advances, an earlier unmatched prompt in that same session (mixed-agent turns)
+  cannot be re-captured by a later rule.
 - **Copilot CLI session-store source (2026-12-28, ADR 0015):** the `copilot`
   provider also reads `~/.copilot/session-store.db` read-only and maps `turns`
   (`user_message`, `timestamp` as turn completion time, `sequence =

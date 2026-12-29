@@ -91,6 +91,71 @@ func appendOpenCodeE2EPrompt(t *testing.T, path string) {
 	insert("msg_e2e_idle2", "idle", 6, nowMs+30, map[string]any{"outcome": "succeeded"})
 }
 
+// addOpenCodeOrchestratorE2EChildren appends a direct child session matching
+// nightly-orch-* under the top-level ses_e2e_hook fixture session plus a
+// grandchild (child of the child) that must never be selected.
+func addOpenCodeOrchestratorE2EChildren(t *testing.T, dbPath, repoRoot string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(dbPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.SetMaxOpenConns(1)
+	dir := filepath.ToSlash(repoRoot)
+	if runtime.GOOS == "windows" {
+		dir = strings.ToLower(dir)
+	}
+	nowMs := time.Now().UTC().Add(-time.Hour).UnixMilli()
+	mustExec := func(q string, args ...any) {
+		if _, err := db.Exec(q, args...); err != nil {
+			db.Close()
+			t.Fatalf("exec %s: %v", q, err)
+		}
+	}
+	insertSession := func(id, parent, title string) {
+		var parentVal any
+		if parent != "" {
+			parentVal = parent
+		}
+		mustExec(`INSERT INTO session_v2(id,parent_id,directory,title,version,model,time_created,time_updated) VALUES (?,?,?,?,?,?,?,?)`,
+			id, parentVal, dir, title, "2.4.3", `{"id":"claude-sonnet-4-5-20250929","providerID":"synthetic"}`, nowMs, nowMs)
+	}
+	insertMsg := func(sessionID, id, typ string, seq int, data map[string]any) {
+		raw, _ := json.Marshal(data)
+		mustExec(`INSERT INTO session_message(id,session_id,type,seq,time_created,time_updated,data) VALUES (?,?,?,?,?,?,?)`,
+			id, sessionID, typ, seq, nowMs, nowMs, string(raw))
+	}
+	assistant := func(agent string) map[string]any {
+		return map[string]any{
+			"time":    map[string]any{"created": nowMs + 10, "completed": nowMs + 20},
+			"agent":   agent,
+			"model":   map[string]any{"id": "claude-sonnet-4-5-20250929", "providerID": "synthetic"},
+			"finish":  "stop",
+			"tokens":  map[string]any{"input": 5, "output": 2},
+			"content": []any{},
+		}
+	}
+	insertSession("ses_e2e_child", "ses_e2e_hook", "nightly-orch-child")
+	insertMsg("ses_e2e_child", "msg_e2e_child_u", "user", 1, map[string]any{
+		"time": map[string]any{"created": nowMs},
+		"text": "Child orchestrator prompt with key=" + e2eCaptureSecret + " dispatch task",
+	})
+	insertMsg("ses_e2e_child", "msg_e2e_child_a", "assistant", 2, assistant("build"))
+	insertMsg("ses_e2e_child", "msg_e2e_child_idle", "idle", 3, map[string]any{"outcome": "succeeded"})
+	// Grandchild (child of child) must never be selected even though its title
+	// matches the glob and its agent would match an agent rule.
+	insertSession("ses_e2e_grand", "ses_e2e_child", "nightly-orch-grandchild")
+	insertMsg("ses_e2e_grand", "msg_e2e_grand_u", "user", 1, map[string]any{
+		"time": map[string]any{"created": nowMs},
+		"text": "GRANDCHILD-ORCHESTRATOR-SENTINEL should never be captured",
+	})
+	insertMsg("ses_e2e_grand", "msg_e2e_grand_a", "assistant", 2, assistant("build"))
+	insertMsg("ses_e2e_grand", "msg_e2e_grand_idle", "idle", 3, map[string]any{"outcome": "succeeded"})
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestE2ECaptureOpenCodeHookAttachesRedactedNoteExtractReviewDoctor(t *testing.T) {
 	env := newE2EEnv(t)
 	r := newTestRepo(t, env)
@@ -291,63 +356,7 @@ func TestE2ECaptureOpenCodeOptInOrchestratorDirectChildHookReviewLabel(t *testin
 
 	dbPath := filepath.Join(t.TempDir(), "opencode.db")
 	writeOpenCodeE2EDB(t, dbPath, r.dir)
-	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(dbPath))
-	if err != nil {
-		t.Fatal(err)
-	}
-	db.SetMaxOpenConns(1)
-	dir := filepath.ToSlash(r.dir)
-	if runtime.GOOS == "windows" {
-		dir = strings.ToLower(dir)
-	}
-	nowMs := time.Now().UTC().Add(-time.Hour).UnixMilli()
-	mustExec := func(q string, args ...any) {
-		if _, err := db.Exec(q, args...); err != nil {
-			t.Fatalf("exec %s: %v", q, err)
-		}
-	}
-	insertSession := func(id, parent, title string) {
-		var parentVal any
-		if parent != "" {
-			parentVal = parent
-		}
-		mustExec(`INSERT INTO session_v2(id,parent_id,directory,title,version,model,time_created,time_updated) VALUES (?,?,?,?,?,?,?,?)`,
-			id, parentVal, dir, title, "2.4.3", `{"id":"claude-sonnet-4-5-20250929","providerID":"synthetic"}`, nowMs, nowMs)
-	}
-	insertMsg := func(sessionID, id, typ string, seq int, data map[string]any) {
-		raw, _ := json.Marshal(data)
-		mustExec(`INSERT INTO session_message(id,session_id,type,seq,time_created,time_updated,data) VALUES (?,?,?,?,?,?,?)`,
-			id, sessionID, typ, seq, nowMs, nowMs, string(raw))
-	}
-	assistant := func(agent string) map[string]any {
-		return map[string]any{
-			"time":    map[string]any{"created": nowMs + 10, "completed": nowMs + 20},
-			"agent":   agent,
-			"model":   map[string]any{"id": "claude-sonnet-4-5-20250929", "providerID": "synthetic"},
-			"finish":  "stop",
-			"tokens":  map[string]any{"input": 5, "output": 2},
-			"content": []any{},
-		}
-	}
-	insertSession("ses_e2e_child", "ses_e2e_hook", "nightly-orch-child")
-	insertMsg("ses_e2e_child", "msg_e2e_child_u", "user", 1, map[string]any{
-		"time": map[string]any{"created": nowMs},
-		"text": "Child orchestrator prompt with key=" + e2eCaptureSecret + " dispatch task",
-	})
-	insertMsg("ses_e2e_child", "msg_e2e_child_a", "assistant", 2, assistant("build"))
-	insertMsg("ses_e2e_child", "msg_e2e_child_idle", "idle", 3, map[string]any{"outcome": "succeeded"})
-	// Grandchild (child of child) must never be selected even though its title
-	// matches the glob and its agent would match an agent rule.
-	insertSession("ses_e2e_grand", "ses_e2e_child", "nightly-orch-grandchild")
-	insertMsg("ses_e2e_grand", "msg_e2e_grand_u", "user", 1, map[string]any{
-		"time": map[string]any{"created": nowMs},
-		"text": "GRANDCHILD-ORCHESTRATOR-SENTINEL should never be captured",
-	})
-	insertMsg("ses_e2e_grand", "msg_e2e_grand_a", "assistant", 2, assistant("build"))
-	insertMsg("ses_e2e_grand", "msg_e2e_grand_idle", "idle", 3, map[string]any{"outcome": "succeeded"})
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
+	addOpenCodeOrchestratorE2EChildren(t, dbPath, r.dir)
 
 	extra := []string{"OPENCODE_DB=" + dbPath}
 	sha, res := r.commitWithEnv(extra, "Opt-in orchestrator capture commit", map[string]string{"src/orch.go": "package orch\n"})
@@ -423,6 +432,83 @@ func TestE2ECaptureOpenCodeOptInOrchestratorDirectChildHookReviewLabel(t *testin
 	if strings.Contains(md, "ses_e2e_grand") || strings.Contains(md, e2eCaptureSecret) || strings.Contains(md, "GRANDCHILD-ORCHESTRATOR-SENTINEL") {
 		t.Errorf("review-table leaked grandchild/raw values:\n%s", md)
 	}
+}
+
+// Local per-clone exact-session rule is sufficient on its own when
+// orchestratorPromptCapture is true (no committed orchestratorCaptureRules):
+// the real CLI capture path selects the matching OpenCode direct child, a
+// malformed local value fails open with a value-free warning naming only the
+// key, and when the setting is false the local key is not read at all (default
+// inactive path emits no malformed-key warning and captures no orchestrator).
+func TestE2ECaptureLocalRuleOnlyActivationAndMalformedWarning(t *testing.T) {
+	env := newE2EEnv(t)
+
+	t.Run("setting true local rule only activates and malformed warns value-free", func(t *testing.T) {
+		r := newTestRepo(t, env)
+		r.addBareRemote("origin")
+		r.initWired()
+		r.writeFile(".promptpacket.json", `{"settings":{"orchestratorPromptCapture":true}}`)
+		r.git("config", "--local", "--add", "promptpacket.captureOrchestratorSession", "opencode/ses_e2e_child")
+		r.git("config", "--local", "--add", "promptpacket.captureOrchestratorSession", "malformed-local-value")
+		dbPath := filepath.Join(t.TempDir(), "opencode.db")
+		writeOpenCodeE2EDB(t, dbPath, r.dir)
+		addOpenCodeOrchestratorE2EChildren(t, dbPath, r.dir)
+
+		res := r.cliEnv([]string{"OPENCODE_DB=" + dbPath}, "capture", "--dry-run", "--json")
+		if res.code != 0 {
+			t.Fatalf("capture --dry-run --json failed (%d): %s", res.code, res.stderr)
+		}
+		for _, want := range []string{"promptpacket.captureOrchestratorSession", "1 malformed or empty value(s)", "ignored"} {
+			if !strings.Contains(res.stderr, want) {
+				t.Errorf("malformed local key warning missing %q:\n%s", want, res.stderr)
+			}
+		}
+		if strings.Contains(res.stderr, "malformed-local-value") {
+			t.Errorf("malformed local key value echoed in warning:\n%s", res.stderr)
+		}
+		if strings.Contains(res.stdout, e2eCaptureSecret) || strings.Contains(res.stdout, "Child orchestrator prompt") || strings.Contains(res.stdout, "GRANDCHILD-ORCHESTRATOR-SENTINEL") {
+			t.Errorf("capture output leaked raw child/grandchild prompt or secret:\n%s", res.stdout)
+		}
+		var rep struct {
+			DryRun          bool `json:"dryRun"`
+			CapturedEntries int  `json:"capturedEntries"`
+			ExcludedCount   int  `json:"excludedCount"`
+		}
+		if err := json.Unmarshal([]byte(res.stdout), &rep); err != nil {
+			t.Fatalf("capture JSON: %v\n%s", err, res.stdout)
+		}
+		if !rep.DryRun || rep.CapturedEntries != 2 {
+			t.Errorf("local-only capture report = %+v, want dryRun with 2 entries (parent human + local-selected child)", rep)
+		}
+	})
+
+	t.Run("setting false skips local key read and captures only human prompts", func(t *testing.T) {
+		r := newTestRepo(t, env)
+		r.addBareRemote("origin")
+		r.initWired()
+		r.writeFile(".promptpacket.json", `{}`)
+		r.git("config", "--local", "--add", "promptpacket.captureOrchestratorSession", "malformed-local-value")
+		dbPath := filepath.Join(t.TempDir(), "opencode.db")
+		writeOpenCodeE2EDB(t, dbPath, r.dir)
+		addOpenCodeOrchestratorE2EChildren(t, dbPath, r.dir)
+
+		res := r.cliEnv([]string{"OPENCODE_DB=" + dbPath}, "capture", "--dry-run", "--json")
+		if res.code != 0 {
+			t.Fatalf("capture --dry-run --json failed (%d): %s", res.code, res.stderr)
+		}
+		if strings.Contains(res.stderr, "promptpacket.captureOrchestratorSession") || strings.Contains(res.stderr, "malformed-local-value") {
+			t.Errorf("inactive setting read/warned on local orchestrator key:\n%s", res.stderr)
+		}
+		var rep struct {
+			CapturedEntries int `json:"capturedEntries"`
+		}
+		if err := json.Unmarshal([]byte(res.stdout), &rep); err != nil {
+			t.Fatalf("capture JSON: %v\n%s", err, res.stdout)
+		}
+		if rep.CapturedEntries != 1 {
+			t.Errorf("inactive capture captured %d entries, want only top-level human prompt", rep.CapturedEntries)
+		}
+	})
 }
 
 // cliFileURI encodes a local path as a VS Code workspace.json file:// URI.

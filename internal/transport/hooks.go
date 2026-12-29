@@ -175,17 +175,26 @@ func HookCommitMsgWithOptions(r gitutil.Repo, msgFile string, stderr io.Writer, 
 	return err
 }
 
+// orchestratorCaptureEnabled resolves the effective orchestratorPromptCapture
+// setting for the hook path (nil effective means the built-in false default).
+func orchestratorCaptureEnabled(eff *config.Effective) bool {
+	if eff != nil {
+		return eff.Bool(config.SettingOrchestratorPromptCapture)
+	}
+	return config.DefaultBool(config.SettingOrchestratorPromptCapture)
+}
+
 // orchestratorMatcherFor builds the effective direct-child orchestrator
 // matcher (ADR 0016) from the layered orchestratorPromptCapture setting, the
 // committed repo orchestratorCaptureRules list and the local per-clone
 // exact-session key parsed into cfg. Both commit hooks build it identically so
 // filtering decisions (and therefore the trailer hash) match. The matcher is
-// inactive unless the setting is true AND at least one rule exists.
+// inactive unless the setting is true AND at least one rule exists; when the
+// setting is false cfg carries no local rules (the key was not read).
 func orchestratorMatcherFor(eff *config.Effective, cfg FilterConfig) orchestrator.Matcher {
-	enabled := config.DefaultBool(config.SettingOrchestratorPromptCapture)
+	enabled := orchestratorCaptureEnabled(eff)
 	var repoRules []orchestrator.Rule
 	if eff != nil {
-		enabled = eff.Bool(config.SettingOrchestratorPromptCapture)
 		repoRules = eff.OrchestratorRules
 	}
 	return orchestrator.NewMatcher(enabled, orchestrator.CombineRules(repoRules, cfg.OrchestratorLocal.Rules))
@@ -209,7 +218,7 @@ func hookCommitMsg(ctx context.Context, r gitutil.Repo, msgFile string, stderr i
 	if err := opts.step(ctx, "commit-msg:capture"); err != nil {
 		return err
 	}
-	filterCfg := loadFilterConfigContext(ctx, r)
+	filterCfg := loadFilterConfigContext(ctx, r, orchestratorCaptureEnabled(opts.effective))
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -506,7 +515,7 @@ func hookPostCommit(ctx context.Context, r gitutil.Repo, stderr io.Writer, opts 
 	if err := opts.step(ctx, "post-commit:filter"); err != nil {
 		return err
 	}
-	filterCfg := loadFilterConfigContext(ctx, r)
+	filterCfg := loadFilterConfigContext(ctx, r, orchestratorCaptureEnabled(opts.effective))
 	if err := ctx.Err(); err != nil {
 		return err
 	}

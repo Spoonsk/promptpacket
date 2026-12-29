@@ -56,6 +56,10 @@ organization must be able to force capture off.
   child sessions whose `parent_id` is a top-level session id. Grandchildren
   (`parent_id` pointing at a child) are never selected, read or captured, even
   by match-all/title/agent rules. There is no hierarchy walk or depth setting.
+  The shared capture guard additionally requires structural child linkage (a
+  session parent id or explicit per-record parent id) before an orchestrator
+  record can be opted in, so a future provider that folds subagent messages
+  into a top-level conversation cannot be opted in by match-all/source rules.
 - **Provider scope:** OpenCode is the built-in provider with a structural parent
   link and cheap child title/agent metadata, so issue #51 implements opt-in
   direct-child capture for OpenCode only. Claude Code sidechain/subagent records
@@ -91,16 +95,25 @@ organization must be able to force capture off.
   value-free errors naming only the config field and rule index/field name
   (never echoed session ids, titles, agent names or globs). Fixed structural
   bounds: `MaxRules = 64`, pattern length `256`, source id `64`, session id
-  `256`. These are structural constants, not behavior you tune.
+  `256`. These are structural constants, not behavior you tune. On the commit
+  path invalid committed rules are warned and ignored; because the local
+  per-clone exact-session key is additive, a valid local rule can still activate
+  capture while the effective setting is true (otherwise capture stays
+  disabled); `init` and `config` fail loud instead.
 - **Local per-clone mirror of `excludeConversation`:** the local git config key
-  `promptpacket.captureOrchestratorSession` (multivalue, never committed) takes
-  `<source>/<id>` values exactly like `promptpacket.excludeConversation` and adds
-  exact-session-id matcher rules for that clone (surgical one-run selection).
-  Malformed/empty values warn loudly naming the key only (never echoed) and are
-  ignored; read errors fail open to no local rules with a value-free warning and
-  never block a commit. Local rules are additive to committed rules and remain
-  inert while the effective setting is false or org policy forces it off. Machine
-  config accepts only the layered boolean setting (no top-level rule list).
+  `promptpacket.captureOrchestratorSession` (multivalue, never committed) uses
+  the same `<source>/<id>` value shape as `promptpacket.excludeConversation`
+  but validates source and session ids more strictly (safe source identifier
+  letters/digits/`_`/`-` up to 64 chars; session id token without
+  whitespace/control characters), and adds exact-session-id matcher rules for
+  that clone (surgical one-run selection). The key is read only while the
+  effective setting is true (the default inactive path performs no extra local
+  config read and emits no malformed-key warning). Malformed/empty values warn
+  loudly naming the key only (never echoed) and are ignored; read errors fail
+  open to no local rules with a value-free warning and never block a commit.
+  Local rules are additive to committed rules and remain inert while the
+  effective setting is false or org policy forces it off. Machine config
+  accepts only the layered boolean setting (no top-level rule list).
 - **Matched metadata stays in memory:** child session title and responding agent
   name are used only for matching; they are not stored in the schema. Because
   title/agent are not persisted on entries, the transport filter cannot
@@ -138,7 +151,11 @@ organization must be able to force capture off.
   matters.
 - **Watermark/incremental capture:** selected child sessions advance their own
   per-conversation watermark/cursor like other captured sessions; unmatched
-  children are not watermarked so a later rule can still capture them. When the
+  children are not watermarked so a later rule can still capture them. Child
+  session watermarks are per-session: once a child session matches and advances,
+  an earlier prompt in that same session that did not match the current rule
+  (for example a mixed-agent turn where a later prompt used a matching agent)
+  cannot be re-captured by a later rule; it stays excluded. When the
   matcher is active the OpenCode provider re-reads session metadata even if the
   database file is unchanged (bypassing the database-identity `CachedSkip`) so a
   changed session-id/title/agent rule can select an existing child session;

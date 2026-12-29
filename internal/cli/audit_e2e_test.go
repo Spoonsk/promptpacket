@@ -460,6 +460,51 @@ func TestE2EOrchestratorEntriesAttachWhenOptedIn(t *testing.T) {
 	}
 }
 
+// Vector 8 opt-in vs org policy force-off: committed matcher rules alone
+// (setting left at default false, org policy forced/locked false) never
+// capture or attach orchestrator entries; the hook keeps the default
+// exclusion/count warning and attaches only human prompts.
+func TestE2EOrchestratorEntriesExcludedWhenOrgPolicyForcesOff(t *testing.T) {
+	env := newE2EEnv(t)
+	policyContent := `{"settings":{"orchestratorPromptCapture":{"forced":false}}}`
+	source, rel, commit, sha := cliPolicyFixture(t, env, policyContent)
+	r := newTestRepo(t, env)
+	r.addBareRemote("origin")
+	r.writeFile(".promptpacket.json", `{"orchestratorCaptureRules":[{"matchAll":true}],"orgPolicy":`+cliPolicyPointerJSON(source, rel, commit, sha)+`}`)
+	r.initWired()
+
+	const sentinel = "Synthetic policy-forced-off orchestrator prompt SENTINEL-POLICY-OFF"
+	human := branchEntry("human1", "opencode", "ses_policy_human", 1, "Synthetic policy human prompt", auditTimestamp(-time.Hour))
+	human.PromptOrigin = "human"
+	orch := branchEntry("orch1", "opencode", "ses_policy_orch", 1, sentinel, auditTimestamp(-time.Hour))
+	orch.PromptOrigin = "orchestrator"
+	orch.Conversation.ParentID = "ses_policy_parent"
+	r.writePending(human, orch)
+
+	commitSHA, res := r.commitRes("Commit with committed rules under forced-false org policy", map[string]string{"policy-off.txt": "p\n"})
+	if res.code != 0 {
+		t.Fatalf("commit failed: %s", res.stderr)
+	}
+	if strings.Contains(res.stderr, "ORG POLICY IS NOT IN FORCE") {
+		t.Errorf("policy should be in force from init cache:\n%s", res.stderr)
+	}
+	entries := parseNoteEntries(t, r, commitSHA)
+	if len(entries) != 1 || entries[0].EntryID != "human1" {
+		t.Fatalf("note entries = %+v, want only human entry (orchestrator excluded under forced-off policy)", entries)
+	}
+	for _, want := range []string{"promptOrigin orchestrator", "1 pending entries", "opencode/ses_policy_orch"} {
+		if !strings.Contains(res.stderr, want) {
+			t.Errorf("forced-off orchestrator exclusion warning missing %q:\n%s", want, res.stderr)
+		}
+	}
+	if strings.Contains(res.stderr, sentinel) {
+		t.Errorf("forced-off warning leaked prompt text:\n%s", res.stderr)
+	}
+	if r.pendingExists() {
+		t.Errorf("pending spool not consumed after forced-off orchestration exclusion")
+	}
+}
+
 // Vector 9: entries timestamped after the commit/now are warned about (count
 // only) and never used to guess a branch from the reflog.
 func TestE2EFutureSkewTimestampResolvesUnknownBranchAndWarnsCountOnly(t *testing.T) {

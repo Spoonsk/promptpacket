@@ -236,10 +236,10 @@ func conversationListLabel(keys []ConversationKey) string {
 // are counted and later warned about by setting name only; read errors fail
 // open (no exclusions) with a loud warning and never block the commit.
 func loadFilterConfig(r gitutil.Repo) FilterConfig {
-	return loadFilterConfigContext(context.Background(), r)
+	return loadFilterConfigContext(context.Background(), r, false)
 }
 
-func loadFilterConfigContext(ctx context.Context, r gitutil.Repo) FilterConfig {
+func loadFilterConfigContext(ctx context.Context, r gitutil.Repo, readOrchestrator bool) FilterConfig {
 	cfg := FilterConfig{Excluded: map[ConversationKey]bool{}}
 	values, err := r.ConfigGetAllContext(ctx, ExcludeConversationConfigKey)
 	if err != nil {
@@ -253,7 +253,13 @@ func loadFilterConfigContext(ctx context.Context, r gitutil.Repo) FilterConfig {
 		}
 		cfg.Excluded[key] = true
 	}
-	cfg.OrchestratorLocal = orchestrator.LoadLocalRulesContext(ctx, r)
+	if readOrchestrator {
+		// Only read the local exact-session opt-in key when the effective
+		// orchestratorPromptCapture setting is true, so the default inactive
+		// (human-first) hook path keeps its existing single config read and
+		// emits no malformed-key warnings for a key that cannot activate.
+		cfg.OrchestratorLocal = orchestrator.LoadLocalRulesContext(ctx, r)
+	}
 	return cfg
 }
 

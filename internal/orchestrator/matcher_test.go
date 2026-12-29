@@ -1,8 +1,12 @@
 package orchestrator
 
 import (
+	"context"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Spoonsk/promptpacket/internal/gitutil"
 )
 
 func TestParseRulesArrayValidKinds(t *testing.T) {
@@ -236,6 +240,26 @@ func TestParseLocalSessionRuleAndWarnings(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Errorf("warnings = %q, want %q", joined, want)
 		}
+	}
+}
+
+func TestLoadLocalRulesFailOpenOnReadError(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "not-a-git-repo")
+	local := LoadLocalRulesContext(context.Background(), gitutil.Repo{Root: root})
+	if local.ReadErr == nil {
+		t.Fatalf("LoadLocalRulesContext in non-git dir = %+v, want ReadErr fail-open", local)
+	}
+	if len(local.Rules) != 0 || local.Malformed != 0 {
+		t.Errorf("fail-open local rules = %+v, want no rules/malformed", local)
+	}
+	joined := strings.Join(LocalRuleWarnings(local), "\n")
+	for _, want := range []string{LocalSessionRuleConfigKey, "could not read", "commit continues"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("fail-open warning = %q, want %q", joined, want)
+		}
+	}
+	if strings.Contains(joined, "not-a-git-repo") {
+		t.Errorf("fail-open warning echoed path/raw error: %q", joined)
 	}
 }
 

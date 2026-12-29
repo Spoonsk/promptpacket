@@ -734,8 +734,10 @@ implements these obligations:
   matcher always re-reads session metadata so a changed rule can select an
   existing direct child (unchanged message histories still skip via per-session
   signatures; unmatched children are skipped before message reads and are not
-  watermarked), and a commit with no new prompts leaves the pending spool
-  untouched. The watermark
+  watermarked). Child-session watermarks are per-session: once a child session
+  matches and advances, an earlier unmatched prompt in that same session
+  (mixed-agent turns) cannot be re-captured by a later rule. A commit with no
+  new prompts leaves the pending spool untouched. The watermark
   advances only after new redacted entries are durably written (temp + fsync +
   atomic rename) to the per-worktree pending spool; a failed pending write
   leaves the watermark unchanged, and a failed watermark write after a pending

@@ -7,10 +7,12 @@ import (
 )
 
 // LoadLocalRulesContext reads the local per-clone exact-session matcher key
-// with one bounded `git config --local --get-all` read (matching the
-// excludeConversation transport read). No network, no history scan. Read
-// errors fail open to no local rules; the caller surfaces LocalRuleWarnings
-// loudly and never blocks a commit.
+// with one bounded `git config --local --get-all` read (mirroring the
+// excludeConversation transport read shape, with stricter safe id validation).
+// Callers invoke it only while the effective orchestratorPromptCapture setting
+// is true. No network, no history scan. Read errors fail open to no local
+// rules; the caller surfaces LocalRuleWarnings loudly and never blocks a
+// commit.
 func LoadLocalRulesContext(ctx context.Context, r gitutil.Repo) LocalRules {
 	if ctx == nil {
 		ctx = context.Background()

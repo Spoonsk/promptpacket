@@ -274,11 +274,16 @@ func collectCaptureEntries(ctx context.Context, opts Options, wm *Watermark, res
 			if rec.PromptOrigin == PromptOriginOrchestrator {
 				// Structural identification (ADR 0016): a prompt from a direct
 				// child session (ParentID set) is orchestrator-classified. It is
-				// captured only when the effective opt-in matcher is active and
-				// selects this direct child by structural metadata (source,
-				// session id, title, responding agent) or match-all. Grandchildren
-				// are never returned by providers, so deeper hierarchy is excluded.
-				if !opts.OrchestratorMatcher.Matches(rec.Source, rec.ConversationID, s.Title, rec.Agent) {
+				// captured only when the record still carries structural child
+				// linkage (session parent id or explicit record parent id) AND the
+				// effective opt-in matcher is active and selects this direct child
+				// by structural metadata (source, session id, title, responding
+				// agent) or match-all. Requiring linkage prevents a future provider
+				// that folds subagent messages into a top-level conversation from
+				// being opted in by match-all/source; grandchild hierarchy is
+				// never returned by providers, so deeper levels stay excluded.
+				structuralChild := strings.TrimSpace(s.ParentID) != "" || strings.TrimSpace(rec.ParentConversationID) != ""
+				if !structuralChild || !opts.OrchestratorMatcher.Matches(rec.Source, rec.ConversationID, s.Title, rec.Agent) {
 					result.ExcludedCount++
 					continue
 				}

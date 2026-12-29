@@ -180,7 +180,8 @@ Capture defaults to human prompts only. A team can opt in to capturing the
 prompts an orchestrator sends directly to its subagents (OpenCode direct child
 sessions only — grandchildren are never captured) by committing the
 `orchestratorPromptCapture` setting **and** a matcher list; a local per-clone
-key mirrors `promptpacket.excludeConversation` for surgical one-run selection.
+key mirrors the `promptpacket.excludeConversation` `<source>/<id>` shape (with
+stricter safe source/session-id validation) for surgical one-run selection.
 
 ```json
 {
@@ -224,17 +225,22 @@ key mirrors `promptpacket.excludeConversation` for surgical one-run selection.
   ```
 
   Multivalue, never committed; each `<source>/<id>` value adds an exact
-  session-id rule for this clone only. Malformed/empty values warn loudly naming
+  session-id rule for this clone only (same value shape as
+  `promptpacket.excludeConversation`, with stricter safe source/session-id
+  validation). Malformed/empty values warn loudly naming
   the key only (never echoed) and are ignored; read errors fail open to no local
   rules with a value-free warning. Local rules are inert unless the effective
-  `orchestratorPromptCapture` is true and org policy has not forced it off. The
-  machine config root accepts only `settings` (no rule list).
+  `orchestratorPromptCapture` is true and org policy has not forced it off; the
+  key is read only when that effective setting is true, so the default inactive
+  path performs no extra local config read and emits no malformed-key warning.
+  The machine config root accepts only `settings` (no rule list).
 - **Strict parsing and diagnostics:** duplicate JSON object keys at any nesting
   level, unknown fields, wrong types, empty rules and invalid values fail loud
   naming `orchestratorCaptureRules` plus the rule index and field only (never
   echoing session ids, titles, agent names or globs). Commit-path hooks warn
-  loudly, ignore invalid rules and fall back to disabled capture; `init` and
-  `config` exit 1.
+  loudly and ignore invalid committed rules; when the setting is true a valid
+  local `promptpacket.captureOrchestratorSession` rule can still activate
+  capture, otherwise capture stays disabled. `init` and `config` exit 1.
 - **Schema, redaction and visibility:** opted-in entries use the existing
   optional `promptOrigin: "orchestrator"` and `conversation.parentId` fields (no
   schema version bump; `conversation.id` stays the child session id); title and
@@ -245,6 +251,12 @@ key mirrors `promptpacket.excludeConversation` for surgical one-run selection.
   orchestrator entries in both hooks when the effective matcher is active and
   keeps the existing default exclusion/count warning otherwise; the review table
   shows a conditional Origin column labelling `orchestrator` vs `human` rows.
+  Child-session watermarks are per-session: once a child session matches and
+  advances, an earlier prompt in that same session that did not match the
+  current rule (mixed-agent turns) cannot be re-captured by a later rule.
+  Only records with structural child linkage (a child session parent id or
+  explicit record parent id) can be opted in; folded subagent records in a
+  top-level session stay excluded even with match-all/source rules.
   See [ADR 0016](adr/0016-opt-in-orchestrator-prompt-capture.md),
   [transport.md](transport.md#orchestrator-default-exclusion-vector-8) and
   [review.md](review.md#review-table).
@@ -556,7 +568,7 @@ policyConstraint?, policyLocked?, policyBounds?}`), `orgPolicy`
 | Org policy cache missing / stale / digest mismatch / invalid policy | Warn loudly `ORG POLICY IS NOT IN FORCE` (value-free reason category); config output shows not in force; `init` fetches/verifies (warn-only on failure) | Warn loudly `ORG POLICY IS NOT IN FORCE` every hook run; policy not in force; defaults/repo/machine still apply; no fetch; commit succeeds |
 | Unknown top-level `.promptpacket.json` field | Preserved for forward compatibility (documented pin fields/custom fields); a documented setting misplaced at top level fails loud naming the setting | Preserved; misplaced setting warns loudly naming it; commit succeeds |
 | Duplicate JSON object keys / malformed JSON | Fail loud (value-free decoder error); exit 1 | Warn loudly; config unusable → defaults safe fallback; commit succeeds |
-| Invalid `orchestratorCaptureRules` (unknown field, empty rule, wrong type, invalid `matchAll`, duplicate key, bounds) | Fail loud naming `orchestratorCaptureRules`, rule index and field only (value-free); exit 1 | Warn loudly value-free; invalid rules ignored (no orchestrator capture), safe fallback; commit succeeds |
+| Invalid `orchestratorCaptureRules` (unknown field, empty rule, wrong type, invalid `matchAll`, duplicate key, bounds) | Fail loud naming `orchestratorCaptureRules`, rule index and field only (value-free); exit 1 | Warn loudly value-free; invalid committed rules ignored (a valid local `promptpacket.captureOrchestratorSession` rule can still activate capture when the setting is true; otherwise disabled), safe fallback; commit succeeds |
 | Org policy file > 1 MiB, bounds outside built-in range, `min > max`, both `allowed` and `forced`, empty `allowed` | Policy rejected (`ORG POLICY IS NOT IN FORCE` with reason); init warn-only on fetch; `config`/hooks show not in force | Warn loudly `ORG POLICY IS NOT IN FORCE`; commit succeeds |
 
 Safe fallback for hooks is per affected setting: the rejected explicit value is

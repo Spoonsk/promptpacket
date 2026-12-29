@@ -1242,11 +1242,18 @@ type captureReport struct {
 // and the local per-clone exact-session key, printing value-free local-rule
 // warnings on stderr.
 func orchestratorMatcherForCLI(repo gitutil.Repo, eff config.Effective, stderr io.Writer) orchestrator.Matcher {
+	enabled := eff.Bool(config.SettingOrchestratorPromptCapture)
+	if !enabled {
+		// Default inactive path: do not read the local exact-session key (no
+		// extra git config child, no malformed-key warning) when the effective
+		// setting is false.
+		return orchestrator.NewMatcher(false, nil)
+	}
 	local := orchestrator.LoadLocalRulesContext(context.Background(), repo)
 	for _, w := range orchestrator.LocalRuleWarnings(local) {
 		fmt.Fprintf(stderr, "%s: warning: %s\n", binaryName, w)
 	}
-	return orchestrator.NewMatcher(eff.Bool(config.SettingOrchestratorPromptCapture), orchestrator.CombineRules(eff.OrchestratorRules, local.Rules))
+	return orchestrator.NewMatcher(enabled, orchestrator.CombineRules(eff.OrchestratorRules, local.Rules))
 }
 
 func runCapture(args []string, stdout, stderr io.Writer) int {
