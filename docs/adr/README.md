@@ -24,10 +24,11 @@ duplicating them.
 | [0012](0012-testing-and-canary-strategy.md) | Accepted (2026-12-28); amended (2026-12-28) | Four-layer testing strategy; fixtures/ephemeral repos/stubbed forge API are the required PR gate; secret-gated live canary is nightly/manual only; token hygiene and cleanup. |
 | [0013](0013-init-and-doctor-trust-boundaries.md) | Accepted (2026-12-28); amended (2026-12-28) | `init` idempotence/safety, hook preservation/chaining, warn-only fetch failures; `doctor` read-only default, narrow reversible `--fix`, exit codes and honest deferred checks; #50 capture checks live with generic provider inspection and honest healthy/fix wording. |
 | [0014](0014-promptpacket-product-identity-and-rename.md) | Accepted (2026-12-28) | PromptPacket / `promptpacket` no-dash identity across repo, module, CLI, config/env/notes/schema/trailers, skill, comment marker, canaries and release assets; clean break with no retired-name aliases; next release `v0.2.0`; avoid `PromptPack` alias/tagline. |
+| [0015](0015-copilot-cli-session-store-and-backfill.md) | Accepted (2026-12-28) | Second Copilot source reads the Copilot CLI session store (`~/.copilot/session-store.db`) read-only; `promptpacket backfill` reconstructs missing notes for existing commits (no history rewrite/trailers, caveats documented). |
 
 ## When to write or update an ADR
 
-Write a new ADR (next number `0015`) or amend an existing ADR **in the same PR**
+Write a new ADR (next number `0016`) or amend an existing ADR **in the same PR**
 when a change introduces or changes an expensive-to-reverse decision. Treat
 this as an acceptance criterion of the issue/PR; do not leave the decision only
 in an issue comment, PR description or scattered topic doc.

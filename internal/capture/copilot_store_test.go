@@ -1,0 +1,211 @@
+package capture
+
+import (
+	"context"
+	"database/sql"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func openCopilotStoreFixture(t *testing.T, path string) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path))
+	if err != nil {
+		t.Fatalf("open fixture store: %v", err)
+	}
+	db.SetMaxOpenConns(1)
+	stmts := []string{
+		`CREATE TABLE sessions (
+			id TEXT PRIMARY KEY, cwd TEXT, repository TEXT, host_type TEXT,
+			branch TEXT, summary TEXT, created_at TEXT, updated_at TEXT)`,
+		`CREATE TABLE turns (
+			id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, turn_index INTEGER,
+			user_message TEXT, assistant_response TEXT, timestamp TEXT)`,
+		`CREATE TABLE session_files (
+			id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, file_path TEXT,
+			tool_name TEXT, turn_index INTEGER, first_seen_at TEXT)`,
+		`CREATE TABLE assistant_usage_events (
+			id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, turn_index INTEGER,
+			model TEXT, reasoning_effort TEXT, created_at TEXT, event_id TEXT)`,
+	}
+	for _, s := range stmts {
+		if _, err := db.Exec(s); err != nil {
+			db.Close()
+			t.Fatalf("create fixture table: %v", err)
+		}
+	}
+	return db
+}
+
+func insertCopilotStoreSession(t *testing.T, db *sql.DB, id, cwd, updated string) {
+	t.Helper()
+	if _, err := db.Exec(`INSERT INTO sessions (id, cwd, repository, host_type, branch, summary, created_at, updated_at)
+		VALUES (?, ?, '', 'ado', 'main', '', ?, ?)`, id, cwd, updated, updated); err != nil {
+		t.Fatalf("insert session: %v", err)
+	}
+}
+
+func insertCopilotStoreTurn(t *testing.T, db *sql.DB, sessionID string, idx int, text, ts, model, effort string) {
+	t.Helper()
+	if _, err := db.Exec(`INSERT INTO turns (session_id, turn_index, user_message, assistant_response, timestamp)
+		VALUES (?, ?, ?, '', ?)`, sessionID, idx, text, ts); err != nil {
+		t.Fatalf("insert turn: %v", err)
+	}
+	if model != "" || effort != "" {
+		if _, err := db.Exec(`INSERT INTO assistant_usage_events (session_id, turn_index, model, reasoning_effort, created_at, event_id)
+			VALUES (?, ?, ?, ?, ?, ?)`, sessionID, idx, model, effort, ts, "evt-"+intToString(idx)); err != nil {
+			t.Fatalf("insert usage: %v", err)
+		}
+	}
+}
+
+func insertCopilotStoreFile(t *testing.T, db *sql.DB, sessionID string, idx int, path, tool string) {
+	t.Helper()
+	if _, err := db.Exec(`INSERT INTO session_files (session_id, file_path, tool_name, turn_index, first_seen_at)
+		VALUES (?, ?, ?, ?, ?)`, sessionID, path, tool, idx, "2026-12-29T01:00:00Z"); err != nil {
+		t.Fatalf("insert file: %v", err)
+	}
+}
+
+func TestCopilotStoreCapturesRedactsAndIsIncremental(t *testing.T) {
+	repo, common, pending := newCaptureRepo(t)
+	storeDir := t.TempDir()
+	dbPath := filepath.Join(storeDir, copilotStoreFilename)
+	db := openCopilotStoreFixture(t, dbPath)
+	defer db.Close()
+	outside := t.TempDir()
+	secret := "sk-CORPUSfakeSTOREsynthetic"
+	ts0 := "2026-12-29T01:34:19.046Z"
+	ts1 := "2026-12-29T01:36:42.616Z"
+	ts2 := "2026-12-29T01:41:03.433Z"
+	ts3 := "2026-12-29T01:42:00.000Z"
+
+	// s1: cwd is this repo, but turn 1 touches a file outside the repo, so the
+	// session is treated as multi-root/ancestor; only prompts with in-repo
+	// file evidence are attributed here.
+	insertCopilotStoreSession(t, db, "store-s1", repo.Root, "2026-12-29T01:41:00Z")
+	insertCopilotStoreTurn(t, db, "store-s1", 0, "Fix store fixture with "+secret, ts0, "gpt-6-luna", "medium")
+	insertCopilotStoreTurn(t, db, "store-s1", 1, "Only edit the sibling repository", ts1, "gpt-6-luna", "high")
+	insertCopilotStoreTurn(t, db, "store-s1", 2, "Question with no file evidence", ts2, "gpt-6-luna", "medium")
+	insertCopilotStoreFile(t, db, "store-s1", 0, filepath.Join(repo.Root, "src", "a.go"), "apply_patch")
+	insertCopilotStoreFile(t, db, "store-s1", 1, filepath.Join(outside, "other.md"), "apply_patch")
+
+	// s2: cwd is another directory but turn 0 has evidence in this repo.
+	insertCopilotStoreSession(t, db, "store-s2", outside, "2026-12-29T01:40:00Z")
+	insertCopilotStoreTurn(t, db, "store-s2", 0, "Second store prompt", ts1, "mai-code-2-flash", "")
+	insertCopilotStoreFile(t, db, "store-s2", 0, filepath.Join(repo.Root, "src", "b.go"), "apply_patch")
+
+	// s3: unrelated repository; must stay invisible here.
+	insertCopilotStoreSession(t, db, "store-s3", outside, "2026-12-29T01:39:00Z")
+	insertCopilotStoreTurn(t, db, "store-s3", 0, "Unrelated repository prompt", ts0, "gpt-6-luna", "")
+	insertCopilotStoreFile(t, db, "store-s3", 0, filepath.Join(outside, "x.go"), "apply_patch")
+
+	opts := testOptions(t, repo, common, pending)
+	setTestProviderLocations(&opts, filepath.Join(t.TempDir(), "no-opencode.db"), []string{emptyCopilotUserDataDir(t), copilotCLIExplicitPrefix + storeDir})
+	res, err := Sync(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("Sync store: %v (warnings %v)", err, res.Warnings)
+	}
+	if res.CapturedEntries != 2 || res.PendingEntries != 2 {
+		t.Fatalf("result = %+v warnings=%v", res, res.Warnings)
+	}
+	entries := readPendingEntries(t, pending)
+	if len(entries) != 2 {
+		t.Fatalf("pending entries = %d", len(entries))
+	}
+	byID := map[string]int{}
+	for i, e := range entries {
+		byID[e.Conversation.ID+"/"+e.EntryID] = i
+	}
+	s1, ok1 := byID["store-s1/turn-0"]
+	s2, ok2 := byID["store-s2/turn-0"]
+	if !ok1 || !ok2 {
+		t.Fatalf("entry keys = %v", byID)
+	}
+	if entries[s1].Conversation.Source != SourceCopilot || entries[s1].Sequence != 1 {
+		t.Errorf("s1 conversation/seq = %+v/%d", entries[s1].Conversation, entries[s1].Sequence)
+	}
+	if strings.Contains(entries[s1].Prompt, secret) || !strings.Contains(entries[s1].Prompt, "[REDACTED:") {
+		t.Errorf("s1 prompt was not redacted: %q", entries[s1].Prompt)
+	}
+	if entries[s1].Model.RawID != "gpt-6-luna" || entries[s1].ReasoningEffort != "medium" {
+		t.Errorf("s1 model/effort = %+v/%q", entries[s1].Model, entries[s1].ReasoningEffort)
+	}
+	if got := entries[s1].FilesChanged; len(got) != 1 || got[0] != "src/a.go" {
+		t.Errorf("s1 filesChanged = %v", got)
+	}
+	if entries[s2].Model.RawID != "mai-code-2-flash" || len(entries[s2].FilesChanged) != 1 || entries[s2].FilesChanged[0] != "src/b.go" {
+		t.Errorf("s2 = %+v files=%v", entries[s2].Model, entries[s2].FilesChanged)
+	}
+	assertFileLacks(t, pending, secret)
+
+	// A new turn appended to s1 is the only one emitted on the next sync.
+	insertCopilotStoreTurn(t, db, "store-s1", 3, "New appended store prompt", ts3, "gpt-6-luna", "low")
+	insertCopilotStoreFile(t, db, "store-s1", 3, filepath.Join(repo.Root, "src", "c.go"), "apply_patch")
+	res2, err := Sync(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("Sync store 2: %v (warnings %v)", err, res2.Warnings)
+	}
+	if res2.CapturedEntries != 1 {
+		t.Fatalf("second sync captured = %d, want 1; warnings=%v", res2.CapturedEntries, res2.Warnings)
+	}
+	entries2 := readPendingEntries(t, pending)
+	if len(entries2) != 3 {
+		t.Fatalf("pending entries after second sync = %d", len(entries2))
+	}
+	foundNew := false
+	for _, e := range entries2 {
+		if e.Conversation.ID == "store-s1" && e.EntryID == "turn-3" && e.Sequence == 4 {
+			foundNew = true
+		}
+	}
+	if !foundNew {
+		t.Errorf("second sync did not append turn-3: %+v", entries2)
+	}
+
+	// Doctor inspection reports the store and sees the matching sessions
+	// without reading prompt text.
+	wm, _, wmErr := LoadWatermark(common)
+	if wmErr != nil {
+		t.Fatalf("load watermark: %v", wmErr)
+	}
+	insp := InspectForDoctor(context.Background(), DoctorInspectOptions{
+		Repo:              repo,
+		CommonGitDir:      common,
+		Now:               opts.Now,
+		ProviderLocations: opts.ProviderLocations,
+	})
+	if wm != nil && wm.Conversations["copilot/store-s1"].LastEntryID != "turn-3" {
+		t.Errorf("watermark s1 lastEntry = %+v", wm.Conversations["copilot/store-s1"])
+	}
+	joined := ""
+	for _, p := range insp.Providers {
+		joined += strings.Join(p.Details, "\n") + "\n"
+	}
+	if !strings.Contains(joined, "Copilot CLI session store:") {
+		t.Errorf("doctor details missing store line: %s", joined)
+	}
+}
+
+func TestCopilotStoreMissingOverrideWarns(t *testing.T) {
+	repo, common, pending := newCaptureRepo(t)
+	opts := testOptions(t, repo, common, pending)
+	missing := filepath.Join(t.TempDir(), "absent-store")
+	setTestProviderLocations(&opts, filepath.Join(t.TempDir(), "no-opencode.db"), []string{emptyCopilotUserDataDir(t), copilotCLIExplicitPrefix + missing})
+	res, err := Sync(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("Sync missing store: %v", err)
+	}
+	if res.CapturedEntries != 0 {
+		t.Fatalf("captured = %d, want 0", res.CapturedEntries)
+	}
+	joined := strings.Join(res.Warnings, "\n")
+	if !strings.Contains(joined, CopilotCLIUserDataDirConfigKey) || !strings.Contains(joined, "missing or unreadable") {
+		t.Errorf("missing store warning = %q", joined)
+	}
+	if _, statErr := os.Stat(pending); statErr == nil {
+		t.Errorf("pending spool written when no prompts captured")
+	}
+}

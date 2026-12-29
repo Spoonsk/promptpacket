@@ -1,0 +1,116 @@
+# Backfilling missing prompt logs
+
+*Status: implemented. `promptpacket backfill` reconstructs missing
+`refs/notes/promptpacket` notes for existing commits from local harness
+session data, using the same capture providers, redaction engine and
+`promptpacket-log/0.2` schema as normal hook-time capture. Recorded in
+[ADR 0015](adr/0015-copilot-cli-session-store-and-backfill.md).*
+
+## When to use it
+
+Use backfill to repair commits made while:
+
+- PromptPacket hooks/config were not active yet;
+- a harness session storage format was not yet readable by the installed
+  PromptPacket version (for example VS Code 1.151 Copilot agent-host sessions
+  stored by Copilot CLI);
+- or capture was otherwise missed but the raw session data still exists on
+  this machine.
+
+Backfill never invents prompts. It only reads sessions currently available to
+the capture providers.
+
+## Usage
+
+```bash
+promptpacket backfill --range main..HEAD --dry-run --json
+promptpacket backfill --range main..HEAD
+promptpacket backfill --range main..HEAD --push
+```
+
+Options:
+
+| Option | Meaning |
+| --- | --- |
+| `--range <range>` | Commits to consider: a git range such as `main..HEAD` (recommended) or a single commit-ish such as `HEAD` (default). Ranges are resolved with `git rev-list --reverse`. |
+| `--dry-run` | Read, redact and plan without writing notes, updating the capture watermark or pushing. |
+| `--json` | Value-free JSON report (`promptpacket-backfill/0.1`): counts and commit SHAs only, never prompt text. |
+| `--push` | After writing notes, push `refs/notes/promptpacket` to the selected remote so a PR pipeline can fetch it. |
+| `--remote <name>` | Remote for `--push` (default `origin`). Requires `--push`. |
+
+Exit codes: `0` success (including nothing to do), `1` repository/git/backfill
+error, `2` usage error.
+
+## What it does
+
+1. Performs a full, cursor-independent scan of the configured capture
+   providers for this repository (OpenCode SQLite, legacy VS Code Copilot
+   `workspaceStorage/chatSessions`, and the Copilot CLI session store
+   `~/.copilot/session-store.db` used by newer VS Code agent-host sessions).
+   Prompts are redacted with the current built-in plus repo/org/local rule
+   layers before they leave the capture package; raw prompt text is never
+   written to notes.
+2. Considers commits in `--range` in chronological order. For each ordinary
+   commit, prompts whose timestamps fall after the previous commit and up to
+   this commit's committer time form that commit's bucket. Merge commits are
+   skipped with their prompts left pending for the next ordinary commit.
+3. Skips commits that already have a `refs/notes/promptpacket` note without
+   modifying them, and honours local `promptpacket.excludeConversation`
+   exclusions and the effective `attachStaleWindowDays` window (measured
+   against each commit's time).
+4. Attributes branches with this worktree's reflog at each prompt timestamp
+   using the same branch-attribution algorithm as the hooks, encodes the
+   `promptpacket-log/0.2` container and writes the note with
+   `git notes --ref=refs/notes/promptpacket add`.
+5. Updates the per-clone capture watermark only when no scanned prompt is
+   newer than the last commit processed, so a future commit's prompts are not
+   marked consumed. `--push` then pushes the notes ref (non-force; a diverged
+   remote notes ref fails loudly).
+
+The PR pipeline and review table read notes, so once the notes ref is pushed
+and the pipeline runs again the prompt table appears for the backfilled
+commits.
+
+## Copilot CLI session store support
+
+Newer VS Code releases run Copilot agent sessions through Copilot CLI and
+store them outside `workspaceStorage/<id>/chatSessions`:
+
+- `~/.copilot/session-store.db` (SQLite: `sessions`, `turns`,
+  `session_files`, `assistant_usage_events`), used by capture, doctor and
+  backfill;
+- `~/.copilot/session-state/<session-id>/events.jsonl` and `workspace.yaml`,
+  and VS Code's `agentSessionData`/`agent-host.db`/`state.vscdb` (not read by
+  PromptPacket; the session-store database carries prompts, file evidence,
+  models and effort needed for capture).
+
+Capture reads the session store read-only via SQLite and maps `turns` as
+conversation turns (source `copilot`). Local config key
+`promptpacket.copilotcliUserDataDir` (local git config, never committed;
+optional `copilotcli:` prefix) points at another `.copilot` directory for
+Remote-SSH/dev-container mounts or controlled runs. `doctor` reports the
+store path, visible sessions/turns and cursor-ahead checks without reading
+prompt text.
+
+## Backfill caveats (what backfill cannot fully reproduce)
+
+Backfill is a repair path, not identical to live hook-time capture:
+
+| Area | Live capture | Backfill |
+| --- | --- | --- |
+| Commit trailers | `commit-msg` writes `PromptPacket-*` trailers; `post-commit` hash matches the note | **No trailers.** Existing commit messages are history; backfill only adds notes and never rewrites commits. The pipeline/table works from notes; `doctor` reports a note-without-trailer HEAD as broken (missing/mismatched trailer), so treat that as expected for a backfilled commit rather than a hook failure. |
+| Prompt timestamp | Capture stores the prompt timestamp available in the session record | Copilot CLI turns are timestamped when the turn record completes (assistant response time), not exact keystroke time. A commit made before the turn finishes or right at a boundary can be bucketed to a neighbouring commit. |
+| Commit assignment | Pending prompts attach to the next ordinary commit at real time | Assigned by committer timestamp windows inside `--range`; prompts outside the range, after the last commit, or before the range base are skipped (and prompt buckets for merge commits wait for the next ordinary commit). |
+| Optional fields | Reasoning tail/usage/outcomes where the provider exposes them | Copilot CLI session-store capture maps prompt, model, `reasoningEffort`, `filesChanged` and timestamp; `reasoningTail`, token `usage` and `outcomes` are unavailable from the session-store tables and omitted. |
+| Multi-root attribution | New Copilot provider classifies by file evidence too; legacy workspace metadata lists workspace folders | The session-store DB records the session cwd, not workspace folder membership. A session whose cwd is this repo with no file evidence outside it is treated as direct; a session that touched files outside is evidence-required, so evidence-less prompts (questions/analysis) can be skipped instead of guessed. |
+| Branch attribution | Reflog at commit time | Reflog at backfill time; trimmed/expired reflog, branch renames, detached/orphan switches and future-skew guards still resolve conservatively to `unknown` as documented in [transport.md](transport.md#branch-attribution-schema-v02-issue-25). |
+| Redaction rules | Rules in force when the prompt was captured | Current built-in plus repo/org/local rules in force when backfill runs (stronger/newer rules apply; old rule versions are not replayed). |
+| Existing notes | Hooks append/update carefully | Never overwritten; commits with a note are counted and skipped. |
+| Capture watermark | Advances on hook capture | Advanced only if no scanned prompt is newer than the last backfilled range commit; otherwise it is left untouched so future prompts are not skipped (next normal capture may re-emit some prompts; transport deduplicates). |
+| Push | Pre-push helper runs on branch push | `--push` pushes `refs/notes/promptpacket` explicitly, non-force; a diverged remote notes ref fails loudly. |
+
+Backfill never stores raw prompt text and never changes code, commits or
+working-tree files; it only writes local git notes and (with `--push`)
+publishes the notes ref. Writes are one note per commit: if a run fails
+mid-way, earlier notes remain written; re-running backfill is idempotent and
+skips commits that already have notes.

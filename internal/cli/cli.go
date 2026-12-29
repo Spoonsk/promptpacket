@@ -18,10 +18,12 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/Spoonsk/promptpacket/internal/backfill"
 	"github.com/Spoonsk/promptpacket/internal/capture"
 	"github.com/Spoonsk/promptpacket/internal/config"
 	"github.com/Spoonsk/promptpacket/internal/extract"
 	"github.com/Spoonsk/promptpacket/internal/gitutil"
+	"github.com/Spoonsk/promptpacket/internal/logschema"
 	"github.com/Spoonsk/promptpacket/internal/redaction"
 	"github.com/Spoonsk/promptpacket/internal/reviewtable"
 	"github.com/Spoonsk/promptpacket/internal/rulelayers"
@@ -181,8 +183,9 @@ Checks (each has a status and a plain-language fix):
   - Git notes configuration: notes fetch refspec on the selected remote
     (+refs/notes/promptpacket:refs/notes/promptpacket), notes.rewriteRef
     includes refs/notes/promptpacket, notes.rewriteMode concatenate.
-  - Prompt capture: active hook-time capture (OpenCode 2.x SQLite read-only and
-    VS Code/Copilot copilotide workspaceStorage): reports harness session
+  - Prompt capture: active hook-time capture (OpenCode 2.x SQLite read-only,
+    VS Code/Copilot copilotide workspaceStorage and the Copilot CLI session
+    store ~/.copilot/session-store.db): reports harness session
     locations, recent sessions visible, the per-clone capture watermark state
     (sane / stale / ahead of reality / invalid), configured Remote-SSH or
     dev-container user-data overrides, pending spool validity/count without
@@ -245,8 +248,9 @@ Usage:
   promptpacket capture [--dry-run] [--json]
 
 Runs one hook-time capture sync for the current repository: reads persisted
-local OpenCode (2.x SQLite, read-only) and VS Code/Copilot (copilotide
-workspaceStorage chatSessions) session data, attributes human prompts to this
+local OpenCode (2.x SQLite, read-only) and VS Code/Copilot (legacy
+workspaceStorage chatSessions plus the Copilot CLI session store
+~/.copilot/session-store.db) session data, attributes human prompts to this
 repository from affected-file evidence in multi-repo workspaces, redacts
 prompt and reasoning text with the built-in + repo/org/local redaction layers
 before anything is stored, maps entries to promptpacket-log/0.2, and durably
@@ -266,6 +270,40 @@ Exit codes: 0 valid run (including zero new prompts), 1 repository/config/
 capture error, 2 usage errors.
 
 Details: docs/architecture.md, docs/transport.md, docs/configuration.md`,
+	},
+	{
+		name:        "backfill",
+		summary:     "Repair missing prompt logs by attaching redacted git notes to existing commits from local harness sessions",
+		docs:        "docs/backfill.md",
+		implemented: true,
+		help: `promptpacket backfill — reconstruct missing prompt-log notes for existing commits
+
+Usage:
+  promptpacket backfill [--range <range>] [--dry-run] [--json] [--push] [--remote <name>]
+
+Reads available local harness session data through the same capture providers
+and redaction layers as normal capture, including the Copilot CLI session store
+used by newer VS Code Copilot agent-host sessions, then attaches redacted
+promptpacket-log/0.2 git notes to commits in the requested range whose notes
+are missing. Use it to repair commits made while hooks were not active or a
+session storage format was not yet readable.
+
+--range defaults to HEAD (one commit). Use a range such as main..HEAD to cover a
+branch. Existing notes are never overwritten; commits that already have a note
+are counted and left unchanged. Prompt observations are matched to the next
+ordinary commit after their timestamp (merge commits are skipped like live
+transport). Backfill attaches notes only; existing commit messages are not
+rewritten, so PromptPacket-* trailers are absent on backfilled commits.
+
+--dry-run reads, redacts and plans without writing notes, the watermark or
+pushing. --push pushes refs/notes/promptpacket to the selected remote (default
+origin) after writing notes so a PR pipeline can fetch it. --json prints a
+value-free report (no prompt text).
+
+Exit codes: 0 success (including nothing to do), 1 repository/git/backfill
+error, 2 usage errors.
+
+Details: docs/backfill.md`,
 	},
 	{
 		name:        "redact",
@@ -479,6 +517,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 			return runDoctor(args[1:], stdout, stderr)
 		case "capture":
 			return runCapture(args[1:], stdout, stderr)
+		case "backfill":
+			return runBackfill(args[1:], stdout, stderr)
 		case "redact":
 			return runRedact(args[1:], stdout, stderr)
 		case "extract":
@@ -1029,6 +1069,139 @@ func runCapture(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "%s capture: captured %d new redacted entr(y/ies) into pending spool (%d pending total); watermark updated: %t\n", binaryName, res.CapturedEntries, res.PendingEntries, res.WatermarkUpdated)
 	default:
 		fmt.Fprintf(stdout, "%s capture: no new human prompts to capture (pending spool left untouched)\n", binaryName)
+	}
+	return 0
+}
+
+type backfillReport struct {
+	SchemaVersion string `json:"schemaVersion"`
+	backfill.Result
+}
+
+func runBackfill(args []string, stdout, stderr io.Writer) int {
+	rangeSpec := "HEAD"
+	dryRun := false
+	jsonOutput := false
+	push := false
+	remote := ""
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "-h" || arg == "--help":
+			cmd, _ := lookup("backfill")
+			printCommandHelp(stdout, cmd)
+			return 0
+		case arg == "--dry-run":
+			dryRun = true
+		case arg == "--json":
+			jsonOutput = true
+		case arg == "--push":
+			push = true
+		case arg == "--range":
+			if i+1 >= len(args) {
+				fmt.Fprintf(stderr, "%s backfill: --range requires a value\n", binaryName)
+				return 2
+			}
+			i++
+			rangeSpec = args[i]
+		case strings.HasPrefix(arg, "--range="):
+			rangeSpec = strings.TrimPrefix(arg, "--range=")
+		case arg == "--remote":
+			if i+1 >= len(args) {
+				fmt.Fprintf(stderr, "%s backfill: --remote requires a value\n", binaryName)
+				return 2
+			}
+			i++
+			remote = args[i]
+		case strings.HasPrefix(arg, "--remote="):
+			remote = strings.TrimPrefix(arg, "--remote=")
+		case strings.HasPrefix(arg, "-"):
+			fmt.Fprintf(stderr, "%s backfill: unknown flag %q\n", binaryName, arg)
+			return 2
+		default:
+			fmt.Fprintf(stderr, "%s backfill: unexpected argument %q\n", binaryName, arg)
+			return 2
+		}
+	}
+	if strings.TrimSpace(rangeSpec) == "" {
+		fmt.Fprintf(stderr, "%s backfill: --range must not be empty\n", binaryName)
+		return 2
+	}
+	if remote != "" && !push {
+		fmt.Fprintf(stderr, "%s backfill: --remote requires --push\n", binaryName)
+		return 2
+	}
+	repo, err := gitutil.Discover("")
+	if err != nil {
+		fmt.Fprintf(stderr, "%s backfill: not a git work tree: %v\n", binaryName, err)
+		return 1
+	}
+	eff := config.Load(config.LoadOptions{RepoRoot: repo.Root, CommonGitDir: repo.CommonGitDir()})
+	if err := eff.HardError(); err != nil {
+		fmt.Fprintf(stderr, "%s backfill: %v\n", binaryName, err)
+		return 1
+	}
+	for _, w := range eff.Warnings {
+		fmt.Fprintf(stderr, "%s: warning: %s\n", binaryName, w)
+	}
+	loadedRules := rulelayers.LoadForRepo(repo)
+	for _, w := range loadedRules.Warnings {
+		fmt.Fprintf(stderr, "%s: warning: %s\n", binaryName, w)
+	}
+	reasoningLen := config.DefaultInt(config.SettingReasoningTailLength)
+	if _, ok := eff.ByKey[config.SettingReasoningTailLength]; ok {
+		reasoningLen = eff.Int(config.SettingReasoningTailLength)
+	}
+	staleDays := config.DefaultInt(config.SettingAttachStaleWindowDays)
+	if _, ok := eff.ByKey[config.SettingAttachStaleWindowDays]; ok {
+		staleDays = eff.Int(config.SettingAttachStaleWindowDays)
+	}
+	res, err := backfill.Run(context.Background(), backfill.Options{
+		Repo:                repo,
+		CommonGitDir:        repo.CommonGitDir(),
+		Range:               rangeSpec,
+		RuleSets:            loadedRules.RuleSets,
+		ReasoningTailLength: reasoningLen,
+		StaleWindowDays:     staleDays,
+		DryRun:              dryRun,
+		Push:                push,
+		Remote:              remote,
+	})
+	for _, w := range res.Warnings {
+		fmt.Fprintf(stderr, "%s: warning: backfill: %s\n", binaryName, w)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "%s backfill: %v\n", binaryName, err)
+		return 1
+	}
+	if jsonOutput {
+		rep := backfillReport{SchemaVersion: "promptpacket-backfill/0.1", Result: res}
+		enc := json.NewEncoder(stdout)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(rep); err != nil {
+			fmt.Fprintf(stderr, "%s backfill: failed to write output: %v\n", binaryName, err)
+			return 1
+		}
+		return 0
+	}
+	verb := "attached"
+	if dryRun {
+		verb = "would attach"
+	}
+	switch {
+	case res.EntriesAttached > 0:
+		fmt.Fprintf(stdout, "%s backfill%s: %s %d redacted entr(y/ies) across %d commit(s) in %s; skipped %d entr(y/ies); capture-excluded %d record(s); commits already logged: %d\n",
+			binaryName, map[bool]string{true: " (dry run)", false: ""}[dryRun], verb, res.EntriesAttached, res.CommitsAttached, res.Range, res.EntriesSkipped, res.ExcludedCount, res.CommitsAlreadyLogged)
+		for _, a := range res.Attachments {
+			fmt.Fprintf(stdout, "  %s  %d entr(y/ies)\n", a.ShortCommit, a.Entries)
+		}
+	default:
+		fmt.Fprintf(stdout, "%s backfill%s: no redacted prompts to attach in %s (skipped %d entr(y/ies); capture-excluded %d record(s); commits already logged: %d)\n",
+			binaryName, map[bool]string{true: " (dry run)", false: ""}[dryRun], res.Range, res.EntriesSkipped, res.ExcludedCount, res.CommitsAlreadyLogged)
+	}
+	if res.Pushed {
+		fmt.Fprintf(stdout, "%s backfill: pushed %s to %s\n", binaryName, logschema.NoteRef, res.PushRemote)
 	}
 	return 0
 }

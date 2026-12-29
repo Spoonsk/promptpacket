@@ -61,7 +61,13 @@ Capture runs at `commit-msg` hook time before the pending spool is read:
 `session_message`, and `session_part` when present), `copilot` reads VS Code
 `workspaceStorage/<id>/chatSessions` JSON/JSONL (with a documented local
 `promptpacket.copilotideUserDataDir` override for Remote-SSH/dev-container
-mounts). Human prompts are captured by default; system/generated/synthetic/
+mounts) and the Copilot CLI SQLite session store
+`~/.copilot/session-store.db` used by newer VS Code agent-host sessions
+(`promptpacket.copilotcliUserDataDir` override; see
+[backfill.md](backfill.md) and [ADR 0015](adr/0015-copilot-cli-session-store-and-backfill.md)).
+For commits that missed capture, `promptpacket backfill` reconstructs redacted
+notes from local sessions without rewriting history (notes only; see
+[backfill.md](backfill.md)). Human prompts are captured by default; system/generated/synthetic/
 compaction/warmup/shell records and child/orchestrator sessions are classified
 and excluded. Multi-repo workspaces attribute each prompt from affected-file
 evidence and never leak a prompt across sibling repos. Prompts and the retained

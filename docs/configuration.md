@@ -177,6 +177,20 @@ canonical settings table and do not use environment overrides):
   `%APPDATA%/Code/User/workspaceStorage` on Windows,
   `~/.config/Code/User/workspaceStorage` on Linux and
   `~/Library/Application Support/Code/User/workspaceStorage` on macOS.
+- **Copilot CLI / newer VS Code agent-host sessions (`copilot`):** reads the
+  Copilot CLI SQLite session store at `~/.copilot/session-store.db`
+  (`sessions`, `turns`, `session_files`, `assistant_usage_events`) read-only,
+  mapping turns as `copilot` conversations with file evidence, model and
+  reasoning effort. This is the storage used by VS Code 1.151 Copilot
+  agent-host sessions. A missing store is not an error (not every machine has
+  Copilot CLI sessions). For Remote-SSH/dev-container mounts or tests, set the
+  local per-clone git config key
+  `git config --local --add promptpacket.copilotcliUserDataDir <dir>` where
+  `<dir>` is the directory containing `session-store.db` (optional
+  `copilotcli:` prefix). Like `copilotideUserDataDir`, this is machine
+  topology config, not a behavior setting. Missing/unreadable configured
+  overrides warn loudly as a missing log. Historical gaps can be repaired with
+  [`promptpacket backfill`](backfill.md).
 - **Remote-SSH / dev containers:** when git/hooks run on a remote host or in a
   container, mount the host VS Code user-data directory (the directory whose
   child is `User`, e.g. `<mount>/Code`) and configure the local per-clone git
@@ -386,6 +400,8 @@ policyConstraint?, policyLocked?, policyBounds?}`), `orgPolicy`
 | `reviewSkill` | committed top-level boolean in `.promptpacket.json` | The repo-layer value of the `reviewSkill` behavior setting (above). |
 | `git config --local promptpacket.excludeConversation <source>/<id>` | local per-clone multivalue git config | Transport privacy exclusion: skips/drops matching pending conversations; local only, not committable, every clone must set it. Malformed values warn naming the key and are ignored. See [transport.md](transport.md#local-per-clone-conversation-exclusion-vector-2). |
 | `PROMPTPACKET_RULES_FILE` env | local file path | Local debugging-only additive redaction rules layer; per-machine/invisible, never load-bearing, cannot disable built-ins/repo/org rules; invalid path warns loudly. Not a behavior setting and not an override layer for settings. |
+| `git config --local promptpacket.copilotcliUserDataDir <dir>` | local per-clone path(s) | Optional location of the Copilot CLI session store directory containing `session-store.db` (optional `copilotcli:` prefix) for Remote-SSH/dev-container mounts or tests; local only, not committable. Missing configured path warns loudly as a missing log. |
+| `git config --local promptpacket.copilotideUserDataDir <dir>` | local per-clone path(s) | Optional VS Code user-data directory (parent of `User`, or a `workspaceStorage` path) for the legacy `workspaceStorage/chatSessions` Copilot source; optional `copilotide:` prefix; local only, not committable. |
 | `PROMPTPACKET_PRE_PUSH_ACTIVE` env | any non-empty value | Recursion guard to skip the installed pre-push notes push helper for one push (for example `git push --dry-run`); not a behavior setting. |
 | `GITHUB_TOKEN` / `GH_TOKEN`, `AZURE_DEVOPS_EXT_PAT` / `AZURE_DEVOPS_PAT` | optional env tokens | Optional read tokens for `init`'s visibility check only; never sent prompt data and never embedded in config. |
 

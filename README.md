@@ -92,7 +92,8 @@ hooks capture automatically at `commit-msg` time.
 | `init` | Wires per-clone git-notes configuration and warn-only git hooks; enforces the public-repository lock (best-effort visibility detection with a deliberate typed opt-in for public or unknown-visibility repos); manages `reviewSkill` in `.promptpacket.json`; validates committed repo redaction rules; fetches/pins optional org rules and `orgPolicy` behavior policy; installs the embedded, version-stamped review skill into supported harnesses (opt-out). |
 | `config` | Shows effective behavior settings with their source layer and org policy state. |
 | `doctor` | Diagnoses why a prompt log was not attached: read-only by default, with safe reversible `--fix` repairs for hooks and per-clone notes wiring. Capture-dependent checks are live: harness session locations, recent sessions, capture watermark state/overrides, and pending spool. |
-| `capture` | Reads local OpenCode and VS Code/Copilot session data at hook time and writes only redacted entries into the per-worktree pending spool. |
+| `capture` | Reads local OpenCode and VS Code/Copilot session data (legacy `workspaceStorage` chat sessions and the Copilot CLI session store used by newer agent-host sessions) at hook time and writes only redacted entries into the per-worktree pending spool. |
+| `backfill` | Reconstructs missing prompt-log notes for existing commits from local harness sessions (notes only, no history rewrite; see [`docs/backfill.md`](docs/backfill.md)). |
 | `redact` | Applies the capture-time redaction engine to stdin. |
 | `extract` | Reads the prompt log for a commit range. |
 | `review-table` | Renders the prompt/model table and explicit review states. |
@@ -122,6 +123,7 @@ hooks capture automatically at `commit-msg` time.
 | Custom redaction rules and org include | [`docs/redaction-rules.md`](docs/redaction-rules.md) |
 | Integration testing strategy | [`docs/integration-testing.md`](docs/integration-testing.md) |
 | Live canary variables, PAT scopes and cleanup | [`docs/canary.md`](docs/canary.md) |
+| Backfilling missing prompt logs | [`docs/backfill.md`](docs/backfill.md) |
 | Copy-and-own example PR pipelines | [`examples/README.md`](examples/README.md) |
 | Prompt-log schema proposal | [`docs/schema-proposal.md`](docs/schema-proposal.md) |
 
@@ -158,9 +160,11 @@ stays in `init`).
 
 ### Local-only operations and limits
 
-- **Capture reads local session data read-only:** OpenCode SQLite and VS Code
-  workspace storage are read without analytics, cloud sync or telemetry.
-  Copilot session files and workspace metadata are byte-capped. OpenCode SQLite
+- **Capture reads local session data read-only:** OpenCode SQLite, VS Code
+  workspace storage and the Copilot CLI session store
+  (`~/.copilot/session-store.db`, read-only) are read without analytics, cloud
+  sync or telemetry. Copilot session files and workspace metadata are
+  byte-capped. OpenCode SQLite
   queries are bounded by query context, a 1s busy timeout and incremental
   cursors rather than a per-row byte cap. Windows UNC/device paths are rejected
   before filesystem access.
@@ -653,7 +657,8 @@ per-clone fetch refspec, rewrite configuration and warn-only hooks (details in
 ### Capture at hook time
 
 - **Sources:** `opencode` (OpenCode 2.x SQLite read-only) and `copilot`
-  (VS Code/Copilot `workspaceStorage/chatSessions`) prompts are captured
+  (VS Code/Copilot legacy `workspaceStorage/chatSessions` and the Copilot CLI
+  session store `~/.copilot/session-store.db` read-only) prompts are captured
   automatically by the installed `commit-msg` hook before the pending spool is
   drained.
 - **Redaction and spool:** entries are redacted at capture time with the

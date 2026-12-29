@@ -24,11 +24,27 @@ type copilotProvider struct{}
 func (copilotProvider) Name() string { return SourceCopilot }
 
 func (copilotProvider) Capture(ctx context.Context, opts ProviderOptions) (ProviderResult, error) {
-	return captureCopilot(ctx, opts)
+	legacy, legacyErr := captureCopilot(ctx, opts)
+	if legacyErr != nil {
+		return legacy, legacyErr
+	}
+	store, storeErr := captureCopilotStore(ctx, opts)
+	if storeErr != nil {
+		return ProviderResult{}, storeErr
+	}
+	return mergeCopilotResults(legacy, store), nil
 }
 
 func (copilotProvider) Inspect(ctx context.Context, opts ProviderOptions) (ProviderInspection, error) {
-	return inspectCopilot(ctx, opts)
+	legacy, legacyErr := inspectCopilot(ctx, opts)
+	if legacyErr != nil {
+		return legacy, legacyErr
+	}
+	store, storeErr := inspectCopilotStore(ctx, opts)
+	if storeErr != nil {
+		return ProviderInspection{}, storeErr
+	}
+	return mergeCopilotInspection(legacy, store), nil
 }
 
 type copilotFileStamp struct {

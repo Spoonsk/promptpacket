@@ -28,6 +28,9 @@ func resolveCopilotOverrides(ctx context.Context, repo gitutil.Repo, explicit []
 	display := "VS Code user-data directory"
 	add := func(raw string, fromConfig bool) {
 		v := strings.TrimSpace(raw)
+		if strings.HasPrefix(strings.ToLower(v), copilotCLIExplicitPrefix) {
+			return // Copilot CLI session-store location, handled by the session-store source
+		}
 		prefix := false
 		if strings.HasPrefix(strings.ToLower(v), "copilotide:") {
 			prefix = true

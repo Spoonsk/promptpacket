@@ -164,6 +164,7 @@ type PromptRecord struct {
 	Model                string
 	MessageModels        []string
 	Reasoning            string
+	ReasoningEffort      string
 	FilesChanged         []string // paths written/edited in response to the prompt
 	PathHints            []string // all path evidence (reads/searches/writes/shell)
 	Usage                *logschema.Usage

@@ -59,117 +59,9 @@ func Sync(ctx context.Context, opts Options) (Result, error) {
 		return result, ctx.Err()
 	}
 
-	rawRepoRoot := strings.TrimSpace(opts.Repo.Root)
-	repoRoot := normalizeAbs(rawRepoRoot)
-	providers := opts.Providers
-	if len(providers) == 0 {
-		providers = defaultCaptureProviders()
-	}
-
-	var sessions []CapturedSession
-	providerStates := map[string]json.RawMessage{}
-	for _, provider := range providers {
-		if provider == nil {
-			continue
-		}
-		name := strings.TrimSpace(provider.Name())
-		if name == "" {
-			result.Warnings = append(result.Warnings, "capture skipped a provider with no name")
-			continue
-		}
-		if err := ctx.Err(); err != nil {
-			return result, err
-		}
-		pOpts := ProviderOptions{
-			RepoRoot:          repoRoot,
-			RawRepoRoot:       rawRepoRoot,
-			Repo:              opts.Repo,
-			Now:               opts.Now,
-			ExplicitLocations: append([]string(nil), opts.ProviderLocations[name]...),
-			ProviderState:     cloneRawJSON(wm.Providers[name]),
-			Conversations:     conversationStatesForSource(wm, name),
-		}
-		pres, perr := provider.Capture(ctx, pOpts)
-		info := pres.Info
-		if info.Source == "" {
-			info.Source = name
-		}
-		result.Providers = append(result.Providers, info)
-		result.Warnings = append(result.Warnings, pres.Warnings...)
-		if perr != nil {
-			if ctx.Err() != nil {
-				return result, ctx.Err()
-			}
-			result.Warnings = append(result.Warnings, "capture "+name+" provider failed: "+perr.Error())
-		} else {
-			for i := range pres.Sessions {
-				if pres.Sessions[i].Source == "" {
-					pres.Sessions[i].Source = name
-				}
-			}
-			sessions = append(sessions, pres.Sessions...)
-			if len(pres.State) > 0 {
-				providerStates[name] = cloneRawJSON(pres.State)
-			}
-		}
-		if err := ctx.Err(); err != nil {
-			return result, err
-		}
-	}
-
-	var newEntries []logschema.Entry
-	cursorStates := make([]ConversationState, 0, len(sessions))
-	for si := range sessions {
-		s := &sessions[si]
-		state := ConversationState{
-			Source:         s.Source,
-			ConversationID: s.ConversationID,
-			ParentID:       s.ParentID,
-			Cursor:         cloneRawJSON(s.Cursor),
-		}
-		for _, rec := range s.Prompts {
-			if err := ctx.Err(); err != nil {
-				return result, err
-			}
-			if rec.PromptOrigin == PromptOriginOrchestrator {
-				result.ExcludedCount++
-				continue
-			}
-			if rec.Source == "" {
-				rec.Source = s.Source
-			}
-			if rec.ConversationID == "" {
-				rec.ConversationID = s.ConversationID
-			}
-			if rec.ParentConversationID == "" {
-				rec.ParentConversationID = s.ParentID
-			}
-			include, filesChanged, reason := targetPromptForRepo(rec, *s, repoRoot)
-			if !include {
-				result.ExcludedCount++
-				_ = reason
-				continue
-			}
-			entry, ok, redactedCounts, merr := mapPromptEntry(rec, filesChanged, opts)
-			if merr != nil {
-				// Fail closed: no pending write, no watermark advance, no raw
-				// text stored. The caller warns loudly and attaches nothing.
-				return result, errors.New("capture failed; no entries were written: " + merr.Error())
-			}
-			if !ok {
-				result.ExcludedCount++
-				continue
-			}
-			_ = redactedCounts
-			newEntries = append(newEntries, entry)
-			updateCursorEntry(&state, entry.EntryID, entry.Sequence, entry.Timestamp)
-		}
-		if state.Source != "" && state.ConversationID != "" {
-			cursorStates = append(cursorStates, state)
-		}
-	}
-	if ctx.Err() != nil {
-		return result, ctx.Err()
+	newEntries, cursorStates, providerStates, err := collectCaptureEntries(ctx, opts, wm, &result)
+	if err != nil {
+		return result, err
 	}
 	newEntries = logschema.Dedupe(newEntries)
 	result.CapturedEntries = len(newEntries)
@@ -210,4 +102,209 @@ func Sync(ctx context.Context, opts Options) (Result, error) {
 		result.WatermarkUpdated = true
 	}
 	return result, nil
+}
+
+// collectCaptureEntries runs the configured providers and maps their raw
+// sessions to redacted promptpacket-log/0.2 entries. wm nil means a full scan
+// (no watermark cursors or provider state supplied to providers).
+func collectCaptureEntries(ctx context.Context, opts Options, wm *Watermark, result *Result) (newEntries []logschema.Entry, cursorStates []ConversationState, providerStates map[string]json.RawMessage, err error) {
+	rawRepoRoot := strings.TrimSpace(opts.Repo.Root)
+	repoRoot := normalizeAbs(rawRepoRoot)
+	providers := opts.Providers
+	if len(providers) == 0 {
+		providers = defaultCaptureProviders()
+	}
+
+	var sessions []CapturedSession
+	providerStates = map[string]json.RawMessage{}
+	for _, provider := range providers {
+		if provider == nil {
+			continue
+		}
+		name := strings.TrimSpace(provider.Name())
+		if name == "" {
+			result.Warnings = append(result.Warnings, "capture skipped a provider with no name")
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, nil, nil, err
+		}
+		var providerState json.RawMessage
+		var conversations map[string]ConversationState
+		if wm != nil {
+			providerState = cloneRawJSON(wm.Providers[name])
+			conversations = conversationStatesForSource(wm, name)
+		}
+		pOpts := ProviderOptions{
+			RepoRoot:          repoRoot,
+			RawRepoRoot:       rawRepoRoot,
+			Repo:              opts.Repo,
+			Now:               opts.Now,
+			ExplicitLocations: append([]string(nil), opts.ProviderLocations[name]...),
+			ProviderState:     providerState,
+			Conversations:     conversations,
+		}
+		pres, perr := provider.Capture(ctx, pOpts)
+		info := pres.Info
+		if info.Source == "" {
+			info.Source = name
+		}
+		result.Providers = append(result.Providers, info)
+		result.Warnings = append(result.Warnings, pres.Warnings...)
+		if perr != nil {
+			if ctx.Err() != nil {
+				return nil, nil, nil, ctx.Err()
+			}
+			result.Warnings = append(result.Warnings, "capture "+name+" provider failed: "+perr.Error())
+		} else {
+			for i := range pres.Sessions {
+				if pres.Sessions[i].Source == "" {
+					pres.Sessions[i].Source = name
+				}
+			}
+			sessions = append(sessions, pres.Sessions...)
+			if len(pres.State) > 0 {
+				providerStates[name] = cloneRawJSON(pres.State)
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+
+	cursorStates = make([]ConversationState, 0, len(sessions))
+	for si := range sessions {
+		s := &sessions[si]
+		state := ConversationState{
+			Source:         s.Source,
+			ConversationID: s.ConversationID,
+			ParentID:       s.ParentID,
+			Cursor:         cloneRawJSON(s.Cursor),
+		}
+		for _, rec := range s.Prompts {
+			if err := ctx.Err(); err != nil {
+				return nil, nil, nil, err
+			}
+			if rec.PromptOrigin == PromptOriginOrchestrator {
+				result.ExcludedCount++
+				continue
+			}
+			if rec.Source == "" {
+				rec.Source = s.Source
+			}
+			if rec.ConversationID == "" {
+				rec.ConversationID = s.ConversationID
+			}
+			if rec.ParentConversationID == "" {
+				rec.ParentConversationID = s.ParentID
+			}
+			include, filesChanged, reason := targetPromptForRepo(rec, *s, repoRoot)
+			if !include {
+				result.ExcludedCount++
+				_ = reason
+				continue
+			}
+			entry, ok, redactedCounts, merr := mapPromptEntry(rec, filesChanged, opts)
+			if merr != nil {
+				// Fail closed: no pending write, no watermark advance, no raw
+				// text stored. The caller warns loudly and attaches nothing.
+				return nil, nil, nil, errors.New("capture failed; no entries were written: " + merr.Error())
+			}
+			if !ok {
+				result.ExcludedCount++
+				continue
+			}
+			_ = redactedCounts
+			newEntries = append(newEntries, entry)
+			updateCursorEntry(&state, entry.EntryID, entry.Sequence, entry.Timestamp)
+		}
+		if state.Source != "" && state.ConversationID != "" {
+			cursorStates = append(cursorStates, state)
+		}
+	}
+	if ctx.Err() != nil {
+		return nil, nil, nil, ctx.Err()
+	}
+	return newEntries, cursorStates, providerStates, nil
+}
+
+// BackfillScan is the result of a full, cursor-independent capture scan used
+// by backfill. Entries are already redacted and schema-validated; they can be
+// attached to existing commits as notes. CommitWatermark advances the normal
+// capture watermark after notes have been written so subsequent hooks do not
+// re-emit the same prompts.
+type BackfillScan struct {
+	Result            Result
+	Entries           []logschema.Entry
+	cursorStates      []ConversationState
+	providerStates    map[string]json.RawMessage
+	maxEntryTimestamp time.Time
+}
+
+// FullScan performs a read-only full scan of all configured harness sources,
+// ignoring any existing capture watermark cursors. It maps and redacts every
+// human prompt relevant to this repository and returns the entries for
+// backfill; it writes neither the pending spool nor the watermark.
+func FullScan(ctx context.Context, opts Options) (BackfillScan, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return BackfillScan{}, err
+	}
+	if opts.Now.IsZero() {
+		opts.Now = time.Now().UTC()
+	}
+	commonGitDir := strings.TrimSpace(opts.CommonGitDir)
+	if commonGitDir == "" {
+		commonGitDir = opts.Repo.CommonGitDirContext(ctx)
+		if ctx.Err() != nil {
+			return BackfillScan{}, ctx.Err()
+		}
+	}
+	scan := BackfillScan{
+		Result:         Result{WatermarkPath: WatermarkPath(commonGitDir)},
+		providerStates: map[string]json.RawMessage{},
+	}
+	entries, cursorStates, providerStates, err := collectCaptureEntries(ctx, opts, nil, &scan.Result)
+	if err != nil {
+		return scan, err
+	}
+	entries = logschema.Dedupe(entries)
+	scan.Entries = entries
+	scan.cursorStates = cursorStates
+	scan.providerStates = providerStates
+	scan.Result.CapturedEntries = len(entries)
+	for _, e := range entries {
+		if ts, perr := time.Parse(time.RFC3339Nano, e.Timestamp); perr == nil {
+			if scan.maxEntryTimestamp.IsZero() || ts.UTC().After(scan.maxEntryTimestamp) {
+				scan.maxEntryTimestamp = ts.UTC()
+			}
+		}
+	}
+	return scan, nil
+}
+
+// MaxEntryTimestamp returns the newest redacted entry timestamp seen by the
+// full scan (zero when there are no entries).
+func (s BackfillScan) MaxEntryTimestamp() time.Time {
+	return s.maxEntryTimestamp
+}
+
+// CommitWatermark merges the full scan's provider cursors into the per-clone
+// capture watermark and saves it. Call only after backfilled notes have been
+// written successfully.
+func (s BackfillScan) CommitWatermark(commonGitDir string, now time.Time) error {
+	if len(s.cursorStates) == 0 && len(s.providerStates) == 0 {
+		return nil
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	wm, _, err := LoadWatermark(commonGitDir)
+	if err != nil {
+		return err
+	}
+	mergeCursors(wm, s.cursorStates, s.providerStates, now)
+	return SaveWatermark(commonGitDir, wm)
 }

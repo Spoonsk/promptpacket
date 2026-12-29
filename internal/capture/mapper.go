@@ -217,6 +217,9 @@ func mapPromptEntry(rec PromptRecord, filesChanged []string, opts Options) (entr
 		Prompt:    promptRes.Text,
 		Model:     DisplayModel(modelID),
 	}
+	if effort := strings.TrimSpace(rec.ReasoningEffort); effort != "" {
+		entry.ReasoningEffort = effort
+	}
 	if rec.PromptOrigin != "" {
 		entry.PromptOrigin = rec.PromptOrigin
 	}
