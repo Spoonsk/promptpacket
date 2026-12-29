@@ -672,14 +672,21 @@ assumptions as settled.
   blocks, classified against D10/D11: tool-result envelopes (`tool_result`
   blocks), sidechain/subagent records (`isSidechain`; orchestrator-classified
   and excluded), meta/injected records (`isMeta`), compaction summaries
-  (`isCompactSummary` and the continuation marker), warmup messages, slash
-  command/local-command scaffolding tags, task notifications, hook feedback,
-  interrupt/peer markers, `!` shell commands (`<bash-input>`/`<bash-stdout>`/
-  `<bash-stderr>` or a leading `!`) and attachment/image-only records are
-  excluded. Injected `<system-reminder>` blocks are stripped before
-  classification. `promptOrigin: "human"` is emitted for captured prompts.
-  Unknown record types and unknown content block types are ignored
-  forward-compatibly; images/binary blocks are never decoded or stored.
+  (`isCompactSummary` and the continuation marker), warmup sentinel phrases
+  (exact `warmup`/`warmup:`/`warmup message`/`warmup prompt`/etc., not every
+  text merely starting "Warmup" so near-miss human prompts are kept),
+  slash-command/local-command scaffolding tags, task notifications, hook
+  feedback, interrupt/peer markers, shell `!` commands (known `<bash-input>`/
+  `<bash-stdout>`/`<bash-stderr>` tags or shell-looking `!` commands such as
+  `!git …`/`!./script`/`!CMD=…`; near-miss `!important: …` human prompts are
+  kept) and attachment/image-only records are excluded. Injected
+  `<system-reminder>` blocks are stripped before classification. Non-human
+  origin/turnOrigin user records excluded after a human prompt close the open
+  turn (so following assistant model/usage/evidence cannot attach to the prior
+  prompt); task/peer notifications stay in-turn. `promptOrigin: "human"` is
+  emitted for captured prompts. Unknown record types and unknown content block
+  types are ignored forward-compatibly; images/binary blocks are never decoded
+  or stored.
 - Assistant records provide per-message `message.model` (primary model is the
   first responding model; distinct models in a response populate
   `messageModels`), decoded `type:"thinking"` blocks for the optional
@@ -692,36 +699,51 @@ assumptions as settled.
   same `message.id` are not double counted). `message.content[].tool_use`
   inputs give path hints (read/search/shell) and changed paths (write/edit/
   notebook tools); relative paths resolve against the record `cwd`.
-- Timestamps are parsed as RFC 3339 and emitted UTC (millisecond precision
-  retained); a malformed/missing prompt timestamp is skipped with a value-free
-  count warning.
+- Timestamps are parsed once per record as RFC 3339 into chronological
+  `time.Time` values and emitted UTC (millisecond precision retained); ordering
+  compares parsed times (mixed precision and non-Z offsets sort correctly) with
+  file/append-line tiebreak for unparseable/equal times; a malformed/missing
+  prompt timestamp is skipped with a value-free count warning.
 - **Strict parse-change posture:** malformed JSONL lines or malformed required
-  structure on known `user`/`assistant` records (missing/non-object `message`,
-  wrong-typed required fields, bad content block shape, wrong-typed thinking/
-  text/tool_use name, invalid usage shape) produce a loud value-free warning
-  naming `claudecode`, the safe session label and a count, and skip that
-  session's prompts rather than silently dropping them. Unknown unrelated
+  structure on prompt-bearing/attributable `user`/`assistant` records
+  (missing/non-object `message`, wrong-typed required fields, bad content block
+  shape, wrong-typed thinking/text/tool_use name, invalid usage shape) produce
+  a loud value-free warning naming `claudecode`, the safe identifier-charset
+  session label (rune-truncated, else `(unnamed session)`) and a count, and
+  skip that session's prompts rather than silently dropping them. Exclusion-
+  flagged records (meta/sidechain/compact/API-error/non-human-origin/synthetic)
+  skip strict content validation because they are never prompt-bearing, so
+  malformed excluded records do not fail the session. Unknown unrelated
   record/block types remain tolerated. Diagnostics never echo prompt text,
   tool output, secrets or arbitrary field values.
 - **Read-only bounds and safety:** only direct `*.jsonl` files under the
   projects roots are read; each file is capped at 64 MiB and the scan at 2,000
-  files (oversized/capped/scan-limit warnings value-free); symlinks are not
-  followed; Windows UNC/device paths are rejected before filesystem access.
+  files (oversized/capped/scan-limit warnings value-free; no aggregate
+  total-byte cap across the scan is applied — recorded residual, bounded per
+  file and count); symlinks are not followed; Windows UNC/device paths are
+  rejected before filesystem access.
   No network calls and no writes outside the shared capture pending
   spool/watermark.
 - **Incremental capture:** provider-level file-identity state caches parsed
   file size/mtime/session id/relevance; recent per-conversation cursors hold
   file stamps plus the native prompt `uuid` set already emitted, so a resumed
   or rewritten transcript deduplicates already-captured prompts and an
-  unchanged session file set skips parsing (`CachedSkip`). File truncation,
+  unchanged session file set skips parsing (`CachedSkip`); a zero-entry sync
+  also persists changed file/cursor state (no pending write; ADR 0005
+  2026-12-29 amendment) so an assistant/tool-only append does not re-parse the
+  file until the next human prompt. File truncation,
   rotation or reset warns value-free and reprocesses safely at-least-once
   (transport triple dedupe absorbs duplicates). Stable `entryId` is the native
   record `uuid` (fallback `session#sequence`); sequence is the deterministic
-  1-based human-prompt ordinal over records ordered by timestamp then
-  file/append-line; duplicate `uuid` records keep the earliest position.
+  1-based human-prompt ordinal over records ordered by parsed chronological
+  time then file/append-line; duplicate `uuid` records keep the earliest
+  position.
 - **Multi-repo attribution and branch:** file evidence from write/edit tool
   uses plus path/shell hints, record `cwd`, and direct/multi-root rules decide
-  repository targeting as for Copilot; prompts with no in-repo evidence in a
+  repository targeting as for Copilot; session-wide evidence is accumulated
+  from all parsed attributable assistant tool paths (including already-captured
+  prompts/orphan tool records) so incremental scans and full/backfill scans
+  compute the same directness; prompts with no in-repo evidence in a
   multi-root/ancestor workspace are skipped, never leaked across sibling
   repos. The provider never stamps `branch`/`branchBasis`; attach-time reflog
   attribution applies downstream and ambiguous branch attribution remains
@@ -747,7 +769,10 @@ assumptions as settled.
   backfill time, current rule layers) match the generic provider caveats in
   [backfill.md](backfill.md).
 
-**Known unknowns / follow-ups (flag for a volunteer tester):** real Claude
+**Known unknowns / follow-ups (flag for a volunteer tester):** aggregate scan
+budget is per-file (64 MiB) × count (2,000) with no total-byte cap; structural
+session/file identifiers are stored unredacted in local cursor/state metadata
+per the existing provider contract (no prompt text). Real Claude
 Code versions may add/mutate record types, fields, block shapes, slash-command
 tags or subagent storage; live field checks needed for session file naming
 across Windows/macOS/Linux, real reasoning blocks (signature/duplicate shapes),

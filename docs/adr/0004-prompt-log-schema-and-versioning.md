@@ -124,8 +124,10 @@ evidence live in [schema-proposal.md](../schema-proposal.md).
 - Mapping per harness remains implementation work behind the capture interface
   (ADR 0002); listed unverified field behaviours in
   [schema-proposal.md](../schema-proposal.md) §8 are settled for the built-in
-  OpenCode/Copilot mappers in the 2026-12-28 issue #50 amendment below
-  (Claude Code remains future work).
+  OpenCode/Copilot mappers in the 2026-12-28 issue #50 amendment below.
+  (Claude Code was future work at this decision point; it is implemented by the
+  2026-12-29 issue #62 amendment below with no schema version or optional-field
+  change.)
 
 ## Consequences
 

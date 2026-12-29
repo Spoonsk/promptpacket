@@ -204,12 +204,15 @@ redaction, branch attribution and the #25/#26 guards) targets **~500ms
 typical**. A slow hook must degrade to "no new trailer/note attached" and exit
 0, never to a visibly stalled commit. Capture runs in `commit-msg` before the
 spool read: it reads only newly appended session data for this repository
-(OpenCode SQLite read-only and VS Code `workspaceStorage`, with a per-clone
-watermark), redacts prompts and a bounded reasoning suffix in memory, maps
-`promptpacket-log/0.2` entries and durably merges them into the pending spool
-before advancing the watermark. A commit with no new prompts leaves the spool
-and watermark untouched and exits quickly. No network call, no daemon/watch and
-no session history rescan runs on the commit path.
+(OpenCode SQLite read-only, VS Code `workspaceStorage`/Copilot CLI session
+store and Claude Code JSONL transcripts, with a per-clone watermark), redacts
+prompts and a bounded reasoning suffix in memory, maps `promptpacket-log/0.2`
+entries and durably merges them into the pending spool before advancing the
+watermark whenever new entries are written. A zero-entry sync persists only
+changed provider identity/cursor state without a pending write (ADR 0005
+2026-12-29 amendment); an unchanged commit leaves the spool and watermark
+untouched and exits quickly. No network call, no daemon/watch and no session
+history rescan runs on the commit path.
 
 ### Benchmark fixture, method and CI reporting
 
@@ -703,12 +706,15 @@ implements these obligations:
   appended session data is read: an unchanged session skips message reads
   (OpenCode signature) or file parsing (Copilot file identity), an unchanged
   OpenCode database/WAL file identity skips reopening SQLite entirely, and a
-  commit with no new prompts leaves the pending spool and watermark untouched.
-  The watermark advances only after new redacted entries are durably written
-  (temp + fsync + atomic rename) to the per-worktree pending spool; a failed
-  pending write leaves the watermark unchanged, and a failed watermark write
-  after a pending write is warned (at-least-once absorbed by transport triple
-  dedupe). Pending entries are validated and merged preserving existing spool
+  commit with no new prompts leaves the pending spool untouched. The watermark
+  advances only after new redacted entries are durably written (temp + fsync +
+  atomic rename) to the per-worktree pending spool; a failed pending write
+  leaves the watermark unchanged, and a failed watermark write after a pending
+  write is warned (at-least-once absorbed by transport triple dedupe). A
+  zero-entry sync persists only changed provider identity/cursor state to the
+  watermark (no pending write; no attach ordering hazard) and leaves both the
+  pending spool and an unchanged watermark untouched; `--dry-run` never writes
+  either (ADR 0005 2026-12-29 amendment). Pending entries are validated and merged preserving existing spool
   entries; a corrupt/invalid existing spool is left untouched and warned.
   OpenCode SQLite reads use `mode=ro` and a read-only connection (verified not
   to modify the database); Copilot session/workspace reads and capture-side

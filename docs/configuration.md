@@ -210,8 +210,12 @@ canonical settings table and do not use environment overrides):
   session prompts, `*.orphaned-*` backup transcripts are skipped, symlinks are
   not followed, each session file is capped at 64 MiB and the scan at 2,000
   files. Human-typed user prompts are captured; tool results, assistant
-  records, sidechain/subagent prompts, meta/compaction/warmup/slash-command and
-  `!` shell records are excluded. For Remote-SSH/dev-container mounts or tests,
+  records, sidechain/subagent prompts, meta/compaction/warmup-sentinel/
+  slash-command and shell-looking `!` records are excluded (near-miss human
+  prompts such as "Warmup the cache…" or "!important: …" are kept). Malformed
+  JSONL/prompt-bearing transcript structure fails loud value-free (safe
+  session label/count only); exclusion-flagged malformed records do not fail
+  the session. For Remote-SSH/dev-container mounts or tests,
   set the local per-clone git config key
   `git config --local --add promptpacket.claudecodeUserDataDir <dir>` where
   `<dir>` is the Claude config directory containing `projects/` (or a
@@ -504,7 +508,7 @@ Fixed non-configurable constants (not behavior settings) audited from the code:
 | Capture reasoning raw suffix bound (positive tail) | `max(2*reasoningTailLength+512, 1024)` runes | `internal/capture/mapper.go` | Bounds commit-path redaction work on megabyte-scale full reasoning; stored `reasoningTail` remains redacted-then-truncated and never stores raw reasoning. Residual: a very long secret straddling the raw-suffix cut could evade a prefix-anchored rule in the retained tail (margin ≥ `N+512` runes for large `N`); see the `reasoningTailLength` note above. |
 | Capture local read bounds | Copilot session file 32 MiB; Copilot CLI `session-state` events file 64 MiB; Claude Code session JSONL file 64 MiB and 2,000-file scan cap (doctor header metadata 256 KiB); `workspace.json` 1 MiB; `.code-workspace` 4 MiB; pending spool 32 MiB; watermark 16 MiB; SQLite busy timeout 1s | `internal/capture/copilot_format.go`, `internal/capture/copilot_events.go`, `internal/capture/claudecode.go`, `internal/capture/copilot_workspace.go`, `internal/capture/pending.go`, `internal/capture/watermark.go`, `internal/capture/opencode.go` | Bounds commit-path local reads/SQLite waits; oversized files are skipped with value-free warnings where applicable (oversized/absent Copilot CLI events omit only the optional reasoning tail). Not behavior tuning. |
 | Capture path locality and symlink rejection | Windows UNC/device namespace paths rejected (`\\...`, `//...`, `\\?\...`, `\\.\...`); Claude Code symlinked project/session entries are skipped | `internal/capture/provider_util.go`, `internal/capture/path.go`, `internal/capture/claudecode.go` | Prevents filesystem access to network shares/devices on the commit path and symlink escapes outside a projects root; local drive paths only. |
-| Capture pending/watermark durability | temp file + fsync + atomic rename | `internal/capture/watermark.go` | Durability ordering: pending spool write completes before the per-clone watermark advances. |
+| Capture pending/watermark durability | temp file + fsync + atomic rename | `internal/capture/watermark.go`, `internal/capture/capture.go` | Durability ordering: when new entries are written the pending spool write completes before the per-clone watermark advances; a zero-entry sync persists only changed provider cursor/identity state with no pending write (ADR 0005 2026-12-29 amendment), and unchanged state leaves the watermark byte-identical. |
 | Git child pipe wait guards | `commandWaitDelay = 250ms`, `orgFetchWaitDelay = 2s` | `internal/gitutil/git.go`, `internal/rulelayers/org.go` | Bounded `WaitDelay` after a cancelled/killed git child so inherited pipes cannot hang; cleanup safety after the configurable hook/fetch timeout fires. |
 | Org fetch pin syntax / integrity | full 40-char lowercase commit SHA, `sha256:<64 hex>`, strict pointer fields | `internal/rulelayers/org.go` | Pin integrity and credential-free config; fixed security format. |
 | Visibility API response limit | 1 MiB (`io.LimitReader`) | `internal/setup/visibility.go` | Bounded HTTP response memory; timeout is the configurable `visibilityCheckTimeoutSeconds` setting. |

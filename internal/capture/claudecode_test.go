@@ -3,6 +3,7 @@ package capture
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Spoonsk/promptpacket/internal/gitutil"
 )
@@ -26,6 +28,7 @@ func initClaudeCaptureRepoAt(t *testing.T, dir string) (gitutil.Repo, string, st
 	}
 	common := filepath.Join(dir, ".git")
 	pending := filepath.Join(common, "promptpacket", "pending.json")
+	isolateClaudeTestDiscovery(t)
 	return gitutil.Repo{Root: dir, GitDir: common}, common, pending
 }
 
@@ -686,7 +689,7 @@ func TestClaudeCodeDoctorInspectReadOnlyValueFreeAndAhead(t *testing.T) {
 	}
 }
 
-func TestClaudeCodeOversizedUnreadableAndSymlinkSkipped(t *testing.T) {
+func TestClaudeCodeOversizedSessionFileSkipped(t *testing.T) {
 	repo, common, pending := newCaptureRepo(t)
 	configDir := emptyClaudeUserDataDir(t)
 	projectDir := encodeClaudeProjectDirName(normalizeAbs(repo.Root))
@@ -705,20 +708,10 @@ func TestClaudeCodeOversizedUnreadableAndSymlinkSkipped(t *testing.T) {
 	if err := big.Close(); err != nil {
 		t.Fatal(err)
 	}
-	// A symlinked session file (when creation is permitted on this host) must
-	// not be followed.
-	outside := filepath.Join(t.TempDir(), "outside.jsonl")
-	if err := os.WriteFile(outside, []byte(`{"type":"user","uuid":"sym","sessionId":"sym","timestamp":"2026-12-29T01:00:00Z","cwd":`+mustJSON(t, repo.Root)+`,"message":{"role":"user","content":"SYMLINK-ESCAPE"}}`+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	symPath := claudeSessionPath(configDir, projectDir, "symlinked-session")
-	if err := os.Symlink(outside, symPath); err == nil {
-		defer os.Remove(symPath)
-	}
 	opts := claudeTestOptions(t, repo, common, pending, configDir)
 	res, err := Sync(context.Background(), opts)
 	if err != nil {
-		t.Fatalf("Sync oversized/symlink: %v warnings=%v", err, res.Warnings)
+		t.Fatalf("Sync oversized: %v warnings=%v", err, res.Warnings)
 	}
 	if res.CapturedEntries != 0 {
 		t.Errorf("captured = %d, want 0; warnings=%v", res.CapturedEntries, res.Warnings)
@@ -727,8 +720,56 @@ func TestClaudeCodeOversizedUnreadableAndSymlinkSkipped(t *testing.T) {
 	if !strings.Contains(joined, "oversized session file") || !strings.Contains(joined, "missing log for that session") {
 		t.Errorf("oversized warning missing: %q", joined)
 	}
-	if strings.Contains(joined, "SYMLINK-ESCAPE") {
-		t.Errorf("warning leaked symlink prompt: %q", joined)
+}
+
+func TestClaudeCodeSymlinkSessionFileAndProjectDirSkipped(t *testing.T) {
+	repo, common, pending := newCaptureRepo(t)
+	configDir := emptyClaudeUserDataDir(t)
+	projectDir := encodeClaudeProjectDirName(normalizeAbs(repo.Root))
+	outside := t.TempDir()
+
+	outsideFile := filepath.Join(outside, "outside.jsonl")
+	if err := os.WriteFile(outsideFile, []byte(`{"type":"user","uuid":"sym","sessionId":"sym","timestamp":"2026-12-29T01:00:00Z","cwd":`+mustJSON(t, repo.Root)+`,"message":{"role":"user","content":"SYMLINK-FILE-ESCAPE"}}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	symFile := claudeSessionPath(configDir, projectDir, "symlinked-session")
+	if err := os.MkdirAll(filepath.Dir(symFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideFile, symFile); err != nil {
+		t.Skipf("symlinked session file fixture unavailable on this host: %v", err)
+	}
+	defer os.Remove(symFile)
+
+	outsideProject := filepath.Join(outside, "outside-project")
+	writeClaudeJSONL(t, filepath.Join(outsideProject, "symlinked-project-session.jsonl"), []map[string]any{
+		claudeUserRecord("sym-project", repo.Root, "symp1", "2026-12-29T01:01:00Z", "SYMLINK-PROJECT-ESCAPE", nil),
+	})
+	linkProject := filepath.Join(configDir, claudeProjectsDirName, "symlinked-project-dir")
+	if err := os.Symlink(outsideProject, linkProject); err != nil {
+		t.Skipf("symlinked project directory fixture unavailable on this host: %v", err)
+	}
+	defer os.Remove(linkProject)
+
+	opts := claudeTestOptions(t, repo, common, pending, configDir)
+	res, err := Sync(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("Sync symlinks: %v warnings=%v", err, res.Warnings)
+	}
+	if res.CapturedEntries != 0 {
+		t.Errorf("captured = %d, want 0; warnings=%v", res.CapturedEntries, res.Warnings)
+	}
+	joined := strings.Join(res.Warnings, "\n")
+	if !strings.Contains(joined, "skipped symlinked Claude Code session entry") {
+		t.Errorf("symlink warning missing: %q", joined)
+	}
+	for _, leaked := range []string{"SYMLINK-FILE-ESCAPE", "SYMLINK-PROJECT-ESCAPE"} {
+		if strings.Contains(joined, leaked) {
+			t.Errorf("warning leaked symlink prompt: %q", joined)
+		}
+	}
+	if _, statErr := os.Stat(pending); !os.IsNotExist(statErr) {
+		t.Errorf("symlinked prompts wrote pending spool: err=%v", statErr)
 	}
 }
 
@@ -798,6 +839,460 @@ func TestClaudeCodeLayoutEncodingAndNestedOrphanChecks(t *testing.T) {
 	for _, e := range entries {
 		if strings.Contains(e.Prompt, "NOT-PROMPT") {
 			t.Errorf("non-main transcript leaked prompt: %q", e.Prompt)
+		}
+	}
+}
+
+func claudeClassifiedUserRecord(sessionID, cwd, uuid, ts string, content any, extra map[string]any) map[string]any {
+	rec := map[string]any{
+		"type":        "user",
+		"uuid":        uuid,
+		"sessionId":   sessionID,
+		"timestamp":   ts,
+		"cwd":         cwd,
+		"isSidechain": false,
+		"message":     map[string]any{"role": "user", "content": content},
+	}
+	for k, v := range extra {
+		rec[k] = v
+	}
+	return rec
+}
+
+func TestClaudeCodeTimestampOrderingChronologicalMixedPrecisionAndOffsets(t *testing.T) {
+	repo, common, pending := newCaptureRepo(t)
+	configDir := emptyClaudeUserDataDir(t)
+	sessionID := "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+	projectDir := encodeClaudeProjectDirName(normalizeAbs(repo.Root))
+	path := claudeSessionPath(configDir, projectDir, sessionID)
+	// pA is later in the file and raw-lexicographically later ("02:00..."),
+	// but chronologically earlier (00:00Z via +02:00). The assistant following
+	// pB at "...:00.500Z" is raw-lexicographically earlier than pB's "...:00Z"
+	// ("." < "Z"); it must still sort after pB.
+	writeClaudeJSONL(t, path, []map[string]any{
+		claudeUserRecord(sessionID, repo.Root, "pB", "2026-12-29T01:00:00Z", "Prompt B", nil),
+		claudeAssistantRecord(sessionID, repo.Root, "aB", "2026-12-29T01:00:00.500Z",
+			"claude-sonnet-4-5-20250929", "msg_b",
+			[]any{map[string]any{"type": "tool_use", "id": "tb", "name": "Edit", "input": map[string]any{"file_path": filepath.Join(repo.Root, "src", "b.go")}}},
+			nil, nil),
+		claudeUserRecord(sessionID, repo.Root, "pA", "2026-12-29T02:00:00+02:00", "Prompt A", nil),
+	})
+	opts := claudeTestOptions(t, repo, common, pending, configDir)
+	res, err := Sync(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("Sync timestamp ordering: %v warnings=%v", err, res.Warnings)
+	}
+	if res.CapturedEntries != 2 {
+		t.Fatalf("captured = %d, want 2; warnings=%v", res.CapturedEntries, res.Warnings)
+	}
+	entries := readPendingEntries(t, pending)
+	byID := map[string]int{}
+	for i, e := range entries {
+		byID[e.EntryID] = i
+	}
+	pa, okA := byID["pA"]
+	pb, okB := byID["pB"]
+	if !okA || !okB {
+		t.Fatalf("entry ids = %v", byID)
+	}
+	if entries[pa].Sequence != 1 || entries[pb].Sequence != 2 {
+		t.Errorf("chronological sequences = pA %d / pB %d, want 1/2", entries[pa].Sequence, entries[pb].Sequence)
+	}
+	if entries[pa].Timestamp != "2026-12-29T00:00:00.000Z" || entries[pb].Timestamp != "2026-12-29T01:00:00.000Z" {
+		t.Errorf("UTC timestamps = pA %q / pB %q", entries[pa].Timestamp, entries[pb].Timestamp)
+	}
+	if entries[pb].Model.RawID != "claude-sonnet-4-5-20250929" {
+		t.Errorf("pB did not receive following assistant model: %+v", entries[pb].Model)
+	}
+	if len(entries[pb].FilesChanged) != 1 || entries[pb].FilesChanged[0] != "src/b.go" {
+		t.Errorf("pB filesChanged = %v, want [src/b.go]", entries[pb].FilesChanged)
+	}
+}
+
+func TestClaudeCodeIncrementalMultiRootEvidenceParity(t *testing.T) {
+	repo, common, pending := newCaptureRepo(t)
+	configDir := emptyClaudeUserDataDir(t)
+	sessionID := "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+	projectDir := encodeClaudeProjectDirName(normalizeAbs(repo.Root))
+	path := claudeSessionPath(configDir, projectDir, sessionID)
+	outside := t.TempDir()
+	writeClaudeJSONL(t, path, []map[string]any{
+		claudeUserRecord(sessionID, repo.Root, "m1", "2026-12-29T01:00:00Z", "Prompt one touches repo and sibling", nil),
+		claudeAssistantRecord(sessionID, repo.Root, "ma1", "2026-12-29T01:00:01Z", "claude-sonnet-4-5", "mm1", []any{
+			map[string]any{"type": "tool_use", "id": "t1", "name": "Edit", "input": map[string]any{"file_path": filepath.Join(repo.Root, "src", "a.go")}},
+			map[string]any{"type": "tool_use", "id": "t2", "name": "Edit", "input": map[string]any{"file_path": filepath.Join(outside, "b.go")}},
+		}, nil, nil),
+	})
+	opts := claudeTestOptions(t, repo, common, pending, configDir)
+	res1, err := Sync(context.Background(), opts)
+	if err != nil || res1.CapturedEntries != 1 {
+		t.Fatalf("first sync captured=%d err=%v warnings=%v", res1.CapturedEntries, err, res1.Warnings)
+	}
+	appendClaudeJSONL(t, path, []map[string]any{
+		claudeUserRecord(sessionID, repo.Root, "m2", "2026-12-29T01:01:00Z", "Prompt two has no tool evidence yet", nil),
+		claudeAssistantRecord(sessionID, repo.Root, "ma2", "2026-12-29T01:01:01Z", "claude-sonnet-4-5", "mm2", []any{
+			map[string]any{"type": "text", "text": "answer without paths"},
+		}, nil, nil),
+	})
+	// Full scan/backfill parity: session-wide evidence from prompt one keeps
+	// Direct=false, so prompt two without evidence is skipped.
+	scanOpts := claudeTestOptions(t, repo, common, filepath.Join(t.TempDir(), "pending-scan.json"), configDir)
+	scan, err := FullScan(context.Background(), scanOpts)
+	if err != nil {
+		t.Fatalf("FullScan parity: %v warnings=%v", err, scan.Result.Warnings)
+	}
+	if len(scan.Entries) != 1 || scan.Entries[0].EntryID != "m1" {
+		t.Fatalf("FullScan entries = %+v, want only m1", scan.Entries)
+	}
+	// Incremental hook: prompt one is already captured/dropped from emitted
+	// records; session-wide evidence from all parsed records must still keep
+	// Direct=false so prompt two is skipped identically.
+	incrementalPending := filepath.Join(t.TempDir(), "pending-incremental.json")
+	opts.PendingPath = incrementalPending
+	res2, err := Sync(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("incremental multi-root sync: %v warnings=%v", err, res2.Warnings)
+	}
+	if res2.CapturedEntries != 0 {
+		t.Errorf("incremental captured = %d, want 0 (evidence from earlier prompt must keep multi-root targeting)", res2.CapturedEntries)
+	}
+	if _, statErr := os.Stat(incrementalPending); !os.IsNotExist(statErr) {
+		t.Errorf("incremental multi-root sync wrote pending spool for skipped prompt: err=%v", statErr)
+	}
+}
+
+func TestClaudeCodeAssistantOnlyAppendPersistsStateWithoutPendingWrite(t *testing.T) {
+	repo, common, pending := newCaptureRepo(t)
+	configDir := emptyClaudeUserDataDir(t)
+	sessionID := "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+	projectDir := encodeClaudeProjectDirName(normalizeAbs(repo.Root))
+	path := claudeSessionPath(configDir, projectDir, sessionID)
+	writeClaudeJSONL(t, path, []map[string]any{
+		claudeUserRecord(sessionID, repo.Root, "s1", "2026-12-29T01:00:00Z", "Initial prompt", nil),
+	})
+	opts := claudeTestOptions(t, repo, common, pending, configDir)
+	res1, err := Sync(context.Background(), opts)
+	if err != nil || res1.CapturedEntries != 1 || !res1.WatermarkUpdated {
+		t.Fatalf("initial sync = %+v err=%v warnings=%v", res1, err, res1.Warnings)
+	}
+	wmBefore, err := os.ReadFile(WatermarkPath(common))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Append only assistant/tool records: no new human prompt, but the file
+	// identity and conversation cursor must still persist without touching the
+	// pending spool.
+	appendClaudeJSONL(t, path, []map[string]any{
+		claudeAssistantRecord(sessionID, repo.Root, "sa1", "2026-12-29T01:00:01Z", "claude-sonnet-4-5", "sm1", []any{
+			map[string]any{"type": "thinking", "thinking": "assistant-only appended reasoning"},
+			map[string]any{"type": "tool_use", "id": "st1", "name": "Edit", "input": map[string]any{"file_path": filepath.Join(repo.Root, "src", "late.go")}},
+		}, nil, nil),
+	})
+	noWritePending := filepath.Join(t.TempDir(), "pending-assistant-only.json")
+	opts.PendingPath = noWritePending
+	// Dry-run must not persist provider state either.
+	dry := opts
+	dry.DryRun = true
+	dryRes, err := Sync(context.Background(), dry)
+	if err != nil {
+		t.Fatalf("dry assistant-only sync: %v", err)
+	}
+	if dryRes.CapturedEntries != 0 || dryRes.WatermarkUpdated {
+		t.Errorf("dry-run assistant-only sync = %+v", dryRes)
+	}
+	if wmAfterDry, _ := os.ReadFile(WatermarkPath(common)); string(wmAfterDry) != string(wmBefore) {
+		t.Errorf("dry-run rewrote watermark on assistant-only append")
+	}
+	// Real run persists cursor/provider state with no pending write.
+	res2, err := Sync(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("assistant-only sync: %v warnings=%v", err, res2.Warnings)
+	}
+	if res2.CapturedEntries != 0 || res2.PendingWritten || !res2.WatermarkUpdated {
+		t.Errorf("assistant-only sync result = %+v, want 0 entries, no pending write, watermark updated", res2)
+	}
+	if _, statErr := os.Stat(noWritePending); !os.IsNotExist(statErr) {
+		t.Errorf("assistant-only sync wrote pending spool: err=%v", statErr)
+	}
+	wmAfter, err := os.ReadFile(WatermarkPath(common))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(wmAfter) == string(wmBefore) {
+		t.Errorf("assistant-only append did not persist cursor/provider state")
+	}
+	wm, _, wmErr := LoadWatermark(common)
+	if wmErr != nil {
+		t.Fatalf("load watermark: %v", wmErr)
+	}
+	st := wm.Conversations[SourceClaudeCode+"/"+sessionID]
+	var cursor claudecodeCursor
+	if json.Unmarshal(st.Cursor, &cursor) != nil || len(cursor.Files) != 1 || cursor.Files[0].Size != fileSize(t, path) {
+		t.Errorf("cursor not updated to appended file stamp: %+v", st)
+	}
+	if !strings.Contains(string(wm.Providers[SourceClaudeCode]), fmt.Sprintf("%d", fileSize(t, path))) {
+		t.Errorf("provider state file identity not updated: %s", wm.Providers[SourceClaudeCode])
+	}
+	// Unchanged follow-up skips via state and leaves the watermark byte-identical.
+	wmBefore2 := append([]byte(nil), wmAfter...)
+	res3, err := Sync(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("unchanged sync after assistant-only append: %v warnings=%v", err, res3.Warnings)
+	}
+	if res3.CapturedEntries != 0 || res3.WatermarkUpdated {
+		t.Errorf("unchanged sync after state persist = %+v", res3)
+	}
+	info := providerInfoBySource(res3.Providers, SourceClaudeCode)
+	if !info.CachedSkip || info.ScannedCount != 0 {
+		t.Errorf("unchanged sync should CachedSkip after persisted state: %+v", info)
+	}
+	if wmAfter2, _ := os.ReadFile(WatermarkPath(common)); string(wmAfter2) != string(wmBefore2) {
+		t.Errorf("unchanged sync rewrote watermark after persisted state")
+	}
+}
+
+func fileSize(t *testing.T, path string) int64 {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info.Size()
+}
+
+func TestClaudeCodeNonHumanOriginClosesPendingPrompt(t *testing.T) {
+	repo, common, pending := newCaptureRepo(t)
+	configDir := emptyClaudeUserDataDir(t)
+	sessionID := "ffffffff-ffff-4fff-8fff-ffffffffffff"
+	projectDir := encodeClaudeProjectDirName(normalizeAbs(repo.Root))
+	path := claudeSessionPath(configDir, projectDir, sessionID)
+	writeClaudeJSONL(t, path, []map[string]any{
+		claudeUserRecord(sessionID, repo.Root, "o1", "2026-12-29T01:00:00Z", "First prompt", nil),
+		claudeAssistantRecord(sessionID, repo.Root, "oa1", "2026-12-29T01:00:01Z", "claude-sonnet-4-5", "om1", []any{
+			map[string]any{"type": "tool_use", "id": "ot1", "name": "Edit", "input": map[string]any{"file_path": filepath.Join(repo.Root, "src", "a.go")}},
+		}, map[string]any{"input_tokens": 5}, nil),
+		claudeClassifiedUserRecord(sessionID, repo.Root, "oext1", "2026-12-29T01:00:02Z", "runtime note", map[string]any{"origin": map[string]any{"kind": "auto-continuation"}}),
+		claudeAssistantRecord(sessionID, repo.Root, "oa2", "2026-12-29T01:00:03Z", "claude-opus-4-1", "om2", []any{
+			map[string]any{"type": "tool_use", "id": "ot2", "name": "Edit", "input": map[string]any{"file_path": filepath.Join(repo.Root, "src", "leaked.go")}},
+		}, map[string]any{"input_tokens": 999}, nil),
+		claudeUserRecord(sessionID, repo.Root, "o2", "2026-12-29T01:01:00Z", "Second prompt", nil),
+		claudeAssistantRecord(sessionID, repo.Root, "oa3", "2026-12-29T01:01:01Z", "claude-sonnet-4-5", "om3", []any{
+			map[string]any{"type": "tool_use", "id": "ot3", "name": "Edit", "input": map[string]any{"file_path": filepath.Join(repo.Root, "src", "c.go")}},
+		}, map[string]any{"input_tokens": 7}, nil),
+		claudeClassifiedUserRecord(sessionID, repo.Root, "otext2", "2026-12-29T01:01:02Z", "task note", map[string]any{"turnOrigin": "task_notification"}),
+		claudeAssistantRecord(sessionID, repo.Root, "oa4", "2026-12-29T01:01:03Z", "claude-opus-4-1", "om4", []any{
+			map[string]any{"type": "tool_use", "id": "ot4", "name": "Edit", "input": map[string]any{"file_path": filepath.Join(repo.Root, "src", "leaked2.go")}},
+		}, map[string]any{"input_tokens": 888}, nil),
+	})
+	opts := claudeTestOptions(t, repo, common, pending, configDir)
+	res, err := Sync(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("Sync non-human origin: %v warnings=%v", err, res.Warnings)
+	}
+	if res.CapturedEntries != 2 {
+		t.Fatalf("captured = %d, want 2; warnings=%v", res.CapturedEntries, res.Warnings)
+	}
+	entries := readPendingEntries(t, pending)
+	byID := map[string]int{}
+	for i, e := range entries {
+		byID[e.EntryID] = i
+	}
+	for id, wantFile := range map[string]string{"o1": "src/a.go", "o2": "src/c.go"} {
+		idx, ok := byID[id]
+		if !ok {
+			t.Fatalf("missing entry %s; entries=%+v", id, entries)
+		}
+		e := entries[idx]
+		if e.Model.RawID != "claude-sonnet-4-5" {
+			t.Errorf("%s model = %+v, want claude-sonnet-4-5 (later assistant after non-human record must not attach)", id, e.Model)
+		}
+		if len(e.MessageModels) != 0 {
+			t.Errorf("%s messageModels = %+v, want absent", id, e.MessageModels)
+		}
+		if len(e.FilesChanged) != 1 || e.FilesChanged[0] != wantFile {
+			t.Errorf("%s filesChanged = %v, want [%s]", id, e.FilesChanged, wantFile)
+		}
+		if e.Usage == nil || e.Usage.InputTokens == nil || (*e.Usage.InputTokens != 5 && *e.Usage.InputTokens != 7) {
+			t.Errorf("%s usage = %+v, want original assistant usage only", id, e.Usage)
+		}
+	}
+	for _, e := range entries {
+		for _, f := range e.FilesChanged {
+			if strings.Contains(f, "leaked") {
+				t.Errorf("post-boundary assistant evidence leaked into prompt: %v", e.FilesChanged)
+			}
+		}
+		if e.Usage != nil && e.Usage.InputTokens != nil && (*e.Usage.InputTokens == 999 || *e.Usage.InputTokens == 888) {
+			t.Errorf("post-boundary assistant usage leaked into prompt: %d", *e.Usage.InputTokens)
+		}
+	}
+}
+
+func TestClaudeCodeClassifierNearMissHumanPrompts(t *testing.T) {
+	cases := []struct {
+		text string
+		skip bool
+	}{
+		{"Warmup the cache before running tests", false},
+		{"Warmup", true},
+		{"Warmup message from harness", true},
+		{"Warmup prompt for setup", true},
+		{"!important: please fix the login flow", false},
+		{"! Urgent change needed", false},
+		{"!hello there", false},
+		{"!echo hi", true},
+		{"!git status", true},
+		{"!./scripts/test.sh", true},
+		{"!FOO=bar command", true},
+		{"!make test", true},
+		{"<bash-input>ls</bash-input>", true},
+	}
+	for _, tc := range cases {
+		_, _, skip := classifyClaudeUserText(tc.text)
+		if skip != tc.skip {
+			t.Errorf("classifyClaudeUserText(%q) skip=%v, want %v", tc.text, skip, tc.skip)
+		}
+	}
+	// End-to-end near-miss prompts are captured as human prompts.
+	repo, common, pending := newCaptureRepo(t)
+	configDir := emptyClaudeUserDataDir(t)
+	sessionID := "12121212-1212-4212-8212-121212121212"
+	projectDir := encodeClaudeProjectDirName(normalizeAbs(repo.Root))
+	writeClaudeJSONL(t, claudeSessionPath(configDir, projectDir, sessionID), []map[string]any{
+		claudeUserRecord(sessionID, repo.Root, "n1", "2026-12-29T01:00:00Z", "Warmup the cache before running tests", nil),
+		claudeUserRecord(sessionID, repo.Root, "n2", "2026-12-29T01:00:01Z", "!important: please fix the login flow", nil),
+	})
+	opts := claudeTestOptions(t, repo, common, pending, configDir)
+	res, err := Sync(context.Background(), opts)
+	if err != nil || res.CapturedEntries != 2 {
+		t.Fatalf("near-miss sync captured=%d err=%v warnings=%v", res.CapturedEntries, err, res.Warnings)
+	}
+	entries := readPendingEntries(t, pending)
+	got := map[string]bool{}
+	for _, e := range entries {
+		got[e.EntryID] = true
+	}
+	if !got["n1"] || !got["n2"] {
+		t.Errorf("near-miss human prompts not captured: %+v", entries)
+	}
+}
+
+func TestClaudeCodeMalformedExcludedRecordsDoNotFailSession(t *testing.T) {
+	repo, common, pending := newCaptureRepo(t)
+	configDir := emptyClaudeUserDataDir(t)
+	sessionID := "13131313-1313-4313-8313-131313131313"
+	projectDir := encodeClaudeProjectDirName(normalizeAbs(repo.Root))
+	path := claudeSessionPath(configDir, projectDir, sessionID)
+	base := func(typ, uuid, ts string) map[string]any {
+		return map[string]any{"type": typ, "uuid": uuid, "sessionId": sessionID, "timestamp": ts, "cwd": repo.Root}
+	}
+	records := []map[string]any{
+		claudeUserRecord(sessionID, repo.Root, "me1", "2026-12-29T01:00:00Z", "Valid prompt one", nil),
+		claudeAssistantRecord(sessionID, repo.Root, "mea1", "2026-12-29T01:00:01Z", "claude-sonnet-4-5", "mem1", []any{map[string]any{"type": "text", "text": "ok"}}, nil, nil),
+		func() map[string]any {
+			r := base("user", "mmeta", "2026-12-29T01:00:02Z")
+			r["isMeta"] = true
+			r["message"] = map[string]any{"role": "user", "content": 123}
+			return r
+		}(),
+		func() map[string]any {
+			r := base("user", "mside", "2026-12-29T01:00:03Z")
+			r["isSidechain"] = true
+			r["message"] = map[string]any{"role": "user", "content": map[string]any{"bad": true}}
+			return r
+		}(),
+		func() map[string]any {
+			r := base("user", "mcompact", "2026-12-29T01:00:04Z")
+			r["isCompactSummary"] = true
+			r["message"] = map[string]any{"role": "user", "content": 123}
+			return r
+		}(),
+		func() map[string]any {
+			r := base("user", "mapi", "2026-12-29T01:00:05Z")
+			r["isApiErrorMessage"] = true
+			return r
+		}(),
+		func() map[string]any {
+			r := base("user", "morigin", "2026-12-29T01:00:06Z")
+			r["origin"] = map[string]any{"kind": "task-notification"}
+			r["message"] = map[string]any{"role": "user", "content": 123}
+			return r
+		}(),
+		func() map[string]any {
+			r := base("user", "mturn", "2026-12-29T01:00:07Z")
+			r["turnOrigin"] = "task_notification"
+			r["message"] = map[string]any{"role": "user", "content": 123}
+			return r
+		}(),
+		func() map[string]any {
+			r := base("assistant", "maside", "2026-12-29T01:00:08Z")
+			r["isSidechain"] = true
+			r["message"] = map[string]any{"role": "assistant", "model": "claude-opus", "content": 123}
+			return r
+		}(),
+		func() map[string]any {
+			r := base("assistant", "mameta", "2026-12-29T01:00:09Z")
+			r["isMeta"] = true
+			return r
+		}(),
+		func() map[string]any {
+			r := base("assistant", "maapi", "2026-12-29T01:00:10Z")
+			r["isApiErrorMessage"] = true
+			r["message"] = map[string]any{"role": "assistant", "content": 123}
+			return r
+		}(),
+		func() map[string]any {
+			r := base("assistant", "masynth", "2026-12-29T01:00:11Z")
+			r["message"] = map[string]any{"role": "assistant", "model": "<synthetic>", "content": 123}
+			return r
+		}(),
+		claudeUserRecord(sessionID, repo.Root, "me2", "2026-12-29T01:01:00Z", "Valid prompt two", nil),
+		claudeAssistantRecord(sessionID, repo.Root, "mea2", "2026-12-29T01:01:01Z", "claude-sonnet-4-5", "mem2", []any{map[string]any{"type": "text", "text": "ok"}}, nil, nil),
+	}
+	writeClaudeJSONL(t, path, records)
+	opts := claudeTestOptions(t, repo, common, pending, configDir)
+	res, err := Sync(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("Sync malformed excluded records: %v warnings=%v", err, res.Warnings)
+	}
+	if res.CapturedEntries != 2 {
+		t.Fatalf("captured = %d, want 2 valid prompts; warnings=%v", res.CapturedEntries, res.Warnings)
+	}
+	if joined := strings.Join(res.Warnings, "\n"); strings.Contains(joined, "malformed") {
+		t.Errorf("malformed excluded records failed loud: %q", joined)
+	}
+	entries := readPendingEntries(t, pending)
+	if len(entries) != 2 || entries[0].EntryID != "me1" || entries[1].EntryID != "me2" {
+		t.Errorf("entries = %+v", entries)
+	}
+}
+
+func TestClaudeSafeSessionLabelRunesAndCharset(t *testing.T) {
+	uuid := "11111111-2222-4333-8444-555555555555"
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{uuid, uuid},
+		{"safe-id_1.v2", "safe-id_1.v2"},
+		{"a/b", "(unnamed session)"},
+		{`a\b`, "(unnamed session)"},
+		{"has space", "(unnamed session)"},
+		{"colon:id", "(unnamed session)"},
+		{"", "(unnamed session)"},
+		{".", "(unnamed session)"},
+		{"..", "(unnamed session)"},
+		{strings.Repeat("é", 130), "(unnamed session)"},
+		{"good\xffbad", "(unnamed session)"},
+		{strings.Repeat("a", 130), strings.Repeat("a", 128)},
+	}
+	for _, tc := range cases {
+		got := claudeSafeSessionLabel(tc.in)
+		if got != tc.want {
+			t.Errorf("claudeSafeSessionLabel(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+		if !utf8.ValidString(got) {
+			t.Errorf("claudeSafeSessionLabel(%q) produced invalid UTF-8", tc.in)
 		}
 	}
 }

@@ -738,30 +738,43 @@ sessions in issue #50 (details in
   with string or text-block content, excluding tool-result envelopes
   (`tool_result` blocks), sidechain/subagent records (`isSidechain`, classified
   orchestrator and excluded), `isMeta` injected records, `isCompactSummary`
-  compaction summaries, warmup/slash-command/local-command/task-notification/
-  hook/injected-system-reminder messages, `!` shell commands (`<bash-input>`/
-  `<bash-stdout>`/`<bash-stderr>` or leading `!`) and attachment-only records;
-  captured entries carry `promptOrigin: "human"`. Unknown record and content
+  compaction summaries, narrow warmup-sentinel/slash-command/local-command/
+  task-notification/hook/injected-system-reminder messages, shell `!` commands
+  (`<bash-input>`/`<bash-stdout>`/`<bash-stderr>` or shell-looking `!`
+  commands; near-miss `!important: …` human prompts are kept) and
+  attachment-only records; captured entries carry `promptOrigin: "human"`.
+  Non-human origin/turnOrigin user records excluded mid-turn close the open
+  prompt turn so later assistant model/usage/evidence cannot attach to the
+  prior human prompt. Unknown record and content
   block types are ignored forward-compatibly; malformed JSONL lines or
-  malformed required `user`/`assistant` structure fail loud value-free (session
-  label/count only) and skip that session's prompts rather than silently
-  dropping them. Assistant `message.model` gives the primary model (first
+  malformed required prompt-bearing/attributable `user`/`assistant` structure
+  fail loud value-free (safe identifier-charset session label/count only) and
+  skip that session's prompts rather than silently dropping them;
+  exclusion-flagged (meta/sidechain/compact/API-error/non-human-origin/
+  synthetic) records skip strict content validation. Assistant `message.model` gives the primary model (first
   responding model) and distinct models in the response populate
   `messageModels`. Decoded `type:"thinking"` blocks supply the optional
   reasoning tail after redact-then-truncate in the shared mapper; empty/
   signed-only/`redacted_thinking` opaque blocks are omitted, duplicate thinking
   text is deduped, and full/raw reasoning is never stored. Assistant
   `tool_use` write/edit tools supply `filesChanged` and all path/shell inputs
-  supply path hints; relative paths resolve from the record `cwd`.
+  supply path hints; relative paths resolve from the record `cwd`; session-wide
+  evidence accumulates all parsed attributable assistant tool paths (including
+  already-captured prompts/orphan tool records) so incremental and full/backfill
+  multi-root targeting match.
   `message.usage` maps the four Claude token fields to `inputTokens`/
   `outputTokens`/`cacheWriteTokens` (`cache_creation_input_tokens`)/
   `cacheReadTokens` (`cache_read_input_tokens`), deduping repeated assistant
   records by `message.id`. `sequence` is the 1-based human-prompt ordinal in
-  timestamp/append order and `entryId` is the native prompt record `uuid`
-  (fallback `session#sequence`); duplicate records by `uuid` keep the earliest.
+  parsed-chronological timestamp (RFC 3339 `time.Time`, mixed precision/offsets
+  ordered correctly, file/append-line tiebreak) and `entryId` is the native
+  prompt record `uuid` (fallback `session#sequence`); duplicate records by
+  `uuid` keep the earliest.
   Per-conversation cursors store consumed file stamps plus emitted native
   prompt ids so resumed/rewritten transcripts dedupe already-captured prompts;
-  unchanged file sets skip parsing; truncation/rotation/reset warns value-free
+  unchanged file sets skip parsing; a zero-entry sync persists changed
+  file/cursor state without a pending write (ADR 0005 2026-12-29 amendment);
+  truncation/rotation/reset warns value-free
   and reprocesses at-least-once (transport triple dedupe). Branch is never
   capture-stamped (attach-time reflog; ambiguous stays explicit `unknown`).
   **Known unknowns:** no live real-world Claude Code transcript validation was

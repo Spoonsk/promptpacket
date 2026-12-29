@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Spoonsk/promptpacket/internal/logschema"
 )
@@ -275,18 +276,34 @@ func encodeClaudeProjectDirName(p string) string {
 	return b.String()
 }
 
-func claudeSafeSessionLabel(id string) string {
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return "(unnamed session)"
+func isSafeClaudeSessionID(id string) bool {
+	if id == "" || id == "." || id == ".." || !utf8.ValidString(id) {
+		return false
 	}
-	if len(id) > 128 {
-		id = id[:128]
+	if isNonLocalWindowsPath(id) || strings.ContainsAny(id, `/\:`) || strings.ContainsRune(id, 0) {
+		return false
 	}
 	for _, r := range id {
-		if r < 0x20 || r == 0x7f || r == '/' || r == '\\' || r == ':' {
-			return "(unnamed session)"
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
+			continue
 		}
+		return false
+	}
+	return filepath.Base(id) == id
+}
+
+func claudeSafeSessionLabel(id string) string {
+	id = strings.TrimSpace(id)
+	if id == "" || !utf8.ValidString(id) {
+		return "(unnamed session)"
+	}
+	runes := []rune(id)
+	if len(runes) > 128 {
+		runes = runes[:128]
+	}
+	id = string(runes)
+	if !isSafeClaudeSessionID(id) {
+		return "(unnamed session)"
 	}
 	return id
 }
@@ -442,6 +459,8 @@ type claudeRecord struct {
 	UUID              string
 	SessionID         string
 	Timestamp         string
+	TimestampTime     time.Time
+	TimestampOK       bool
 	Cwd               string
 	IsSidechain       bool
 	IsMeta            bool
@@ -456,6 +475,14 @@ type claudeRecord struct {
 	Usage             *claudeUsageRaw
 	File              string
 	Line              int
+}
+
+func parseClaudeTimestamp(raw string) (time.Time, bool) {
+	ts, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(raw))
+	if err != nil {
+		return time.Time{}, false
+	}
+	return ts.UTC(), true
 }
 
 type claudeParsedFile struct {
@@ -544,6 +571,42 @@ func parseClaudeTranscriptFile(ctx context.Context, info claudecodeFileInfo) (cl
 		if strings.TrimSpace(detail.Cwd) != "" && parsed.SessionCwd == "" {
 			parsed.SessionCwd = strings.TrimSpace(detail.Cwd)
 		}
+		tsRaw := strings.TrimSpace(detail.Timestamp)
+		tsTime, tsOK := parseClaudeTimestamp(tsRaw)
+		originKind := ""
+		if detail.Origin != nil {
+			originKind = strings.TrimSpace(detail.Origin.Kind)
+		}
+		turnOrigin := strings.TrimSpace(detail.TurnOrigin)
+		// Exclusion-flagged user/assistant records are never prompt-bearing or
+		// attributed to a prompt, so malformed content on them must not fail the
+		// whole session; only the flags/timing needed for turn boundaries are
+		// retained. Prompt-bearing/attributable records are still validated
+		// strictly below.
+		excludedUser := typ == "user" && (detail.IsSidechain || detail.IsApiErrorMessage || detail.IsMeta || detail.IsCompactSummary ||
+			(originKind != "" && !strings.EqualFold(originKind, "human")) ||
+			(turnOrigin != "" && !strings.EqualFold(turnOrigin, "human")))
+		excludedAssistant := typ == "assistant" && (detail.IsSidechain || detail.IsApiErrorMessage || detail.IsMeta)
+		if excludedUser || excludedAssistant {
+			parsed.Records = append(parsed.Records, claudeRecord{
+				Type:              typ,
+				UUID:              strings.TrimSpace(detail.UUID),
+				SessionID:         strings.TrimSpace(detail.SessionID),
+				Timestamp:         tsRaw,
+				TimestampTime:     tsTime,
+				TimestampOK:       tsOK,
+				Cwd:               strings.TrimSpace(detail.Cwd),
+				IsSidechain:       detail.IsSidechain,
+				IsMeta:            detail.IsMeta,
+				IsCompactSummary:  detail.IsCompactSummary,
+				IsApiErrorMessage: detail.IsApiErrorMessage,
+				OriginKind:        originKind,
+				TurnOrigin:        turnOrigin,
+				File:              info.Path,
+				Line:              lineNo,
+			})
+			continue
+		}
 		if strings.TrimSpace(string(detail.Message)) == "" || strings.TrimSpace(string(detail.Message)) == "null" {
 			parsed.MalformedRecords++
 			continue
@@ -562,8 +625,9 @@ func parseClaudeTranscriptFile(ctx context.Context, info claudecodeFileInfo) (cl
 			parsed.MalformedRecords++
 			continue
 		}
+		syntheticAssistant := typ == "assistant" && strings.EqualFold(strings.TrimSpace(msg.Model), "<synthetic>")
 		var usage *claudeUsageRaw
-		if len(msg.Usage) > 0 && strings.TrimSpace(string(msg.Usage)) != "null" && strings.TrimSpace(string(msg.Usage)) != "" {
+		if !syntheticAssistant && len(msg.Usage) > 0 && strings.TrimSpace(string(msg.Usage)) != "null" && strings.TrimSpace(string(msg.Usage)) != "" {
 			if strings.TrimSpace(string(msg.Usage)) == "{}" {
 				usage = &claudeUsageRaw{}
 			} else {
@@ -575,22 +639,20 @@ func parseClaudeTranscriptFile(ctx context.Context, info claudecodeFileInfo) (cl
 				usage = &u
 			}
 		}
-		originKind := ""
-		if detail.Origin != nil {
-			originKind = strings.TrimSpace(detail.Origin.Kind)
-		}
 		rec := claudeRecord{
 			Type:              typ,
 			UUID:              strings.TrimSpace(detail.UUID),
 			SessionID:         strings.TrimSpace(detail.SessionID),
-			Timestamp:         strings.TrimSpace(detail.Timestamp),
+			Timestamp:         tsRaw,
+			TimestampTime:     tsTime,
+			TimestampOK:       tsOK,
 			Cwd:               strings.TrimSpace(detail.Cwd),
 			IsSidechain:       detail.IsSidechain,
 			IsMeta:            detail.IsMeta,
 			IsCompactSummary:  detail.IsCompactSummary,
 			IsApiErrorMessage: detail.IsApiErrorMessage,
 			OriginKind:        originKind,
-			TurnOrigin:        strings.TrimSpace(detail.TurnOrigin),
+			TurnOrigin:        turnOrigin,
 			Role:              role,
 			Content:           msg.Content,
 			Model:             strings.TrimSpace(msg.Model),
@@ -599,15 +661,17 @@ func parseClaudeTranscriptFile(ctx context.Context, info claudecodeFileInfo) (cl
 			File:              info.Path,
 			Line:              lineNo,
 		}
-		if typ == "assistant" {
-			if err := validateClaudeAssistantContent(rec.Content); err != nil {
-				parsed.MalformedRecords++
-				continue
-			}
-		} else {
-			if _, _, _, ok := claudeUserContentText(rec.Content); !ok {
-				parsed.MalformedRecords++
-				continue
+		if !syntheticAssistant {
+			if typ == "assistant" {
+				if err := validateClaudeAssistantContent(rec.Content); err != nil {
+					parsed.MalformedRecords++
+					continue
+				}
+			} else {
+				if _, _, _, ok := claudeUserContentText(rec.Content); !ok {
+					parsed.MalformedRecords++
+					continue
+				}
 			}
 		}
 		parsed.Records = append(parsed.Records, rec)
@@ -754,6 +818,51 @@ func claudeStripSystemReminders(text string) string {
 	return strings.TrimSpace(out)
 }
 
+func isClaudeWarmupSentence(lower string) bool {
+	if lower == "warmup" {
+		return true
+	}
+	for _, prefix := range []string{"warmup:", "warmup message", "warmup prompt", "warmup instruction", "warmup request", "<warmup>"} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func isClaudeShellBangCommand(text string) bool {
+	if !strings.HasPrefix(text, "!") {
+		return false
+	}
+	rest := strings.TrimSpace(text[1:])
+	if rest == "" {
+		return true
+	}
+	first := rest
+	if i := strings.IndexAny(first, " \t\r\n"); i >= 0 {
+		first = first[:i]
+	}
+	lowerFirst := strings.ToLower(first)
+	if strings.ContainsAny(first, `/\`) || strings.HasPrefix(first, "~") || strings.HasPrefix(first, ".") || strings.HasPrefix(first, "$") || strings.HasPrefix(first, "%") {
+		return true
+	}
+	if strings.Contains(first, "=") && !strings.HasPrefix(first, "=") {
+		return true
+	}
+	switch lowerFirst {
+	case "ls", "cat", "cd", "pwd", "echo", "grep", "rg", "find", "git", "npm", "yarn", "pnpm",
+		"node", "python", "python3", "go", "cargo", "make", "curl", "wget", "sed", "awk",
+		"head", "tail", "mkdir", "rm", "mv", "cp", "touch", "chmod", "docker", "kubectl",
+		"terraform", "dotnet", "java", "javac", "sh", "bash", "powershell", "pwsh", "gh",
+		"test", "env", "export", "printf", "sort", "uniq", "wc", "xargs", "tar", "zip", "unzip":
+		return true
+	}
+	if strings.ContainsAny(rest, "|><") || strings.Contains(rest, "&&") || strings.Contains(rest, "$(") {
+		return true
+	}
+	return false
+}
+
 // classifyClaudeUserText decides whether extracted user text is a human prompt
 // or a synthetic/excluded user-side record (D11).
 func classifyClaudeUserText(raw string) (prompt string, reason string, skip bool) {
@@ -768,7 +877,7 @@ func classifyClaudeUserText(raw string) (prompt string, reason string, skip bool
 	if strings.HasPrefix(text, "This session is being continued") {
 		return "", "compaction summary", true
 	}
-	if strings.HasPrefix(lower, "warmup") {
+	if isClaudeWarmupSentence(lower) {
 		return "", "warmup message", true
 	}
 	if strings.HasPrefix(lower, "caveat:") {
@@ -793,15 +902,17 @@ func classifyClaudeUserText(raw string) (prompt string, reason string, skip bool
 			return "", "synthetic/slash-command or shell record", true
 		}
 	}
-	if strings.HasPrefix(text, "!") {
+	if isClaudeShellBangCommand(text) {
 		return "", "shell command", true
 	}
 	return text, "", false
 }
 
 func claudeRecordLess(a, b claudeRecord) bool {
-	if a.Timestamp != b.Timestamp {
-		return a.Timestamp < b.Timestamp
+	if a.TimestampOK && b.TimestampOK {
+		if !a.TimestampTime.Equal(b.TimestampTime) {
+			return a.TimestampTime.Before(b.TimestampTime)
+		}
 	}
 	if a.File != b.File {
 		return a.File < b.File
@@ -865,19 +976,23 @@ func claudeRecordCwd(r claudeRecord, fallback string) string {
 	return ""
 }
 
+func (p *claudePendingPrompt) addEvidenceEntry(abs string, changed bool) {
+	if abs == "" || isNonLocalWindowsPath(abs) {
+		return
+	}
+	if !p.hintsSeen[pathKey(abs)] {
+		p.hintsSeen[pathKey(abs)] = true
+		p.hints = append(p.hints, abs)
+	}
+	if changed && !p.changedSeen[pathKey(abs)] {
+		p.changedSeen[pathKey(abs)] = true
+		p.changed = append(p.changed, abs)
+	}
+}
+
 func (p *claudePendingPrompt) addEvidence(paths []string, changed bool) {
 	for _, abs := range paths {
-		if abs == "" || isNonLocalWindowsPath(abs) {
-			continue
-		}
-		if !p.hintsSeen[pathKey(abs)] {
-			p.hintsSeen[pathKey(abs)] = true
-			p.hints = append(p.hints, abs)
-		}
-		if changed && !p.changedSeen[pathKey(abs)] {
-			p.changedSeen[pathKey(abs)] = true
-			p.changed = append(p.changed, abs)
-		}
+		p.addEvidenceEntry(abs, changed)
 	}
 }
 
@@ -962,19 +1077,106 @@ func isClaudeWriteTool(name string) bool {
 	return isWriteToolName(name)
 }
 
-func processClaudeAssistantRecord(rec claudeRecord, pending *claudePendingPrompt) (malformed bool) {
-	if pending == nil {
-		return false
-	}
+type claudeToolEvidence struct {
+	Path    string
+	Changed bool
+}
+
+type claudeAssistantExtraction struct {
+	Thinking  []string
+	Evidence  []claudeToolEvidence
+	Malformed bool
+}
+
+// extractClaudeAssistantContent parses one attributable assistant record's
+// content blocks into decoded thinking text and tool path evidence. Exclusion-
+// flagged/synthetic records yield nothing. Paths resolve relative to the
+// record cwd (or the session cwd fallback).
+func extractClaudeAssistantContent(rec claudeRecord, fallbackCwd string) claudeAssistantExtraction {
+	var out claudeAssistantExtraction
 	if rec.IsSidechain || rec.IsMeta || rec.IsApiErrorMessage {
-		return false
+		return out
 	}
 	if strings.EqualFold(rec.Model, "<synthetic>") {
-		return false
+		return out
 	}
 	trimmed := strings.TrimSpace(string(rec.Content))
-	if trimmed == "" || trimmed == "null" {
-		return false
+	if trimmed == "" || trimmed == "null" || strings.HasPrefix(trimmed, "\"") {
+		return out
+	}
+	var blocks []json.RawMessage
+	if err := json.Unmarshal(rec.Content, &blocks); err != nil {
+		out.Malformed = true
+		return out
+	}
+	cwd := claudeRecordCwd(rec, fallbackCwd)
+	for _, rawBlock := range blocks {
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(rawBlock, &obj); err != nil || obj == nil {
+			out.Malformed = true
+			return out
+		}
+		blockType := rawJSONString(obj["type"])
+		switch blockType {
+		case "thinking":
+			rawThinking, ok := obj["thinking"]
+			if !ok {
+				continue
+			}
+			var thinking string
+			if err := json.Unmarshal(rawThinking, &thinking); err != nil {
+				out.Malformed = true
+				return out
+			}
+			thinking = strings.TrimSpace(thinking)
+			if thinking != "" {
+				out.Thinking = append(out.Thinking, thinking)
+			}
+		case "tool_use":
+			name := rawJSONString(obj["name"])
+			if name == "" {
+				continue
+			}
+			var inputPaths []string
+			if rawInput, ok := obj["input"]; ok {
+				var input map[string]any
+				if err := json.Unmarshal(rawInput, &input); err == nil && input != nil {
+					for _, p := range collectClaudeToolPaths(input) {
+						if abs := resolveToolPath(cwd, p); abs != "" {
+							inputPaths = append(inputPaths, abs)
+						}
+					}
+					if isClaudeShellTool(name) {
+						if cmd, ok := input["command"].(string); ok && strings.TrimSpace(cmd) != "" {
+							for _, hint := range extractShellPathHints(cmd, cwd) {
+								if hint != "" {
+									inputPaths = append(inputPaths, hint)
+								}
+							}
+						}
+					}
+				}
+			}
+			changed := isClaudeWriteTool(name)
+			for _, p := range dedupeStrings(inputPaths) {
+				out.Evidence = append(out.Evidence, claudeToolEvidence{Path: p, Changed: changed})
+			}
+		default:
+			// text/server_tool/redacted_thinking/unknown blocks: ignored.
+		}
+	}
+	return out
+}
+
+func processClaudeAssistantRecord(rec claudeRecord, pending *claudePendingPrompt, extraction claudeAssistantExtraction) {
+	if pending == nil {
+		return
+	}
+	if rec.IsSidechain || rec.IsMeta || rec.IsApiErrorMessage {
+		return
+	}
+	if strings.EqualFold(rec.Model, "<synthetic>") {
+		return
 	}
 	// Keep model order deduped; modelList also dedupes.
 	if rec.Model != "" {
@@ -1015,74 +1217,18 @@ func processClaudeAssistantRecord(rec claudeRecord, pending *claudePendingPrompt
 			}
 		}
 	}
-	if strings.HasPrefix(trimmed, "\"") {
-		return false
-	}
-	var blocks []json.RawMessage
-	if err := json.Unmarshal(rec.Content, &blocks); err != nil {
-		return true
-	}
-	cwd := claudeRecordCwd(rec, "")
-	for _, rawBlock := range blocks {
-		var obj map[string]json.RawMessage
-		if err := json.Unmarshal(rawBlock, &obj); err != nil || obj == nil {
-			return true
-		}
-		blockType := rawJSONString(obj["type"])
-		switch blockType {
-		case "thinking":
-			rawThinking, ok := obj["thinking"]
-			if !ok {
-				continue
+	for _, thinking := range extraction.Thinking {
+		if !pending.reasoningSeen[thinking] {
+			pending.reasoningSeen[thinking] = true
+			if pending.reasoning.Len() > 0 {
+				pending.reasoning.WriteString("\n\n")
 			}
-			var thinking string
-			if err := json.Unmarshal(rawThinking, &thinking); err != nil {
-				return true
-			}
-			thinking = strings.TrimSpace(thinking)
-			if thinking == "" {
-				continue // signed/opaque thinking with no decoded text
-			}
-			if !pending.reasoningSeen[thinking] {
-				pending.reasoningSeen[thinking] = true
-				if pending.reasoning.Len() > 0 {
-					pending.reasoning.WriteString("\n\n")
-				}
-				pending.reasoning.WriteString(thinking)
-			}
-		case "tool_use":
-			name := rawJSONString(obj["name"])
-			if name == "" {
-				continue
-			}
-			inputPaths := []string{}
-			if rawInput, ok := obj["input"]; ok {
-				var input map[string]any
-				if err := json.Unmarshal(rawInput, &input); err == nil && input != nil {
-					for _, p := range collectClaudeToolPaths(input) {
-						if abs := resolveToolPath(cwd, p); abs != "" {
-							inputPaths = append(inputPaths, abs)
-						}
-					}
-					if isClaudeShellTool(name) {
-						if cmd, ok := input["command"].(string); ok && strings.TrimSpace(cmd) != "" {
-							for _, hint := range extractShellPathHints(cmd, cwd) {
-								if hint != "" {
-									inputPaths = append(inputPaths, hint)
-								}
-							}
-						}
-					}
-				}
-			}
-			if len(inputPaths) > 0 {
-				pending.addEvidence(dedupeStrings(inputPaths), isClaudeWriteTool(name))
-			}
-		default:
-			// text/server_tool/redacted_thinking/unknown blocks: ignored.
+			pending.reasoning.WriteString(thinking)
 		}
 	}
-	return false
+	for _, ev := range extraction.Evidence {
+		pending.addEvidenceEntry(ev.Path, ev.Changed)
+	}
 }
 
 func mergeClaudeInt(dst **int64, add int64) {
@@ -1418,6 +1564,38 @@ func captureClaudeCode(ctx context.Context, pOpts ProviderOptions) (ProviderResu
 				session.ExcludedReasons = append(session.ExcludedReasons, reason)
 			}
 		}
+		malformedTimes := 0
+		processingMalformed := 0
+		// Session-wide path evidence comes from all parsed attributable
+		// assistant tool paths, including records for already-captured
+		// prompts or unattached assistant records, so incremental scans and
+		// full/backfill scans compute the same direct/multi-root targeting.
+		sessionEvidenceInside := false
+		sessionEvidenceOutside := false
+		addSessionEvidence := func(path string) {
+			if path == "" || isNonLocalWindowsPath(path) {
+				return
+			}
+			if isWithin(repoRoot, path) {
+				sessionEvidenceInside = true
+			} else {
+				sessionEvidenceOutside = true
+			}
+		}
+		assistantExtractions := make([]claudeAssistantExtraction, len(records))
+		for i := range records {
+			if records[i].Type != "assistant" {
+				continue
+			}
+			extraction := extractClaudeAssistantContent(records[i], cwd)
+			assistantExtractions[i] = extraction
+			if extraction.Malformed {
+				processingMalformed++
+			}
+			for _, ev := range extraction.Evidence {
+				addSessionEvidence(ev.Path)
+			}
+		}
 		seq := 0
 		var pending *claudePendingPrompt
 		finalize := func(p *claudePendingPrompt) {
@@ -1464,14 +1642,10 @@ func captureClaudeCode(ctx context.Context, pOpts ProviderOptions) (ProviderResu
 			session.Prompts = append(session.Prompts, rec)
 		}
 
-		malformedTimes := 0
-		processingMalformed := 0
-		for _, rec := range records {
+		for i, rec := range records {
 			if rec.Type == "assistant" {
 				if pending != nil {
-					if processClaudeAssistantRecord(rec, pending) {
-						processingMalformed++
-					}
+					processClaudeAssistantRecord(rec, pending, assistantExtractions[i])
 				}
 				continue
 			}
@@ -1496,10 +1670,14 @@ func captureClaudeCode(ctx context.Context, pOpts ProviderOptions) (ProviderResu
 			}
 			if rec.OriginKind != "" && !strings.EqualFold(rec.OriginKind, "human") {
 				exclude("non-human user record origin")
+				finalize(pending)
+				pending = nil
 				continue
 			}
 			if rec.TurnOrigin != "" && !strings.EqualFold(rec.TurnOrigin, "human") {
 				exclude("non-human user record origin")
+				finalize(pending)
+				pending = nil
 				continue
 			}
 			text, isToolResult, hasText, contentShapeOK := claudeUserContentText(rec.Content)
@@ -1529,8 +1707,7 @@ func captureClaudeCode(ctx context.Context, pOpts ProviderOptions) (ProviderResu
 				}
 				continue
 			}
-			ts, terr := time.Parse(time.RFC3339Nano, rec.Timestamp)
-			if terr != nil {
+			if !rec.TimestampOK {
 				malformedTimes++
 				finalize(pending)
 				pending = nil
@@ -1540,7 +1717,7 @@ func captureClaudeCode(ctx context.Context, pOpts ProviderOptions) (ProviderResu
 			seq++
 			// Assign sequence from human-prompt ordinal (including prompts
 			// already captured so incremental scans keep stable positions).
-			pending = newClaudePendingPrompt(rec, seq, ts.UTC(), promptText)
+			pending = newClaudePendingPrompt(rec, seq, rec.TimestampTime.UTC(), promptText)
 		}
 		finalize(pending)
 		if malformedTimes > 0 {
@@ -1556,20 +1733,8 @@ func captureClaudeCode(ctx context.Context, pOpts ProviderOptions) (ProviderResu
 		// Copilot CLI store: cwd inside repo = candidate direct; cwd ancestor
 		// or unrelated with in-repo file evidence = multi-root/evidence-required.
 		cwdInside := cwd != "" && isWithin(repoRoot, cwd)
-		evidenceInside := false
-		evidenceOutside := false
-		for _, p := range session.Prompts {
-			for _, path := range append(append([]string(nil), p.PathHints...), p.FilesChanged...) {
-				if path == "" || isNonLocalWindowsPath(path) {
-					continue
-				}
-				if isWithin(repoRoot, path) {
-					evidenceInside = true
-				} else {
-					evidenceOutside = true
-				}
-			}
-		}
+		evidenceInside := sessionEvidenceInside
+		evidenceOutside := sessionEvidenceOutside
 		relevant := cwdInside || evidenceInside
 		for _, fi := range g.files {
 			key := pathKey(fi.Path)

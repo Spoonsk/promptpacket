@@ -236,20 +236,36 @@ for known-format detection). Explicitly:
   layered behavior setting. `$CLAUDE_CONFIG_DIR` is honoured as Claude Code's
   own harness-native location when no override/explicit location is configured.
 - **Fail-loud strict parsing and human-first classification:** malformed JSONL
-  lines or malformed required `user`/`assistant` record structure produce a
-  loud value-free warning (safe session label and count only) and skip that
-  session's prompts instead of silently dropping them; unknown unrelated
-  record/content block types are tolerated forward-compatibly. Human prompts
-  are `type:"user"` text records; tool results, sidechain/subagent records
-  (orchestrator-classified), meta/compaction/warmup/slash-command/shell `!`
-  records and attachments are excluded. Decoded thinking blocks feed the
-  optional redacted/truncated reasoning tail (opaque ignored), `message.model`
-  gives model identity, tool-use paths give file evidence/multi-repo targeting,
-  and timestamps are prompt RFC 3339 UTC times. Incremental file-identity and
+  lines or malformed required prompt-bearing/attributable `user`/`assistant`
+  record structure produce a loud value-free warning (safe session label and
+  count only) and skip that session's prompts instead of silently dropping
+  them; unknown unrelated record/content block types are tolerated
+  forward-compatibly, and exclusion-flagged records (meta/sidechain/compact/
+  API-error/non-human-origin/synthetic) skip strict content validation because
+  they are never prompt-bearing. Human prompts are `type:"user"` text records;
+  tool results, sidechain/subagent records (orchestrator-classified),
+  meta/compaction/warmup/slash-command/shell `!` records and attachments are
+  excluded; non-human-origin/environment records that follow a human prompt
+  close the open turn so later assistant model/usage/evidence cannot attach to
+  the previous prompt, while task/peer notifications stay in-turn. Warmup and
+  shell-`!` classification is narrow (known warmup sentinel phrases and
+  `<bash-*>`/shell-looking `!` commands) so near-miss human prompts such as
+  "Warmup the cache…" or "!important: …" are captured. Decoded thinking blocks
+  feed the optional redacted/truncated reasoning tail (opaque ignored),
+  `message.model` gives model identity, tool-use paths give file
+  evidence/multi-repo targeting (session-wide evidence is accumulated from all
+  parsed attributable assistant records, including already-captured prompts/
+  orphan tool records, so incremental and full/backfill directness match), and
+  timestamps are parsed once as RFC 3339 chronological `time.Time` values for
+  ordering (mixed precision/offsets correct; file/append line tiebreak) and
+  emitted as prompt UTC timestamps. Incremental file-identity and
   per-conversation cursor state (file stamps + captured native prompt ids) skips
   unchanged transcripts, dedupes resume/rewrite, and handles
-  truncation/rotation/reset loudly at-least-once; no branch is capture-stamped
-  (ambiguous attribution stays explicit `unknown` downstream).
+  truncation/rotation/reset loudly at-least-once; state-only updates can persist
+  when a sync emits no new entries (ADR 0005 2026-12-29 amendment); no branch is
+  capture-stamped (ambiguous attribution stays explicit `unknown` downstream).
+  Diagnostics echo only safe identifier-charset session labels (rune-truncated,
+  else `(unnamed session)`), never arbitrary field values.
 - **No schema or redaction-floor change:** writer schema stays
   `promptpacket-log/0.2`; capture-time redaction, never-store-raw and
   value-free diagnostics rules are unchanged; doctor `Inspect` stays read-only

@@ -411,5 +411,6 @@ func newCaptureRepoAt(t *testing.T, dir string) (gitutil.Repo, string, string) {
 		t.Fatalf("git init: %v\n%s", err, out)
 	}
 	common := filepath.Join(dir, ".git")
+	isolateClaudeTestDiscovery(t)
 	return gitutil.Repo{Root: dir, GitDir: common}, common, filepath.Join(common, "promptpacket", "pending.json")
 }

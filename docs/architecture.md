@@ -91,7 +91,10 @@ excluded; nested `subagents/` transcripts are not read). Multi-repo workspaces a
 evidence and never leak a prompt across sibling repos. Prompts and the retained
 reasoning suffix are redacted with our engine before any pending write, mapped
 to `promptpacket-log/0.2`, and merged into the per-worktree pending spool;
-the per-clone watermark advances only after that durable write. Upstream
+the per-clone watermark advances only after that durable write when new
+entries are written (zero-entry provider identity/cursor state-only updates may
+persist when changed, with no pending write; see the ADR 0005 2026-12-29
+amendment). Upstream
 analytics/cloud/telemetry, CLI markdown output and debug/raw paths are not
 vendored. Providers are registered behind an internal `Provider` interface
 (`Name`/`Capture`/`Inspect`) with opaque JSON cursor/identity state in the
@@ -123,7 +126,10 @@ chat history or every session file on each commit; a commit with no new
 prompts leaves the pending spool untouched and exits quickly. The watermark
 advances only after new redacted entries are durably written to the
 per-worktree pending spool (transport triple dedupe absorbs an at-least-once
-crash window). Capture runs at `commit-msg` hook time (no daemon/watch, no
+crash window); a zero-entry sync persists only changed provider
+identity/cursor state (no pending write; ADR 0005 2026-12-29 amendment) and
+leaves an unchanged watermark byte-identical. Capture runs at `commit-msg`
+hook time (no daemon/watch, no
 network); the commit-path budget benchmark
 ([transport.md](transport.md#commit-path-performance-budget-issue-27)) wires
 real synthetic provider fixtures into capture discovery and covers the hook
