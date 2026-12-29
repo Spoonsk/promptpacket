@@ -909,10 +909,15 @@ func classifyClaudeUserText(raw string) (prompt string, reason string, skip bool
 }
 
 func claudeRecordLess(a, b claudeRecord) bool {
-	if a.TimestampOK && b.TimestampOK {
-		if !a.TimestampTime.Equal(b.TimestampTime) {
-			return a.TimestampTime.Before(b.TimestampTime)
-		}
+	// Total order: parseable timestamps rank before unparseable timestamps;
+	// parseable records compare chronological time, then file/append-line;
+	// unparseable records fall back to file/append-line. The rank-first key
+	// keeps the comparator transitive/strict-weak across mixed validity.
+	if a.TimestampOK != b.TimestampOK {
+		return a.TimestampOK
+	}
+	if a.TimestampOK && !a.TimestampTime.Equal(b.TimestampTime) {
+		return a.TimestampTime.Before(b.TimestampTime)
 	}
 	if a.File != b.File {
 		return a.File < b.File

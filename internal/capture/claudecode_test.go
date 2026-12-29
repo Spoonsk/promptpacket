@@ -909,6 +909,59 @@ func TestClaudeCodeTimestampOrderingChronologicalMixedPrecisionAndOffsets(t *tes
 	}
 }
 
+func TestClaudeCodeRecordOrderingTotalWithMixedValidAndMalformedTimestamps(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "session.jsonl")
+	mk := func(uuid, raw string, line int) claudeRecord {
+		ts, ok := parseClaudeTimestamp(raw)
+		return claudeRecord{UUID: uuid, Timestamp: raw, TimestampTime: ts, TimestampOK: ok, File: file, Line: line}
+	}
+	// Under a mixed valid/invalid fallback-to-file-or-line comparator these form
+	// a cycle: pValid<bad (line 1<2), bad<p2Valid (line 2<3), p2Valid<pValid
+	// (chronological 01:00<02:00). The rank-first total order breaks it:
+	// parseable by time first, then unparseable by file/line.
+	pValid := mk("p-late-valid", "2026-12-29T02:00:00Z", 1)
+	bad := mk("bad", "not-a-timestamp", 2)
+	p2Valid := mk("p-early-valid", "2026-12-29T01:00:00Z", 3)
+	wantOrder := []string{"p-early-valid", "p-late-valid", "bad"}
+	base := []claudeRecord{pValid, bad, p2Valid}
+	perms := [][]int{{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}}
+	for _, perm := range perms {
+		input := []claudeRecord{base[perm[0]], base[perm[1]], base[perm[2]]}
+		got := dedupeClaudeRecords(input)
+		if len(got) != len(wantOrder) {
+			t.Fatalf("permutation %v dedupe len = %d", perm, len(got))
+		}
+		for i := range wantOrder {
+			if got[i].UUID != wantOrder[i] {
+				t.Fatalf("permutation %v order = %v, want %v", perm, []string{got[0].UUID, got[1].UUID, got[2].UUID}, wantOrder)
+			}
+		}
+		// Sorted order must satisfy the strict weak order pairwise: every
+		// earlier item compares less than every later item and not the reverse.
+		for i := 0; i < len(got); i++ {
+			for j := i + 1; j < len(got); j++ {
+				if !claudeRecordLess(got[i], got[j]) || claudeRecordLess(got[j], got[i]) {
+					t.Errorf("permutation %v pair %d/%d violates total order: %+v vs %+v", perm, i, j, got[i], got[j])
+				}
+			}
+		}
+		for i := 0; i < len(got); i++ {
+			for j := 0; j < len(got); j++ {
+				for k := 0; k < len(got); k++ {
+					if claudeRecordLess(got[i], got[j]) && claudeRecordLess(got[j], got[k]) && !claudeRecordLess(got[i], got[k]) {
+						t.Errorf("comparator not transitive for %v/%v/%v", got[i].UUID, got[j].UUID, got[k].UUID)
+					}
+				}
+			}
+		}
+	}
+	// Unparseable records still fall back deterministically to file/line.
+	badLater := mk("bad-later", "also-not-a-timestamp", 4)
+	if !claudeRecordLess(bad, badLater) || claudeRecordLess(badLater, bad) {
+		t.Errorf("unparseable timestamp file/line fallback not deterministic: bad=%+v badLater=%+v", bad, badLater)
+	}
+}
+
 func TestClaudeCodeIncrementalMultiRootEvidenceParity(t *testing.T) {
 	repo, common, pending := newCaptureRepo(t)
 	configDir := emptyClaudeUserDataDir(t)

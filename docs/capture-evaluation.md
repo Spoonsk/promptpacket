@@ -701,21 +701,25 @@ assumptions as settled.
   notebook tools); relative paths resolve against the record `cwd`.
 - Timestamps are parsed once per record as RFC 3339 into chronological
   `time.Time` values and emitted UTC (millisecond precision retained); ordering
-  compares parsed times (mixed precision and non-Z offsets sort correctly) with
-  file/append-line tiebreak for unparseable/equal times; a malformed/missing
-  prompt timestamp is skipped with a value-free count warning.
-- **Strict parse-change posture:** malformed JSONL lines or malformed required
-  structure on prompt-bearing/attributable `user`/`assistant` records
-  (missing/non-object `message`, wrong-typed required fields, bad content block
-  shape, wrong-typed thinking/text/tool_use name, invalid usage shape) produce
-  a loud value-free warning naming `claudecode`, the safe identifier-charset
-  session label (rune-truncated, else `(unnamed session)`) and a count, and
-  skip that session's prompts rather than silently dropping them. Exclusion-
-  flagged records (meta/sidechain/compact/API-error/non-human-origin/synthetic)
-  skip strict content validation because they are never prompt-bearing, so
-  malformed excluded records do not fail the session. Unknown unrelated
-  record/block types remain tolerated. Diagnostics never echo prompt text,
-  tool output, secrets or arbitrary field values.
+  is a total order ranking parseable records before unparseable records, then
+  chronological time for parseable records (mixed precision and non-Z offsets
+  sort correctly), then file/append-line tiebreak for equal times and for
+  unparseable records; a malformed/missing prompt timestamp is skipped with a
+  value-free count warning.
+- **Strict parse-change posture:** malformed JSONL lines, malformed record
+  metadata/flag fields (JSON decode failures such as wrong-typed top-level
+  fields), or malformed required structure on prompt-bearing/attributable
+  `user`/`assistant` records (missing/non-object `message`, wrong-typed required
+  fields, bad content block shape, wrong-typed thinking/text/tool_use name,
+  invalid usage shape) produce a loud value-free warning naming `claudecode`,
+  the safe identifier-charset session label (rune-truncated, else
+  `(unnamed session)`) and a count, and skip that session's prompts rather than
+  silently dropping them. Exclusion-flagged records
+  (meta/sidechain/compact/API-error/non-human-origin/synthetic) skip strict
+  message/content validation only (their message may be absent or malformed);
+  malformed JSON lines or invalid record metadata/flag fields still fail loud.
+  Unknown unrelated record/block types remain tolerated. Diagnostics never echo
+  prompt text, tool output, secrets or arbitrary field values.
 - **Read-only bounds and safety:** only direct `*.jsonl` files under the
   projects roots are read; each file is capped at 64 MiB and the scan at 2,000
   files (oversized/capped/scan-limit warnings value-free; no aggregate
@@ -736,8 +740,8 @@ assumptions as settled.
   (transport triple dedupe absorbs duplicates). Stable `entryId` is the native
   record `uuid` (fallback `session#sequence`); sequence is the deterministic
   1-based human-prompt ordinal over records ordered by parsed chronological
-  time then file/append-line; duplicate `uuid` records keep the earliest
-  position.
+  time (parseable records before unparseable, then file/append-line tiebreak);
+  duplicate `uuid` records keep the earliest position.
 - **Multi-repo attribution and branch:** file evidence from write/edit tool
   uses plus path/shell hints, record `cwd`, and direct/multi-root rules decide
   repository targeting as for Copilot; session-wide evidence is accumulated

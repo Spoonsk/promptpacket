@@ -214,8 +214,9 @@ canonical settings table and do not use environment overrides):
   slash-command and shell-looking `!` records are excluded (near-miss human
   prompts such as "Warmup the cache…" or "!important: …" are kept). Malformed
   JSONL/prompt-bearing transcript structure fails loud value-free (safe
-  session label/count only); exclusion-flagged malformed records do not fail
-  the session. For Remote-SSH/dev-container mounts or tests,
+  session label/count only); exclusion-flagged records skip strict
+  message/content validation only, while malformed JSON or invalid record
+  metadata/flag fields still fail loud. For Remote-SSH/dev-container mounts or tests,
   set the local per-clone git config key
   `git config --local --add promptpacket.claudecodeUserDataDir <dir>` where
   `<dir>` is the Claude config directory containing `projects/` (or a

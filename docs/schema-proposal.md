@@ -746,12 +746,14 @@ sessions in issue #50 (details in
   Non-human origin/turnOrigin user records excluded mid-turn close the open
   prompt turn so later assistant model/usage/evidence cannot attach to the
   prior human prompt. Unknown record and content
-  block types are ignored forward-compatibly; malformed JSONL lines or
-  malformed required prompt-bearing/attributable `user`/`assistant` structure
+  block types are ignored forward-compatibly; malformed JSONL lines, invalid
+  record metadata/flag fields (JSON decode failures), or malformed required
+  prompt-bearing/attributable `user`/`assistant` structure
   fail loud value-free (safe identifier-charset session label/count only) and
   skip that session's prompts rather than silently dropping them;
   exclusion-flagged (meta/sidechain/compact/API-error/non-human-origin/
-  synthetic) records skip strict content validation. Assistant `message.model` gives the primary model (first
+  synthetic) records skip strict message/content validation only (malformed
+  JSON lines or invalid record metadata/flag fields still fail loud). Assistant `message.model` gives the primary model (first
   responding model) and distinct models in the response populate
   `messageModels`. Decoded `type:"thinking"` blocks supply the optional
   reasoning tail after redact-then-truncate in the shared mapper; empty/
@@ -766,8 +768,9 @@ sessions in issue #50 (details in
   `outputTokens`/`cacheWriteTokens` (`cache_creation_input_tokens`)/
   `cacheReadTokens` (`cache_read_input_tokens`), deduping repeated assistant
   records by `message.id`. `sequence` is the 1-based human-prompt ordinal in
-  parsed-chronological timestamp (RFC 3339 `time.Time`, mixed precision/offsets
-  ordered correctly, file/append-line tiebreak) and `entryId` is the native
+  parsed-chronological timestamp (RFC 3339 `time.Time` total order: parseable
+  records rank before unparseable records, mixed precision/offsets ordered
+  correctly, file/append-line tiebreak) and `entryId` is the native
   prompt record `uuid` (fallback `session#sequence`); duplicate records by
   `uuid` keep the earliest.
   Per-conversation cursors store consumed file stamps plus emitted native

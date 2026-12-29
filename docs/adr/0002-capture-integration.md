@@ -236,13 +236,15 @@ for known-format detection). Explicitly:
   layered behavior setting. `$CLAUDE_CONFIG_DIR` is honoured as Claude Code's
   own harness-native location when no override/explicit location is configured.
 - **Fail-loud strict parsing and human-first classification:** malformed JSONL
-  lines or malformed required prompt-bearing/attributable `user`/`assistant`
-  record structure produce a loud value-free warning (safe session label and
-  count only) and skip that session's prompts instead of silently dropping
-  them; unknown unrelated record/content block types are tolerated
+  lines, malformed record metadata/flag fields (JSON decode failures), or
+  malformed required prompt-bearing/attributable `user`/`assistant` record
+  structure produce a loud value-free warning (safe session label and count
+  only) and skip that session's prompts instead of silently dropping them;
+  unknown unrelated record/content block types are tolerated
   forward-compatibly, and exclusion-flagged records (meta/sidechain/compact/
-  API-error/non-human-origin/synthetic) skip strict content validation because
-  they are never prompt-bearing. Human prompts are `type:"user"` text records;
+  API-error/non-human-origin/synthetic) skip strict message/content validation
+  only because they are never prompt-bearing (malformed JSON lines or invalid
+  record metadata/flag fields still fail loud). Human prompts are `type:"user"` text records;
   tool results, sidechain/subagent records (orchestrator-classified),
   meta/compaction/warmup/slash-command/shell `!` records and attachments are
   excluded; non-human-origin/environment records that follow a human prompt
