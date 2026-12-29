@@ -147,6 +147,32 @@ func encodeRepoConfig(raw map[string]json.RawMessage) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// repoConfigHasManagedFields reports whether the committed repository config
+// carries init-managed fields (reviewSkill, publicRepoAcknowledgment). Missing
+// config is false; unreadable or malformed config is true so callers never
+// assume an uninstalled state when the config cannot be inspected.
+func repoConfigHasManagedFields(root string) bool {
+	data, err := os.ReadFile(filepath.Join(root, repoConfigFile))
+	if err != nil {
+		return !errors.Is(err, os.ErrNotExist)
+	}
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || trimmed[0] != '{' || strictjson.ValidateObject(data) != nil {
+		return true
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil || raw == nil {
+		return true
+	}
+	if _, ok := raw["reviewSkill"]; ok {
+		return true
+	}
+	if _, ok := raw[publicRepoAckField]; ok {
+		return true
+	}
+	return false
+}
+
 func ackMatches(a *publicRepoAcknowledgment, desired *publicRepoAcknowledgment) bool {
 	if a == nil || desired == nil {
 		return false

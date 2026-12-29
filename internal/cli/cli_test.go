@@ -49,7 +49,7 @@ func TestHelpFlagAndCommandPrintUsage(t *testing.T) {
 
 func TestUsageListsAllSubcommands(t *testing.T) {
 	_, stdout, _ := run(t, "--help")
-	for _, name := range []string{"init", "capture", "backfill", "redact", "extract", "review-table", "hook"} {
+	for _, name := range []string{"init", "uninstall", "capture", "backfill", "redact", "extract", "review-table", "hook"} {
 		if !strings.Contains(stdout, name) {
 			t.Errorf("usage output missing subcommand %q:\n%s", name, stdout)
 		}
@@ -199,7 +199,7 @@ func TestRedactCommandAppliesCaptureRedactionFromStdin(t *testing.T) {
 }
 
 func TestImplementedCommandHelp(t *testing.T) {
-	for _, name := range []string{"init", "capture", "backfill", "redact", "extract", "review-table", "hook"} {
+	for _, name := range []string{"init", "uninstall", "capture", "backfill", "redact", "extract", "review-table", "hook"} {
 		for _, args := range [][]string{{name, "--help"}, {name, "-h"}, {"help", name}} {
 			code, stdout, stderr := run(t, args...)
 			if code != 0 {

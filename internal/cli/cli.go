@@ -1,8 +1,10 @@
 // Package cli implements the promptpacket command-line interface.
 //
 // init (git-notes wiring, hooks, public-repo lock, reviewSkill config and
-// review skill), config (effective settings/source layers), doctor (read-only
-// diagnostics with safe reversible --fix repairs), capture (manual hook-time
+// review skill), uninstall (safe reversal of init-installed hooks, notes
+// wiring, review skill and managed config fields; notes preserved by default),
+// config (effective settings/source layers), doctor (read-only diagnostics
+// with safe reversible --fix repairs), capture (manual hook-time
 // OpenCode/Copilot session capture into the redacted pending spool), redact
 // (apply the redaction engine to prompt text), extract, review-table, rules
 // and the internal hook entry point are implemented.
@@ -125,6 +127,61 @@ Review skill and table: docs/review.md
 Redaction layers and rules files: docs/redaction-rules.md
 Configuration: docs/configuration.md
 Transport details: docs/transport.md`,
+	},
+	{
+		name:        "uninstall",
+		summary:     "Reverse init-installed hooks, notes wiring, review skill and managed config fields (notes preserved by default)",
+		docs:        "docs/init-design.md",
+		implemented: true,
+		help: `promptpacket uninstall — safely reverse what promptpacket init installed
+
+Usage:
+  promptpacket uninstall [--dry-run] [--json] [--delete-notes]
+
+Removes only init-installed artifacts, idempotently and safely on partial or
+already-clean repositories, and reports exactly what it did (or would do in
+--dry-run):
+  - Hooks: removes only structurally recognized managed commit-msg, post-commit
+    and pre-push shims; restores preserved pre-existing hooks
+    (<hook>.pre-promptpacket, or .pre-promptpacket.* backups) when the hook slot
+    is free, preserving file mode; leaves foreign/user hooks and conflicting
+    extra backups untouched with warnings. Respects core.hooksPath and linked
+    worktrees.
+  - Review skill: removes only unmodified promptpacket-managed skill files
+    installed by init (and their now-empty skill directory); locally modified
+    or unmanaged files are preserved with warnings.
+  - Committed .promptpacket.json: removes init-managed fields reviewSkill and
+    publicRepoAcknowledgment; unrelated fields (orgRules, orgPolicy, settings,
+    version, ecosystem, harnesses, custom fields) are preserved. Malformed
+    config or malformed managed fields are left untouched with a warning. If
+    removing managed fields leaves no keys, the file is removed.
+  - Per-clone notes wiring: removes the canonical init-added fetch refspec
+    (+refs/notes/promptpacket:refs/notes/promptpacket) from configured remotes
+    (preserving other refspecs), exact refs/notes/promptpacket entries from
+    notes.rewriteRef (preserving other values), and notes.rewriteMode only when
+    it is exactly the init-set concatenate value. Other git config is untouched.
+
+Notes safety: uninstall NEVER deletes prompt notes or the refs/notes/promptpacket
+ref by default. Pass --delete-notes explicitly to delete only the local
+refs/notes/promptpacket ref (local ref deletion only, no network). Caveats:
+other clones and remotes may retain notes; a fetch or another clone's pre-push
+push may resurrect deleted notes; existing commit messages remain without
+PromptPacket trailers; remote notes deletion is manual and out of scope.
+
+--dry-run plans every removal without applying it. --json prints a value-free
+report (schemaVersion "promptpacket-uninstall/0.1", dryRun, repoRoot,
+hooksDir, actions, warnings, notesRef, notesRefExists, notesRefDeleted,
+notesRefPreserved, deleteNotesRequested). Warning and error output never
+prints prompt content, secrets, credentials or raw config values.
+
+Exit codes: 0 success (including already clean and dry-run), 1 failure,
+2 usage error.
+
+After a clean uninstall, "promptpacket doctor" reports the uninstalled clean
+state honestly (exit 0 healthy when no other issues exist) without suggesting
+reinstall as broken; it still diagnoses partial/broken installed setups.
+
+Details: docs/init-design.md (uninstall section), docs/doctor.md, docs/transport.md`,
 	},
 	{
 		name:        "config",
@@ -558,6 +615,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		switch cmd.name {
 		case "init":
 			return runInit(args[1:], stdout, stderr)
+		case "uninstall":
+			return runUninstall(args[1:], stdout, stderr)
 		case "config":
 			return runConfig(args[1:], stdout, stderr)
 		case "doctor":
@@ -763,6 +822,116 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, " - --ecosystem override and ecosystem detection for wrapper pins\n")
 	fmt.Fprintf(stdout, "Repository config .promptpacket.json currently records reviewSkill and preserves other fields; version/ecosystem/harnesses pin fields arrive with wrapper/pin installation.\n")
 	fmt.Fprintf(stdout, "Per-clone notes config and hooks are not committed; re-run init in every clone.\n")
+	return 0
+}
+
+const uninstallSchemaVersion = "promptpacket-uninstall/0.1"
+
+type uninstallReport struct {
+	SchemaVersion        string   `json:"schemaVersion"`
+	DryRun               bool     `json:"dryRun"`
+	RepoRoot             string   `json:"repoRoot"`
+	HooksDir             string   `json:"hooksDir"`
+	Actions              []string `json:"actions"`
+	Warnings             []string `json:"warnings"`
+	NotesRef             string   `json:"notesRef"`
+	NotesRefExists       bool     `json:"notesRefExists"`
+	NotesRefDeleted      bool     `json:"notesRefDeleted"`
+	NotesRefPreserved    bool     `json:"notesRefPreserved"`
+	DeleteNotesRequested bool     `json:"deleteNotesRequested"`
+}
+
+func runUninstall(args []string, stdout, stderr io.Writer) int {
+	dryRun := false
+	jsonOutput := false
+	deleteNotes := false
+	for _, arg := range args {
+		switch {
+		case arg == "-h" || arg == "--help":
+			cmd, _ := lookup("uninstall")
+			printCommandHelp(stdout, cmd)
+			return 0
+		case arg == "--dry-run":
+			dryRun = true
+		case arg == "--json":
+			jsonOutput = true
+		case arg == "--delete-notes":
+			deleteNotes = true
+		case strings.HasPrefix(arg, "-"):
+			fmt.Fprintf(stderr, "%s uninstall: unknown flag %q\n", binaryName, arg)
+			return 2
+		default:
+			fmt.Fprintf(stderr, "%s uninstall: unexpected argument %q\n", binaryName, arg)
+			return 2
+		}
+	}
+	repo, err := gitutil.Discover("")
+	if err != nil {
+		fmt.Fprintf(stderr, "%s uninstall: not a git work tree: %v\n", binaryName, err)
+		return 1
+	}
+	res, err := setup.Uninstall(repo, setup.UninstallOptions{DryRun: dryRun, DeleteNotes: deleteNotes})
+	if err != nil {
+		fmt.Fprintf(stderr, "%s uninstall: %v\n", binaryName, err)
+		return 1
+	}
+	for _, w := range res.Warnings {
+		fmt.Fprintf(stderr, "%s: warning: %s\n", binaryName, w)
+	}
+	if jsonOutput {
+		rep := uninstallReport{
+			SchemaVersion:        uninstallSchemaVersion,
+			DryRun:               res.DryRun,
+			RepoRoot:             res.RepoRoot,
+			HooksDir:             res.HooksDir,
+			Actions:              res.Actions,
+			Warnings:             res.Warnings,
+			NotesRef:             res.NotesRef,
+			NotesRefExists:       res.NotesRefExists,
+			NotesRefDeleted:      res.NotesRefDeleted,
+			NotesRefPreserved:    res.NotesRefPreserved,
+			DeleteNotesRequested: res.DeleteNotesRequested,
+		}
+		enc := json.NewEncoder(stdout)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(rep); err != nil {
+			fmt.Fprintf(stderr, "%s uninstall: failed to write output: %v\n", binaryName, err)
+			return 1
+		}
+		return 0
+	}
+	if res.DryRun {
+		fmt.Fprintf(stdout, "%s uninstall (dry run): repository %s\n", binaryName, res.RepoRoot)
+		if len(res.Actions) == 0 {
+			fmt.Fprintf(stdout, "No changes needed; repository already clean.\n")
+		} else {
+			for _, a := range res.Actions {
+				fmt.Fprintf(stdout, "[dry-run] %s\n", a)
+			}
+		}
+	} else {
+		fmt.Fprintf(stdout, "%s uninstall: repository %s\n", binaryName, res.RepoRoot)
+		if len(res.Actions) == 0 {
+			fmt.Fprintf(stdout, "Already clean; no changes made.\n")
+		} else {
+			for _, a := range res.Actions {
+				fmt.Fprintf(stdout, " - %s\n", a)
+			}
+		}
+	}
+	switch {
+	case res.NotesRefDeleted:
+		fmt.Fprintf(stdout, "Notes ref %s: deleted locally (other clones/remotes may retain notes; commits remain without PromptPacket trailers).\n", res.NotesRef)
+	case res.DeleteNotesRequested && res.DryRun && res.NotesRefExists:
+		fmt.Fprintf(stdout, "Notes ref %s: planned for local deletion only (dry run; no network).\n", res.NotesRef)
+	case res.DeleteNotesRequested && !res.NotesRefExists:
+		fmt.Fprintf(stdout, "Notes ref %s: not present; nothing to delete.\n", res.NotesRef)
+	case res.DeleteNotesRequested:
+		fmt.Fprintf(stdout, "Notes ref %s: preserved (nothing deleted).\n", res.NotesRef)
+	default:
+		fmt.Fprintf(stdout, "Notes ref %s: preserved (not deleted by default; pass --delete-notes to delete only the local ref; other clones and remotes may retain notes).\n", res.NotesRef)
+	}
 	return 0
 }
 
@@ -2196,7 +2365,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintf(w, "\nFlags:\n")
 	fmt.Fprintf(w, "  -h, --help     Show this help\n")
 	fmt.Fprintf(w, "  -v, --version  Print the version\n")
-	fmt.Fprintf(w, "\ninit (git-notes wiring, hooks, public-repo lock, reviewSkill config, review skill, redaction layers, org policy pinning), config (effective settings and source layers), doctor (read-only diagnostics with safe reversible --fix repairs), capture (hook-time OpenCode/Copilot capture into the redacted pending spool), redact (capture-time redaction engine on stdin), rules (rules-file validation/test), extract, review-table and hook are implemented. Wrapper/version-pin installation (init --ecosystem) remains planned per docs/init-design.md.\n")
+	fmt.Fprintf(w, "\ninit (git-notes wiring, hooks, public-repo lock, reviewSkill config, review skill, redaction layers, org policy pinning), uninstall (safe reversal of init-installed hooks, notes config, review skill and managed config fields; notes preserved by default), config (effective settings and source layers), doctor (read-only diagnostics with safe reversible --fix repairs), capture (hook-time OpenCode/Copilot capture into the redacted pending spool), redact (capture-time redaction engine on stdin), rules (rules-file validation/test), extract, review-table and hook are implemented. Wrapper/version-pin installation (init --ecosystem) remains planned per docs/init-design.md.\n")
 }
 
 func printCommandHelp(w io.Writer, cmd command) {

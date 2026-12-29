@@ -1214,6 +1214,32 @@ The remaining `init` flag from [init-design.md](init-design.md) (`--ecosystem`)
 is deliberately rejected with a "not implemented yet" message rather than
 silently ignored.
 
+### Removing init wiring (`promptpacket uninstall`)
+
+`promptpacket uninstall` reverses only the per-clone wiring above
+([init-design.md §8](init-design.md#8-uninstall-implemented-issue-64), ADR 0013):
+
+- Hook shims `commit-msg`, `post-commit` and `pre-push` are removed only when
+  structurally recognized as managed shims; pre-existing hooks preserved as
+  `<hook>.pre-promptpacket` (or a `.pre-promptpacket.*` backup) are restored to
+  the hook slot when it is free, preserving mode. Conflicting extras, foreign
+  hooks and unrecognized files are left untouched with warnings; the hooks
+  directory resolution respects `core.hooksPath` and linked worktrees.
+- The canonical fetch refspec `+refs/notes/promptpacket:refs/notes/promptpacket`
+  is removed from `remote.<remote>.fetch` for configured remotes while all
+  other refspecs are preserved; a conflicting non-canonical notes mapping left
+  by the user is preserved with a warning. Exact `refs/notes/promptpacket`
+  entries are removed from `notes.rewriteRef`, preserving other values, and
+  `notes.rewriteMode` is removed only when it is exactly the init-set
+  `concatenate` value. No other git config is touched.
+- **Notes are never deleted by default.** `refs/notes/promptpacket` and all
+  prompt notes stay in place unless `promptpacket uninstall --delete-notes` is
+  explicitly passed; that flag deletes only the **local** ref (no network) and
+  warns loudly about the ADR 0010 caveats: other clones/remotes may retain
+  notes, fetch or another clone's `pre-push` push can resurrect deleted notes,
+  existing commits remain trailer-less, and remote deletion is manual/out of
+  scope.
+
 ## Extractor: `promptpacket extract <range>`
 
 The deterministic extractor reads notes directly from git; it never scrapes a

@@ -1,10 +1,14 @@
 # `doctor` — diagnosing why no prompt log was attached
 
-*Status: implemented (issue #29; capture checks implemented in issue #50).
+*Status: implemented (issue #29; capture checks implemented in issue #50;
+uninstalled clean-state verification implemented in issue #64).
 Doctor diagnoses every link in the existing chain: git hooks, per-clone
 git-notes configuration, prompt capture (harness session locations, recent
 sessions, watermark state, overrides and pending spool), redaction layers,
 configuration, the last commit and the public-repository acknowledgment.
+A cleanly uninstalled (or never-initialized) repository is reported honestly
+as healthy/uninstalled rather than as broken; see
+[Uninstalled clean state](#uninstalled-clean-state).
 Related: [architecture.md](architecture.md), [transport.md](transport.md),
 [configuration.md](configuration.md), [redaction-rules.md](redaction-rules.md),
 [init-design.md](init-design.md). Recorded in
@@ -53,7 +57,7 @@ Exit codes are distinct for scripting, and CLI usage errors keep exit code 2:
 
 | Code | Meaning | Examples |
 | --- | --- | --- |
-| `0` | **healthy** — no warnings and no broken checks | all links configured, last commit note/trailer consistent, capture locations/watermark/pending spool healthy |
+| `0` | **healthy** — no warnings and no broken checks | all links configured, last commit note/trailer consistent, capture locations/watermark/pending spool healthy; also a cleanly uninstalled / never-initialized repository (no managed hooks/notes wiring/config fields/skill; see [Uninstalled clean state](#uninstalled-clean-state)) |
 | `1` | **degraded** — warning-only issues | org rules or org policy configured but not in force, local debug override invalid, stale-only pending spool, a stale/invalid/ahead capture watermark, a configured Remote-SSH/dev-container user-data override that is missing or matches no workspace (missing log), an unreadable/unsupported OpenCode database, no log attached with no broken configuration, no git remote, private repo acknowledgment mismatch |
 | `2` | **usage error** | unknown flag or unexpected argument (unchanged CLI usage convention) |
 | `3` | **broken** — a link prevents log attach or committed config is invalid | missing/foreign hooks, dead hook binary path, missing/conflicting notes refspec or rewrite config, invalid committed config/policy conflict, missing/mismatched public-repo acknowledgment on a public/unknown repo, invalid pending spool, malformed note, note/trailer mismatch, not inside a git work tree |
@@ -71,13 +75,81 @@ handler or stage names.
 
 | Check id | What it checks | Broken/degraded examples and named fixes |
 | --- | --- | --- |
-| `hooks` | `commit-msg`, `post-commit` and `pre-push` are managed shims, respect `core.hooksPath`; preserved pre-existing hooks are intact and chained; the binary path stamped in each shim exists, runs and reports a version | missing hook, non-managed/foreign hook, dead hook binary path, damaged chain loop, non-executable shim or preserved hook. Fix: reinstall managed hooks with `promptpacket doctor --fix` or `promptpacket init` (existing user hooks preserved and chained). |
-| `git-notes-config` | per-clone notes wiring: remote fetch refspec `+refs/notes/promptpacket:refs/notes/promptpacket`, `notes.rewriteRef` includes `refs/notes/promptpacket`, `notes.rewriteMode` is `concatenate` | missing/conflicting/duplicated fetch refspec (the fresh-clone failure mode), missing rewriteRef, wrong rewriteMode, no remote. Fix: `promptpacket doctor --fix` rewires the local config safely (preserving other refspecs) or `promptpacket init`; adding a remote is manual. |
+| `hooks` | `commit-msg`, `post-commit` and `pre-push` are managed shims, respect `core.hooksPath`; preserved pre-existing hooks are intact and chained; the binary path stamped in each shim exists, runs and reports a version | missing hook, non-managed/foreign hook, dead hook binary path, damaged chain loop, non-executable shim or preserved hook. Fix: reinstall managed hooks with `promptpacket doctor --fix` or `promptpacket init` (existing user hooks preserved and chained). In the uninstalled clean state, absent hooks or restored user hooks are reported `ok` with "not installed"/user-hook details, no fix and no auto-repair plan. |
+| `git-notes-config` | per-clone notes wiring: remote fetch refspec `+refs/notes/promptpacket:refs/notes/promptpacket`, `notes.rewriteRef` includes `refs/notes/promptpacket`, `notes.rewriteMode` is `concatenate` | missing/conflicting/duplicated fetch refspec (the fresh-clone failure mode), missing rewriteRef, wrong rewriteMode, no remote. Fix: `promptpacket doctor --fix` rewires the local config safely (preserving other refspecs) or `promptpacket init`; adding a remote is manual. In the uninstalled clean state, absent notes wiring is reported `ok` with "not wired"/uninstalled details (including no-remote), no fix and no auto-repair plan. |
 | `capture` | live hook-time capture diagnostics: normalized provider details for harness session locations (OpenCode SQLite path, VS Code `workspaceStorage` roots/overrides and the Copilot CLI session store `~/.copilot/session-store.db` with `promptpacket.copilotcliUserDataDir` overrides), recent sessions visible (24h window), per-clone capture watermark state sane / stale / ahead / invalid, configured overrides, effective `attachStaleWindowDays` and pending spool validity/count without prompt content | invalid/unreadable spool or invalid entries (broken; fix or remove the spool, doctor --fix never changes prompt data); all pending entries older than the stale window (warning with the configured N-day value, staleness cutoff excluding everything); invalid/stale/ahead/missing-timestamp capture watermark (warning; fix names the watermark file reset/repair or new commit); empty/malformed or UNC/device `promptpacket.copilotideUserDataDir` or `promptpacket.copilotcliUserDataDir` overrides, unsupported/unreadable Copilot CLI session-store schema, or missing override/no matched workspace in Remote-SSH/dev-container (warning, missing log; real fix names the config key); in-memory `OPENCODE_DB=:memory:` (warning with in-memory detail; real fix names OPENCODE_DB); unreadable/unsupported OpenCode database or missing configured `OPENCODE_DB` path (warning, missing log; fix names OpenCode 2.0.14+ / path). With no watermark yet and finite/absent/readable harness locations the check is `ok`; the healthy summary says no local harness session locations were found when both providers are absent rather than claiming locations are readable. |
 | `redaction` | built-in rules active (synthetic self-check); committed repo rules valid or loud `REPO REDACTION RULES ARE NOT IN FORCE`; org rules cache in force or loud `ORG REDACTION RULES ARE NOT IN FORCE` with value-free reason; local `PROMPTPACKET_RULES_FILE` debug override noted | invalid repo rules (broken; fix or remove `.promptpacket-rules.json`, validate with `rules test`), malformed orgRules pointer or unreadable committed config (broken), org rules configured but cache missing/stale/digest-mismatched/invalid (degraded with the loud banner; `promptpacket init` fetches/pins, doctor --fix does not use the network), invalid local debug override (degraded). Advisory match-nothing rules warn. |
 | `configuration` | effective settings from #28 with value and source layer (`default`, `repo`, `machine`, `org-policy`), config paths presence, org policy configured/in-force state and reason, problems naming the setting/key, warnings | unknown keys, wrong types, out-of-range values, out-of-policy explicit overrides/policy conflicts (broken naming the setting and policy constraint; fix the config file — doctor --fix never edits config); org policy cache missing/stale/invalid (degraded with `ORG POLICY IS NOT IN FORCE`; `promptpacket init` fetches/pins). |
-| `last-commit` | whether HEAD has a prompt log note, whether the `PromptPacket-*` trailer is present and its hash matches the note body, pending spool state; plain explanation of likely causes when no log is attached | note without trailer or trailer without note (broken; likely commit-msg/post-commit hook gap or rewrite/copy; fix hooks with `doctor --fix`/`init`), malformed note (broken), hash mismatch or empty note (warning), no note and no trailer with pending entries (broken), merge/cherry-pick/revert/rebase skip explained (warning, pending entries stay for next ordinary commit), no note/trailer with no pending entries and healthy hooks/config explained as no new visible human prompts / missing visibility (warning, points at the capture check and the Remote-SSH/dev-container override). Doctor never rewrites history or prints note content. |
-| `visibility-acknowledgment` | best-effort visibility detection for the selected remote and comparison with committed `publicRepoAcknowledgment` | public/unknown visibility without a valid acknowledgment or with a mismatched repository name (broken; fix `promptpacket init --accept-public-repo <name>`); malformed acknowledgment (broken); detectable private repository with no acknowledgment (ok) or mismatch (warning). Read-only: never writes an acknowledgment. |
+| `last-commit` | whether HEAD has a prompt log note, whether the `PromptPacket-*` trailer is present and its hash matches the note body, pending spool state; plain explanation of likely causes when no log is attached | note without trailer or trailer without note (broken; likely commit-msg/post-commit hook gap or rewrite/copy; fix hooks with `doctor --fix`/`init`), malformed note (broken), hash mismatch or empty note (warning), no note and no trailer with pending entries (broken), merge/cherry-pick/revert/rebase skip explained (warning, pending entries stay for next ordinary commit), no note/trailer with no pending entries and healthy hooks/config explained as no new visible human prompts / missing visibility (warning, points at the capture check and the Remote-SSH/dev-container override). In the uninstalled clean state, a HEAD with no note and no trailer (including unborn HEAD) is `ok` with an uninstalled/expected summary and no fix; existing consistent notes/trailers remain `ok`. Doctor never rewrites history or prints note content. |
+| `visibility-acknowledgment` | best-effort visibility detection for the selected remote and comparison with committed `publicRepoAcknowledgment` | public/unknown visibility without a valid acknowledgment or with a mismatched repository name (broken; fix `promptpacket init --accept-public-repo <name>`); malformed acknowledgment (broken); detectable private repository with no acknowledgment (ok) or mismatch (warning). In the uninstalled clean state (no ack present), no public-repo acknowledgment is required and the check is `ok` with an uninstalled summary (including spent visibility query details); never writes an acknowledgment. |
+
+### Uninstalled clean state
+
+When a repository has been cleanly uninstalled with `promptpacket uninstall`
+(or was never initialized), doctor detects that state conservatively and
+reports it honestly instead of treating absent init pieces as broken or
+nagging a reinstall. The detection is **all of** these signals absent:
+
+- no structurally managed `commit-msg`/`post-commit`/`pre-push` hook shim and
+  no preserved `<hook>.pre-promptpacket*` backup (restored pre-existing user
+  hooks or other foreign hooks do not count);
+- no per-clone notes wiring: no fetch refspec equal to
+  `+refs/notes/promptpacket:refs/notes/promptpacket` or otherwise naming
+  `refs/notes/promptpacket` on any configured remote, no
+  `notes.rewriteRef` value equal to `refs/notes/promptpacket`, and no single
+  `notes.rewriteMode` value equal to the init-set `concatenate`;
+- no init-managed committed config field (`reviewSkill` or
+  `publicRepoAcknowledgment`). Unreadable, malformed or non-object
+  `.promptpacket.json` does not qualify as clean (it stays diagnosed as invalid
+  configuration); an absent file or a valid file with only preserved unrelated
+  fields does qualify;
+- no unmodified managed review skill file (`Managed && ValidHeader &&
+  BodyMatches`) at a supported harness path (unmanaged files and locally
+  modified managed skills preserved by uninstall do not count).
+
+Preserved prompt data and unrelated user configuration are **not** treated as
+installed signals: `refs/notes/promptpacket` notes (preserved by default),
+pending spool entries, the capture watermark, org/redaction caches and
+preserved unrelated `.promptpacket.json` fields do not prevent the clean state.
+Capture/redaction/configuration checks still run normally and report real
+issues (for example an invalid preserved setting or stale pending spool) as
+degraded/broken.
+
+In the uninstalled clean state doctor reports:
+
+- `hooks`: `ok`, summary "PromptPacket hooks are not installed (uninstalled or
+  never initialized); no managed hook shims or preserved hook backups are
+  present."; foreign/restored user hooks are noted as left untouched; no fix
+  and no auto-repair plan.
+- `git-notes-config`: `ok`, "Git notes configuration is not wired ..."; no fix
+  and no auto-repair plan.
+- `last-commit`: `ok` when HEAD has no note/trailer (expected while
+  uninstalled), including unborn HEAD; existing consistent note/trailer state
+  remains `ok`. Genuine note/trailer inconsistencies are still reported.
+- `capture`: normal capture/location/watermark/spool inspection (healthy
+  summary states capture is inactive while uninstalled; stale-spool warnings
+  still degrade honestly).
+- `visibility-acknowledgment`: `ok`, no public-repo acknowledgment is required
+  while uninstalled (the descriptive visibility query details are still
+  shown); malformed config still fails non-clean.
+- `configuration`/`redaction`: unchanged. The healthy configuration summary
+  notes the uninstalled state (no init-managed committed config fields);
+  preserved unrelated config is still validated and real problems remain
+  `broken`.
+
+A clean uninstalled repo therefore doctors `healthy` (`exit 0`) when no other
+check issues exist, with no `fix:` lines and no "Safe repairs are available"
+notice. `promptpacket doctor --fix` is unchanged in scope: in the clean state
+it generates no repairs and reports `Applied safe repairs: none were needed.`
+
+This does not weaken diagnosis of installed-but-broken or partial setups: any
+remaining managed hook, hook backup, notes-wiring entry, init-managed config
+field or unmodified managed skill keeps the repository in the normal installed
+checks, where missing hooks/refspecs/rewrite config are still `broken` with
+repairs. For example, hooks deleted but notes wiring left, notes wiring deleted
+but managed hooks left, or a `reviewSkill`-only config remain diagnosed broken.
+Uninstall clean state tests and the existing broken/partial fixtures cover both
+directions.
 
 ### Visibility detection
 
@@ -191,17 +263,23 @@ Tests use real temporary git repositories and `httptest` forge API servers only
   (token header) and configured timeout bounding; no prompt/secret/sentinel
   leaks; live capture check states (stale/invalid/future/ahead watermark,
   configured override missing, harness location/recent-session details);
+  clean uninstalled state after `promptpacket uninstall` (private/public/unknown
+  visibility, preserved notes, no repairs/auto-fix, still diagnoses partial
+  installed fixtures for missing hooks, missing notes wiring and managed
+  config-only; `internal/setup/uninstall_test.go`);
 - CLI end-to-end tests (`internal/cli/doctor_e2e_test.go`): healthy plain/JSON
   output and help/usage exit codes; read-only vs numbered/idempotent `--fix`
   repairs; broken fixtures (missing refspec, dead hook path, invalid config,
   invalid pending spool, missing public ack, org rules cache missing,
   no-new-prompts/no-log, note without trailer, trailer without note)
   diagnosed by name; sentinel prompt/secret leak checks; `--fix` never touches
-  committed config, review skill files, public-repo acknowledgment or notes.
+  committed config, review skill files, public-repo acknowledgment or notes;
+  uninstall clean-state and uninstall CLI round trip tests in
+  `internal/cli/uninstall_e2e_test.go`.
 
 ## Related documentation
 
 - [transport.md](transport.md) — git-notes transport, hooks, spool and trailers.
 - [configuration.md](configuration.md) — effective settings, layers, org policy.
 - [redaction-rules.md](redaction-rules.md) — built-in/repo/org/local rules layers.
-- [init-design.md](init-design.md) — init wiring, hooks, notes and public-repo lock.
+- [init-design.md](init-design.md) — init wiring, hooks, notes, public-repo lock and clean uninstall.

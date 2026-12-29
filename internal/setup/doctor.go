@@ -140,6 +140,7 @@ type doctorBase struct {
 	ack              doctorAckState
 	repoCfgErr       error
 	hookProbeTimeout time.Duration
+	cleanUninstalled bool
 }
 
 type doctorSpool struct {
@@ -208,6 +209,7 @@ func Doctor(r gitutil.Repo, opts DoctorOptions) DoctorReport {
 		ack:              readDoctorAckState(r.Root),
 		repoCfgErr:       repoCfgErr,
 		hookProbeTimeout: time.Duration(probeSeconds) * time.Second,
+		cleanUninstalled: !repoLooksInstalled(r),
 	}
 
 	checks, plans := buildDoctorChecks(r, base, opts)
@@ -601,6 +603,25 @@ func doctorHooksCheck(r gitutil.Repo, base doctorBase, opts DoctorOptions) (Doct
 		hooksPathLabel += " (git core.hooksPath is set)"
 	}
 	chk.Details = append(chk.Details, "hooks directory: "+hooksPathLabel)
+	if base.cleanUninstalled {
+		for _, spec := range hooks {
+			hookPath := filepath.Join(hooksDir, spec.name)
+			content, readErr := os.ReadFile(hookPath)
+			switch {
+			case readErr == nil && isManagedHook(content):
+				chk.Details = append(chk.Details, spec.name+": managed shim present (unexpected in uninstalled state)")
+			case readErr == nil:
+				chk.Details = append(chk.Details, spec.name+": not promptpacket-managed (user hook left untouched)")
+			case errors.Is(readErr, os.ErrNotExist):
+				chk.Details = append(chk.Details, spec.name+": not installed")
+			default:
+				chk.Details = append(chk.Details, spec.name+": could not be read")
+			}
+		}
+		chk.Status = DoctorStatusOK
+		chk.Summary = "PromptPacket hooks are not installed (uninstalled or never initialized); no managed hook shims or preserved hook backups are present."
+		return chk, nil
+	}
 
 	exePath := opts.Executable
 	if exePath == "" {
@@ -743,6 +764,18 @@ func doctorHooksCheck(r gitutil.Repo, base doctorBase, opts DoctorOptions) (Doct
 
 func doctorNotesConfigCheck(r gitutil.Repo, base doctorBase) (DoctorCheck, []doctorRepairPlan) {
 	chk := DoctorCheck{ID: DoctorCheckNotesConfig, Title: "Git notes configuration"}
+	if base.cleanUninstalled {
+		chk.Status = DoctorStatusOK
+		chk.Summary = "Git notes configuration is not wired (PromptPacket is uninstalled or was never initialized); no notes fetch refspec, notes.rewriteRef entry or notes.rewriteMode concatenate is configured."
+		chk.Details = append(chk.Details, "notes fetch refspec: no managed notes refspec configured (uninstalled)")
+		chk.Details = append(chk.Details, "notes.rewriteRef: no refs/notes/promptpacket entry configured (uninstalled)")
+		if strings.TrimSpace(r.ConfigGet("notes.rewriteMode")) == "" {
+			chk.Details = append(chk.Details, "notes.rewriteMode: not configured (uninstalled)")
+		} else {
+			chk.Details = append(chk.Details, "notes.rewriteMode: custom value, not the init-set concatenate (left untouched; uninstalled)")
+		}
+		return chk, nil
+	}
 	var issues []string
 	var warns []string
 	var planned []doctorRepairPlan
@@ -851,7 +884,11 @@ func doctorCaptureCheck(r gitutil.Repo, base doctorBase, opts DoctorOptions) Doc
 	chk := DoctorCheck{ID: DoctorCheckCapture, Title: "Prompt capture"}
 	spool := base.spool
 	chk.Details = append(chk.Details, fmt.Sprintf("stale-entry window (attachStaleWindowDays): %d days (source: %s)", spool.staleWindowDays, spool.staleSource))
-	chk.Details = append(chk.Details, "capture integration: active (registered providers read local session data at hook time; no daemon/watch and no network on the commit path)")
+	if base.cleanUninstalled {
+		chk.Details = append(chk.Details, "capture integration: inactive while PromptPacket is not installed (no hooks call promptpacket capture)")
+	} else {
+		chk.Details = append(chk.Details, "capture integration: active (registered providers read local session data at hook time; no daemon/watch and no network on the commit path)")
+	}
 
 	ctx := context.Background()
 	if base.hookProbeTimeout > 0 {
@@ -942,6 +979,10 @@ func doctorCaptureCheck(r gitutil.Repo, base doctorBase, opts DoctorOptions) Doc
 		}
 	default:
 		chk.Status = DoctorStatusOK
+		if base.cleanUninstalled {
+			chk.Summary = fmt.Sprintf("PromptPacket is not installed (uninstalled or never initialized); local harness/capture inspection ran cleanly and pending entries are within the %d-day attach window, but no hooks are installed to capture prompts.", spool.staleWindowDays)
+			break
+		}
 		presentLocations := 0
 		recentSessions := 0
 		for _, provider := range inspect.Providers {
@@ -1144,7 +1185,11 @@ func doctorConfigCheck(base doctorBase) DoctorCheck {
 		chk.Fix = "Run `promptpacket init` to fetch and pin the org policy into the per-clone cache (`promptpacket doctor --fix` does not use the network)."
 	default:
 		chk.Status = DoctorStatusOK
-		chk.Summary = "Effective configuration is valid (defaults, repo, machine and org policy resolved)."
+		if base.cleanUninstalled {
+			chk.Summary = "Effective configuration is valid (defaults, repo, machine and org policy resolved); PromptPacket is not installed (no init-managed committed config fields)."
+		} else {
+			chk.Summary = "Effective configuration is valid (defaults, repo, machine and org policy resolved)."
+		}
 	}
 	return chk
 }
@@ -1243,7 +1288,11 @@ func doctorLastCommitCheck(r gitutil.Repo, base doctorBase, hooksStatus, notesSt
 	if headErr != nil {
 		if any, listErr := r.RunString("rev-list", "-n", "1", "--all"); listErr == nil && strings.TrimSpace(any) == "" {
 			chk.Status = DoctorStatusOK
-			chk.Summary = "No commits yet; there is no last commit to inspect."
+			if base.cleanUninstalled {
+				chk.Summary = "No commits yet; there is no last commit to inspect (PromptPacket is not installed; uninstalled or never initialized)."
+			} else {
+				chk.Summary = "No commits yet; there is no last commit to inspect."
+			}
 			chk.Details = append(chk.Details, spoolDetail())
 			return chk
 		}
@@ -1269,11 +1318,18 @@ func doctorLastCommitCheck(r gitutil.Repo, base doctorBase, hooksStatus, notesSt
 	if noteErr != nil {
 		chk.Status = DoctorStatusBroken
 		chk.Summary = "Could not read the prompt log note for HEAD (git notes read error)."
-		chk.Fix = "Check that the refs/notes/promptpacket ref is readable and run `promptpacket init`."
+		if base.cleanUninstalled {
+			chk.Fix = "Check that the refs/notes/promptpacket ref is readable and retry."
+		} else {
+			chk.Fix = "Check that the refs/notes/promptpacket ref is readable and run `promptpacket init`."
+		}
 		return chk
 	}
 
 	fixHook := "Reinstall the managed hooks with `promptpacket doctor --fix` (or `promptpacket init`) so future commits are consistent."
+	if base.cleanUninstalled {
+		fixHook = "PromptPacket is not installed; this existing note/trailer state was not changed. Reinstall with `promptpacket init` only if you want new commits logged."
+	}
 	switch {
 	case noteExists && hasTrailer:
 		entries, parseErr := logschema.ParseStream(noteBody)
@@ -1322,6 +1378,9 @@ func doctorLastCommitCheck(r gitutil.Repo, base doctorBase, hooksStatus, notesSt
 		isMerge := len(strings.Fields(parents)) > 2
 		sequenceKind := automatedDoctorSequenceKind(r)
 		switch {
+		case base.cleanUninstalled:
+			chk.Status = DoctorStatusOK
+			chk.Summary = "PromptPacket is not installed (uninstalled or never initialized); HEAD has no prompt log note or trailer, which is expected while uninstalled."
 		case hooksStatus == DoctorStatusBroken || notesStatus == DoctorStatusBroken:
 			chk.Status = DoctorStatusBroken
 			chk.Summary = "HEAD has no prompt log attached (no note and no trailer). The likely broken link is the hook or git-notes configuration reported above, so the hooks did not attach a log."
@@ -1385,6 +1444,12 @@ func doctorVisibilityCheck(base doctorBase) DoctorCheck {
 	chk.Details = append(chk.Details, fmt.Sprintf("repository: %s (remote %s)", expected, remoteLabel))
 	chk.Details = append(chk.Details, fmt.Sprintf("detectable visibility: %s (check timeout %ds, source: %s)", visLabel, int(timeout/time.Second), timeoutSource))
 	ack := base.ack
+	if base.cleanUninstalled && !ack.configErr && !ack.present && ack.parseErr == nil {
+		chk.Status = DoctorStatusOK
+		chk.Summary = "PromptPacket is not installed (uninstalled or never initialized); no public-repo acknowledgment is required while uninstalled."
+		chk.Details = append(chk.Details, "public-repo acknowledgment: not present (not required while PromptPacket is uninstalled)")
+		return chk
+	}
 
 	switch {
 	case ack.configErr:

@@ -67,6 +67,7 @@ model. PromptPacket keeps the prompts.
   - [What init automates now](#what-init-automates-now)
   - [What init still will automate](#what-init-still-will-automate)
   - [Public-repository lock](#public-repository-lock)
+  - [Uninstall (clean removal)](#uninstall-clean-removal)
   - [Manual setup (what init will automate)](#manual-setup-what-init-will-automate)
 - [Principles](#principles)
 - [License](#license)
@@ -91,6 +92,7 @@ hooks capture automatically at `commit-msg` time.
 | Command | What it does |
 | --- | --- |
 | `init` | Wires per-clone git-notes configuration and warn-only git hooks; enforces the public-repository lock (best-effort visibility detection with a deliberate typed opt-in for public or unknown-visibility repos); manages `reviewSkill` in `.promptpacket.json`; validates committed repo redaction rules; fetches/pins optional org rules and `orgPolicy` behavior policy; installs the embedded, version-stamped review skill into supported harnesses (opt-out). |
+| `uninstall` | Safely and idempotently reverses only what `init` installed: managed hook shims (restoring preserved pre-existing hooks), unmodified managed review skill files, init-managed config fields leaving unrelated fields, and per-clone notes wiring (preserving other config). Notes and `refs/notes/promptpacket` are never deleted by default (`--delete-notes` explicitly deletes only the local ref, with caveats); supports `--dry-run` and value-free `--json`. After a clean uninstall, `doctor` reports the uninstalled clean state honestly. |
 | `config` | Shows effective behavior settings with their source layer and org policy state. |
 | `doctor` | Diagnoses why a prompt log was not attached: read-only by default, with safe reversible `--fix` repairs for hooks and per-clone notes wiring. Capture-dependent checks are live: harness session locations, recent sessions, capture watermark state/overrides, and pending spool. |
 | `capture` | Reads local OpenCode and VS Code/Copilot session data (legacy `workspaceStorage` chat sessions and the Copilot CLI session store used by newer agent-host sessions) at hook time and writes only redacted entries into the per-worktree pending spool. |
@@ -119,7 +121,7 @@ hooks capture automatically at `commit-msg` time.
 | Review skill and deterministic review table | [`docs/review.md`](docs/review.md) |
 | Doctor diagnostics and exit codes | [`docs/doctor.md`](docs/doctor.md) |
 | Behavior settings, layers/precedence and org policy | [`docs/configuration.md`](docs/configuration.md) |
-| Planned setup flow | [`docs/init-design.md`](docs/init-design.md) |
+| Init setup flow and clean uninstall | [`docs/init-design.md`](docs/init-design.md) |
 | Versioning and releases | [`docs/release-process.md`](docs/release-process.md) |
 | Custom redaction rules and org include | [`docs/redaction-rules.md`](docs/redaction-rules.md) |
 | Integration testing strategy | [`docs/integration-testing.md`](docs/integration-testing.md) |
@@ -156,9 +158,10 @@ requires.
 | **Example pipelines and canary** | Forge APIs when you run them. | Copy-and-own CI examples and test tooling, not part of the binary's runtime. |
 
 The `commit-msg` and `post-commit` hooks, hook-time `capture`, `backfill`
-(without `--push`), `redact`, `config`, extraction, `review-table` and `rules`
-run locally without network access (org rules and org policy are served from
-per-clone caches; refresh stays in `init`).
+(without `--push`), `redact`, `config`, `uninstall` (including
+`--delete-notes`, which deletes only the local notes ref), extraction,
+`review-table` and `rules` run locally without network access (org rules and
+org policy are served from per-clone caches; refresh stays in `init`).
 
 ### Local-only operations and limits
 
@@ -191,6 +194,10 @@ per-clone caches; refresh stays in `init`).
 - **Examples and canary stay outside the binary:** the example PR pipelines under
   `examples/` and the canary under `canary/` call forge APIs when run, but they
   are copy-and-own CI examples and test tooling.
+- **Uninstall is local-only:** `promptpacket uninstall` only reads/removes local
+  files and local git config, never uses the network, and never deletes notes or
+  `refs/notes/promptpacket` unless `--delete-notes` is explicitly passed (local
+  ref deletion only; remote notes deletion stays manual).
 
 ## Building from source
 
@@ -819,6 +826,13 @@ link and names the broken one in plain language.
 | Last commit | Note/trailer presence and hash consistency, pending spool. |
 | Public-repo acknowledgment | Compared against best-effort detectable visibility. |
 
+After a clean `promptpacket uninstall` (or in a never-initialized repository),
+doctor reports the uninstalled state honestly as healthy (`exit 0`) with
+explicit "not installed"/"not wired" summaries and no fixes or repair nags;
+existing notes are preserved and consistent note/trailer state stays ok. Partial
+installs and installed-but-broken setups are still diagnosed as broken (see
+[docs/doctor.md](docs/doctor.md#uninstalled-clean-state)).
+
 ### Commands
 
 ```bash
@@ -885,6 +899,7 @@ Installation records `"reviewSkill"` in `.promptpacket.json`.
 promptpacket init                   # install/update; reviewSkill defaults true
 promptpacket init --no-review-skill # opt out; records reviewSkill=false, leaves existing files untouched
 promptpacket init --review-skill    # re-enable/install, overriding an opt-out
+promptpacket uninstall              # remove unmodified managed skill files; modified/unmanaged preserved with warning
 ```
 
 ### Skill behavior
@@ -1143,14 +1158,63 @@ promptpacket init --accept-public-repo my-repo-dir     # no/unknown remote: dire
   `init` run. There is no background or periodic visibility detection without
   re-running `init` yet (a CI or pre-push check is possible future work).
 
+### Uninstall (clean removal)
+
+`promptpacket uninstall` reverses only what `init` installed, safely and
+idempotently on partially installed or already-clean repositories:
+
+```bash
+promptpacket uninstall                 # apply safe removals; notes preserved by default
+promptpacket uninstall --dry-run       # show every planned removal without applying it
+promptpacket uninstall --json          # value-free machine-readable report (promptpacket-uninstall/0.1)
+promptpacket uninstall --delete-notes  # explicit opt-in: delete ONLY the local refs/notes/promptpacket ref
+```
+
+- **Hooks:** removes only structurally recognized managed `commit-msg`,
+  `post-commit` and `pre-push` shims; restores preserved pre-existing hooks
+  (`<hook>.pre-promptpacket` / `.pre-promptpacket.*`) to the hook slot when free
+  and preserves mode; leaves foreign/unrecognized hooks and conflicting extra
+  backups untouched with warnings; respects `core.hooksPath` and linked
+  worktrees.
+- **Review skill:** removes only unmodified promptpacket-managed skill files
+  installed by `init` (plus the now-empty skill directory); unmanaged and
+  locally modified skills are preserved with warnings.
+- **`.promptpacket.json`:** removes the init-managed fields `reviewSkill` and
+  `publicRepoAcknowledgment`; unrelated fields (`version`, `ecosystem`,
+  `harnesses`, `settings`, `orgRules`, `orgPolicy`, custom fields) are
+  preserved; malformed config/managed fields are left untouched with a
+  value-free warning; if no keys remain the file is removed.
+- **Per-clone notes wiring:** removes the canonical
+  `+refs/notes/promptpacket:refs/notes/promptpacket` fetch refspec from
+  configured remotes (preserving other refspecs), exact
+  `refs/notes/promptpacket` entries from `notes.rewriteRef` (preserving other
+  values), and `notes.rewriteMode` only when it is exactly the init-set
+  `concatenate`; custom notes config and unrelated git config are untouched.
+- **Notes safety:** notes and `refs/notes/promptpacket` are **never deleted by
+  default**. `--delete-notes` explicitly deletes only the local notes ref (no
+  network) and warns loudly: other clones/remotes may retain notes, a fetch or
+  another clone's `pre-push` push can resurrect notes, commit messages remain
+  without PromptPacket trailers, and remote notes deletion is manual and out of
+  scope. Default keeps notes forever (ADR 0010).
+- **Reporting and exit codes:** reports every applied/planned action as
+  value-free paths/actions with warnings for skipped unsafe pieces; exit `0`
+  success (including clean/dry-run), `1` failure, `2` usage error. Clean
+  uninstall is idempotent and partial-install safe.
+- **Doctor afterward:** `promptpacket doctor` verifies the uninstalled clean
+  state honestly (`healthy`, exit `0`, no reinstall nag) while still diagnosing
+  partial/broken installed setups. Exact rules and JSON schema:
+  [docs/init-design.md §8](docs/init-design.md#8-uninstall-implemented-issue-64),
+  [docs/transport.md](docs/transport.md), [docs/doctor.md](docs/doctor.md).
+
 ### Manual setup (what init will automate)
 
 The per-clone git settings are not committable, so every clone (developer or CI)
 applies them. `init` now automates the git-notes configuration and hook
 installation below, plus the public-repository lock, review skill and
 `reviewSkill` config (see [Public-repository lock](#public-repository-lock) and
-[Review skill and review table](#review-skill-and-review-table)). These manual
-commands remain valid equivalents:
+[Review skill and review table](#review-skill-and-review-table)); `uninstall`
+reverses that wiring safely (see [Uninstall (clean removal)](#uninstall-clean-removal)).
+These manual commands remain valid equivalents:
 
 ```bash
 # Fetch and push the prompts notes ref explicitly (notes do not travel by default).

@@ -22,7 +22,7 @@ duplicating them.
 | [0010](0010-notes-retention-keep-forever-default.md) | Accepted (2026-12-28) | Keep notes forever by default; no v1 fetch-side/archive/prune cleanup; reserved `notesRetentionDays=0` and future sequencing/prune constraints. |
 | [0011](0011-strict-parsing-and-value-free-diagnostics.md) | Accepted (2026-12-28) | Strict JSON/input validation everywhere, bounded hardened pointers, and value-free/sanitized errors, warnings, findings and diagnostics. |
 | [0012](0012-testing-and-canary-strategy.md) | Accepted (2026-12-28); amended (2026-12-28) | Four-layer testing strategy; fixtures/ephemeral repos/stubbed forge API are the required PR gate; secret-gated live canary is nightly/manual only; token hygiene and cleanup. |
-| [0013](0013-init-and-doctor-trust-boundaries.md) | Accepted (2026-12-28); amended (2026-12-28) | `init` idempotence/safety, hook preservation/chaining, warn-only fetch failures; `doctor` read-only default, narrow reversible `--fix`, exit codes and honest deferred checks; #50 capture checks live with generic provider inspection and honest healthy/fix wording. |
+| [0013](0013-init-and-doctor-trust-boundaries.md) | Accepted (2026-12-28); amended (2026-12-28) | `init` idempotence/safety, hook preservation/chaining, warn-only fetch failures; `doctor` read-only default, narrow reversible `--fix`, exit codes and honest deferred checks; #50 capture checks live with generic provider inspection and honest healthy/fix wording; #64 clean `uninstall` reverses only init-installed artifacts (hook restoration, managed skill/config/wiring rules, notes preserved by default with explicit `--delete-notes` caveats, dry-run/idempotence/value-free report) and doctor conservative uninstalled clean-state detection. |
 | [0014](0014-promptpacket-product-identity-and-rename.md) | Accepted (2026-12-28) | PromptPacket / `promptpacket` no-dash identity across repo, module, CLI, config/env/notes/schema/trailers, skill, comment marker, canaries and release assets; clean break with no retired-name aliases; next release `v0.2.0`; avoid `PromptPack` alias/tagline. |
 | [0015](0015-copilot-cli-session-store-and-backfill.md) | Accepted (2026-12-28); amended (2026-12-28) | Second Copilot source reads the Copilot CLI session store (`~/.copilot/session-store.db`) read-only (`assistant_usage_events.reasoning_effort` populates optional `reasoningEffort`, ADR 0004 amendment) plus `session-state` events for redacted reasoning tails; `promptpacket backfill` reconstructs missing notes for existing commits (no history rewrite/trailers, defensive redaction and non-force note writes, caveats documented). |
 
@@ -47,7 +47,7 @@ Trigger areas (non-exhaustive):
 - notes/local-log retention or history-rewrite policy (ADR 0010);
 - strict parsing, value-free diagnostics or secret-handling posture (ADR 0011);
 - testing layers, CI gates, live canary or credential policy (ADR 0012);
-- `init` safety/hook chaining or `doctor` diagnostic/repair boundaries (ADR 0013);
+- `init` safety/hook chaining, clean `uninstall` reversal/notes-deletion opt-in or `doctor` diagnostic/repair/clean-state boundaries (ADR 0013);
 - product/repository/package identity, canonical identifiers or retired-name compatibility/aliases (ADR 0014);
 - Copilot CLI session-store capture, backfill/history-repair commands or explicit backfill notes pushes (ADR 0015).
 

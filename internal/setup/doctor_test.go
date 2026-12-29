@@ -1084,10 +1084,10 @@ func TestDoctorVisibilityAcknowledgmentStates(t *testing.T) {
 }
 
 func TestDoctorVisibilityAPIWithHttptest(t *testing.T) {
-	repo := newTempRepo(t)
+	repo, _ := newDoctorFixture(t)
 	setupGitRun(t, repo.Root, "config", "user.name", "Test User")
 	setupGitRun(t, repo.Root, "config", "user.email", "test@example.com")
-	setupGitRun(t, repo.Root, "remote", "add", "origin", "https://github.com/acme/widgets")
+	setupGitRun(t, repo.Root, "remote", "set-url", "origin", "https://github.com/acme/widgets")
 
 	env := map[string]string{"GITHUB_TOKEN": "ghp_synthetic_doctor_probe_token"}
 	var gotAuth string
