@@ -668,11 +668,16 @@ func doctorHooksCheck(r gitutil.Repo, base doctorBase, opts DoctorOptions) (Doct
 		}
 		if !isManagedHook(content) {
 			issue := fmt.Sprintf("%s hook is not the promptpacket managed hook (a user hook is installed or the managed hook was replaced)", spec.name)
+			detail := spec.name + ": not a managed promptpacket hook" + backupNote
+			if looksPromptPacketRelatedHook(content) {
+				issue = fmt.Sprintf("%s hook looks promptpacket-related (contains the managed sentinel prefix) but is not a structurally recognized managed shim (modified/edited shim or user hook)", spec.name)
+				detail = spec.name + ": promptpacket-related but unrecognized hook (not structurally managed)" + backupNote
+			}
 			if len(backups) > 0 {
 				issue += fmt.Sprintf("; the preserved hook %s is not chained", filepath.Base(backups[0]))
 			}
 			issues = append(issues, issue)
-			chk.Details = append(chk.Details, spec.name+": not a managed promptpacket hook"+backupNote)
+			chk.Details = append(chk.Details, detail)
 			continue
 		}
 

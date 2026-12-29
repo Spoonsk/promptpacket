@@ -142,7 +142,9 @@ Notes on settings with deferred or partial wiring:
   to **0 = keep notes forever**; positive values up to 36500 are a future
   opt-in cut-off. **No pruning, archive or fetch-side implementation ships in
   v1 and positive values do nothing today**: they are validated, overridable
-  (repo/machine/org-policy bounds/locks) and inspectable only. The
+  (repo/machine/org-policy bounds/locks) and inspectable only. Clean uninstall's
+  separate explicit `uninstall --delete-notes` local ref deletion is not a
+  retention setting/feature (ADR 0010 amendment). The
   document-and-stop / keep-forever decision, the options and the future
   sequencing are recorded in
   [architecture.md](architecture.md#decisions-2026-12-28) and
@@ -476,7 +478,7 @@ Fixed non-configurable constants (not behavior settings) audited from the code:
 | Git child pipe wait guards | `commandWaitDelay = 250ms`, `orgFetchWaitDelay = 2s` | `internal/gitutil/git.go`, `internal/rulelayers/org.go` | Bounded `WaitDelay` after a cancelled/killed git child so inherited pipes cannot hang; cleanup safety after the configurable hook/fetch timeout fires. |
 | Org fetch pin syntax / integrity | full 40-char lowercase commit SHA, `sha256:<64 hex>`, strict pointer fields | `internal/rulelayers/org.go` | Pin integrity and credential-free config; fixed security format. |
 | Visibility API response limit | 1 MiB (`io.LimitReader`) | `internal/setup/visibility.go` | Bounded HTTP response memory; timeout is the configurable `visibilityCheckTimeoutSeconds` setting. |
-| Notes retention | keep notes forever by default; no pruning shipped | `docs/transport.md` (note size and growth / retention decision), `docs/architecture.md` (retention decision) | `notesRetentionDays` is a reserved documented setting (default 0 = keep forever, range 0..36500); no automatic or opt-in cleanup, archive or fetch-side implementation ships in v1, so no fixed retention constant applies (see [Retention decision and future options](transport.md#retention-decision-and-future-options-2026-12-28)). |
+| Notes retention | keep notes forever by default; no pruning shipped; separate explicit local ref deletion only via `uninstall --delete-notes` (not retention/prune) | `docs/transport.md` (note size and growth / retention decision), `docs/architecture.md` (retention decision), ADR 0010 amendment | `notesRetentionDays` is a reserved documented setting (default 0 = keep forever, range 0..36500); no automatic or opt-in retention cleanup, archive or fetch-side implementation ships in v1, so no fixed retention constant applies (see [Retention decision and future options](transport.md#retention-decision-and-future-options-2026-12-28)). Clean uninstall's `--delete-notes` is an explicit local `refs/notes/promptpacket` ref deletion opt-in with resurrection/other-clone caveats, not a retention feature. |
 
 All time-bound or behavior-changing numbers found in the audit are now
 documented settings with defaults in the table above: stale attach window

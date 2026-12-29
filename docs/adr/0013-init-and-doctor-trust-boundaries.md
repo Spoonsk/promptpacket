@@ -163,7 +163,12 @@ Details live in [init-design.md](../init-design.md), [doctor.md](../doctor.md),
   value-free `--json` (`promptpacket-uninstall/0.1`), exits `0` on success
   including already-clean/dry-run, `1` failure, `2` usage error, and never
   touches prompts, notes, history, pending spools, watermarks or unrelated
-  user files/config/git config.
+  user files/config/git config. On a mid-run failure it still reports the
+  actions applied so far in plain output and JSON (`ok: false`, `exitCode: 1`,
+  sanitized `error`, applied `actions`), is re-runnable/idempotent, and
+  sanitizes uninstall errors to action/key plus exit-status/reason category
+  without command args, preserved config values, raw git stderr or raw OS
+  errors (ADR 0011); CLI outside-work-tree errors are value-free too.
 - **Hooks:** removes only structurally recognized managed `commit-msg`,
   `post-commit` and `pre-push` shims (`isManagedHook`), respecting
   `core.hooksPath` and linked worktrees via `HooksDir`. Restores a preserved
@@ -199,24 +204,29 @@ Details live in [init-design.md](../init-design.md), [doctor.md](../doctor.md),
   and warns loudly with the ADR 0010 caveats: other clones/remotes may retain
   notes, fetch or a stale clone's `pre-push` push can resurrect deleted notes
   (local notes history/objects may remain until GC), commits remain
-  trailer-less, and remote notes deletion is manual/out of scope. Keep-forever
+  trailer-less, and remote notes deletion is manual/out of scope. `--dry-run`
+  only plans deletion, performs no deletion, and uses dry-run warning wording
+  ("would be deleted"); absent-ref wording is accurate too. Keep-forever
   default (ADR 0010) is unchanged; uninstall is not a retention feature.
 - **Doctor clean state:** doctor conservatively detects an uninstalled or
   never-initialized repository only when **no** managed hook shim or preserved
-  hook backup exists, **no** managed notes wiring (canonical/conflicting notes
-  fetch refspec, `notes.rewriteRef refs/notes/promptpacket`, single
-  `notes.rewriteMode concatenate`), **no** init-managed config field
-  (`reviewSkill`/`publicRepoAcknowledgment`; unreadable/malformed config does
-  not qualify), and **no** unmodified managed skill file remains. Preserved
-  notes ref, pending spool, capture watermark, caches and preserved unrelated
-  config fields do not block clean detection. In that state hooks/notes checks
-  are `ok` with explicit uninstalled wording and no fix/auto-repair plans,
-  last-commit with no note/trailer (including unborn HEAD) is `ok`, and no
-  public-repo acknowledgment is required (visibility check `ok`); capture,
-  redaction and configuration checks still report real issues. Partial installs
-  or installed-but-broken setups (any remaining signal) keep the normal
-  diagnosis where missing hooks/notes wiring/config are broken. `--fix` scope
-  is unchanged and performs no repairs/writes in the clean state.
+  hook backup exists (a sentinel-prefixed but non-structurally-managed hook is
+  also treated as an installed-artifact signal/not clean, and diagnosed as
+  promptpacket-related/unrecognized), **no** managed notes wiring
+  (canonical/conflicting notes fetch refspec, `notes.rewriteRef
+  refs/notes/promptpacket`, single `notes.rewriteMode concatenate`), **no**
+  init-managed config field (`reviewSkill`/`publicRepoAcknowledgment`;
+  unreadable/malformed config does not qualify), and **no** unmodified managed
+  skill file remains. Preserved notes ref, pending spool, capture watermark,
+  caches and preserved unrelated config fields do not block clean detection. In
+  that state hooks/notes checks are `ok` with explicit uninstalled wording and
+  no fix/auto-repair plans, last-commit with no note/trailer (including unborn
+  HEAD) is `ok`, and no public-repo acknowledgment is required (visibility
+  check `ok`); capture, redaction and configuration checks still report real
+  issues. Partial installs or installed-but-broken setups (any remaining
+  signal) keep the normal diagnosis where missing hooks/notes wiring/config are
+  broken. `--fix` scope is unchanged and performs no repairs/writes in the
+  clean state.
 - Evidence: issue #64; [init-design.md](../init-design.md#8-uninstall-implemented-issue-64),
   [transport.md](../transport.md),
   [doctor.md](../doctor.md#uninstalled-clean-state); `internal/setup/uninstall.go`,

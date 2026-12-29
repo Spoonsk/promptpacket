@@ -1198,8 +1198,13 @@ promptpacket uninstall --delete-notes  # explicit opt-in: delete ONLY the local 
   scope. Default keeps notes forever (ADR 0010).
 - **Reporting and exit codes:** reports every applied/planned action as
   value-free paths/actions with warnings for skipped unsafe pieces; exit `0`
-  success (including clean/dry-run), `1` failure, `2` usage error. Clean
-  uninstall is idempotent and partial-install safe.
+  success (including clean/dry-run), `1` failure, `2` usage error. On a mid-run
+  failure it still reports actions applied so far (plain and JSON `ok:false`,
+  `exitCode:1`, value-free `error`) and exits `1`; re-running is idempotent.
+  Errors are sanitized (action/key + exit-status/reason category, never raw
+  config values, git arguments/stderr or OS errors). Clean uninstall is
+  idempotent and partial-install safe; `--dry-run --delete-notes` only plans
+  deletion with dry-run wording.
 - **Doctor afterward:** `promptpacket doctor` verifies the uninstalled clean
   state honestly (`healthy`, exit `0`, no reinstall nag) while still diagnosing
   partial/broken installed setups. Exact rules and JSON schema:

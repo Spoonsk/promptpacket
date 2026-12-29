@@ -163,16 +163,21 @@ already-clean repositories, and reports exactly what it did (or would do in
 
 Notes safety: uninstall NEVER deletes prompt notes or the refs/notes/promptpacket
 ref by default. Pass --delete-notes explicitly to delete only the local
-refs/notes/promptpacket ref (local ref deletion only, no network). Caveats:
-other clones and remotes may retain notes; a fetch or another clone's pre-push
-push may resurrect deleted notes; existing commit messages remain without
-PromptPacket trailers; remote notes deletion is manual and out of scope.
+refs/notes/promptpacket ref (local ref deletion only, no network; --dry-run only
+plans it and performs no deletion). Caveats: other clones and remotes may retain
+notes; a fetch or another clone's pre-push push may resurrect deleted notes;
+existing commit messages remain without PromptPacket trailers; remote notes
+deletion is manual and out of scope.
 
 --dry-run plans every removal without applying it. --json prints a value-free
-report (schemaVersion "promptpacket-uninstall/0.1", dryRun, repoRoot,
-hooksDir, actions, warnings, notesRef, notesRefExists, notesRefDeleted,
-notesRefPreserved, deleteNotesRequested). Warning and error output never
-prints prompt content, secrets, credentials or raw config values.
+report (schemaVersion "promptpacket-uninstall/0.1", dryRun, ok, exitCode,
+error (value-free, omitted on success), repoRoot, hooksDir, actions, warnings,
+notesRef, notesRefExists, notesRefDeleted, notesRefPreserved,
+deleteNotesRequested). If an action fails after some removals were applied,
+the report still lists the applied actions so far (plain and JSON), prints a
+value-free error and exits 1; re-running is idempotent. Warning and error
+output never prints prompt content, secrets, credentials, raw config values or
+raw git/OS command output.
 
 Exit codes: 0 success (including already clean and dry-run), 1 failure,
 2 usage error.
@@ -830,6 +835,9 @@ const uninstallSchemaVersion = "promptpacket-uninstall/0.1"
 type uninstallReport struct {
 	SchemaVersion        string   `json:"schemaVersion"`
 	DryRun               bool     `json:"dryRun"`
+	OK                   bool     `json:"ok"`
+	ExitCode             int      `json:"exitCode"`
+	Error                string   `json:"error,omitempty"`
 	RepoRoot             string   `json:"repoRoot"`
 	HooksDir             string   `json:"hooksDir"`
 	Actions              []string `json:"actions"`
@@ -839,6 +847,48 @@ type uninstallReport struct {
 	NotesRefDeleted      bool     `json:"notesRefDeleted"`
 	NotesRefPreserved    bool     `json:"notesRefPreserved"`
 	DeleteNotesRequested bool     `json:"deleteNotesRequested"`
+}
+
+func printUninstallPlain(w io.Writer, res setup.UninstallResult, failed bool) {
+	if res.DryRun {
+		fmt.Fprintf(w, "%s uninstall (dry run): repository %s\n", binaryName, res.RepoRoot)
+	} else {
+		fmt.Fprintf(w, "%s uninstall: repository %s\n", binaryName, res.RepoRoot)
+	}
+	if len(res.Actions) == 0 {
+		switch {
+		case failed && res.DryRun:
+			fmt.Fprintf(w, "No planned actions were reported before the failure.\n")
+		case failed:
+			fmt.Fprintf(w, "No actions were applied before the failure.\n")
+		case res.DryRun:
+			fmt.Fprintf(w, "No changes needed; repository already clean.\n")
+		default:
+			fmt.Fprintf(w, "Already clean; no changes made.\n")
+		}
+	} else {
+		for _, a := range res.Actions {
+			if res.DryRun {
+				fmt.Fprintf(w, "[dry-run] %s\n", a)
+			} else {
+				fmt.Fprintf(w, " - %s\n", a)
+			}
+		}
+	}
+	switch {
+	case res.NotesRefDeleted:
+		fmt.Fprintf(w, "Notes ref %s: deleted locally (other clones/remotes may retain notes; commits remain without PromptPacket trailers).\n", res.NotesRef)
+	case res.DeleteNotesRequested && res.DryRun && res.NotesRefExists:
+		fmt.Fprintf(w, "Notes ref %s: planned for local deletion only (dry run; no deletion performed; no network).\n", res.NotesRef)
+	case res.DeleteNotesRequested && res.DryRun:
+		fmt.Fprintf(w, "Notes ref %s: not present; nothing would be deleted (dry run; no network).\n", res.NotesRef)
+	case res.DeleteNotesRequested && !res.NotesRefExists:
+		fmt.Fprintf(w, "Notes ref %s: not present; nothing to delete.\n", res.NotesRef)
+	case res.DeleteNotesRequested:
+		fmt.Fprintf(w, "Notes ref %s: preserved (nothing deleted).\n", res.NotesRef)
+	default:
+		fmt.Fprintf(w, "Notes ref %s: preserved (not deleted by default; pass --delete-notes to delete only the local ref; other clones and remotes may retain notes).\n", res.NotesRef)
+	}
 }
 
 func runUninstall(args []string, stdout, stderr io.Writer) int {
@@ -867,21 +917,26 @@ func runUninstall(args []string, stdout, stderr io.Writer) int {
 	}
 	repo, err := gitutil.Discover("")
 	if err != nil {
-		fmt.Fprintf(stderr, "%s uninstall: not a git work tree: %v\n", binaryName, err)
+		fmt.Fprintf(stderr, "%s uninstall: not a git work tree\n", binaryName)
 		return 1
 	}
-	res, err := setup.Uninstall(repo, setup.UninstallOptions{DryRun: dryRun, DeleteNotes: deleteNotes})
-	if err != nil {
-		fmt.Fprintf(stderr, "%s uninstall: %v\n", binaryName, err)
-		return 1
-	}
+	res, uninstErr := setup.Uninstall(repo, setup.UninstallOptions{DryRun: dryRun, DeleteNotes: deleteNotes})
 	for _, w := range res.Warnings {
 		fmt.Fprintf(stderr, "%s: warning: %s\n", binaryName, w)
+	}
+	exitCode := 0
+	errMessage := ""
+	if uninstErr != nil {
+		exitCode = 1
+		errMessage = uninstErr.Error()
 	}
 	if jsonOutput {
 		rep := uninstallReport{
 			SchemaVersion:        uninstallSchemaVersion,
 			DryRun:               res.DryRun,
+			OK:                   uninstErr == nil,
+			ExitCode:             exitCode,
+			Error:                errMessage,
 			RepoRoot:             res.RepoRoot,
 			HooksDir:             res.HooksDir,
 			Actions:              res.Actions,
@@ -896,41 +951,18 @@ func runUninstall(args []string, stdout, stderr io.Writer) int {
 		enc.SetEscapeHTML(false)
 		enc.SetIndent("", "  ")
 		if err := enc.Encode(rep); err != nil {
-			fmt.Fprintf(stderr, "%s uninstall: failed to write output: %v\n", binaryName, err)
+			fmt.Fprintf(stderr, "%s uninstall: failed to write output\n", binaryName)
 			return 1
 		}
-		return 0
-	}
-	if res.DryRun {
-		fmt.Fprintf(stdout, "%s uninstall (dry run): repository %s\n", binaryName, res.RepoRoot)
-		if len(res.Actions) == 0 {
-			fmt.Fprintf(stdout, "No changes needed; repository already clean.\n")
-		} else {
-			for _, a := range res.Actions {
-				fmt.Fprintf(stdout, "[dry-run] %s\n", a)
-			}
+		if uninstErr != nil {
+			fmt.Fprintf(stderr, "%s uninstall: %s\n", binaryName, errMessage)
 		}
-	} else {
-		fmt.Fprintf(stdout, "%s uninstall: repository %s\n", binaryName, res.RepoRoot)
-		if len(res.Actions) == 0 {
-			fmt.Fprintf(stdout, "Already clean; no changes made.\n")
-		} else {
-			for _, a := range res.Actions {
-				fmt.Fprintf(stdout, " - %s\n", a)
-			}
-		}
+		return exitCode
 	}
-	switch {
-	case res.NotesRefDeleted:
-		fmt.Fprintf(stdout, "Notes ref %s: deleted locally (other clones/remotes may retain notes; commits remain without PromptPacket trailers).\n", res.NotesRef)
-	case res.DeleteNotesRequested && res.DryRun && res.NotesRefExists:
-		fmt.Fprintf(stdout, "Notes ref %s: planned for local deletion only (dry run; no network).\n", res.NotesRef)
-	case res.DeleteNotesRequested && !res.NotesRefExists:
-		fmt.Fprintf(stdout, "Notes ref %s: not present; nothing to delete.\n", res.NotesRef)
-	case res.DeleteNotesRequested:
-		fmt.Fprintf(stdout, "Notes ref %s: preserved (nothing deleted).\n", res.NotesRef)
-	default:
-		fmt.Fprintf(stdout, "Notes ref %s: preserved (not deleted by default; pass --delete-notes to delete only the local ref; other clones and remotes may retain notes).\n", res.NotesRef)
+	printUninstallPlain(stdout, res, uninstErr != nil)
+	if uninstErr != nil {
+		fmt.Fprintf(stderr, "%s uninstall: %s\n", binaryName, errMessage)
+		return 1
 	}
 	return 0
 }

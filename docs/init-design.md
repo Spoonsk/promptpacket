@@ -478,7 +478,7 @@ promptpacket uninstall [--dry-run] [--json] [--delete-notes]
 | --- | --- |
 | `--dry-run` | Print every planned removal without applying it (no files or git config changed). |
 | `--json` | Print the value-free machine-readable report (`promptpacket-uninstall/0.1`, schema below). |
-| `--delete-notes` | Explicit opt-in: delete **only the local** `refs/notes/promptpacket` ref (local `git update-ref -d`, no network). Never deletes notes without this flag. |
+| `--delete-notes` | Explicit opt-in: delete **only the local** `refs/notes/promptpacket` ref (local `git update-ref -d`, no network). Never deletes notes without this flag; `--dry-run` only plans it (no deletion) with dry-run wording. |
 
 Exit codes: `0` success (including already clean and `--dry-run`); `1` failure
 (not a git work tree or a local read/write/git failure); `2` usage error
@@ -499,8 +499,10 @@ failure.
   preserved backup exists but the hook slot is occupied by a non-managed file,
   the file and backup are both preserved with a warning. A hook file that
   looks PromptPacket-related (contains the managed sentinel prefix) but is not
-  structurally recognized is left untouched with a warning. Unrelated files in
-  the hooks directory are never touched.
+  structurally recognized is left untouched with a warning; doctor also treats
+  such sentinel-prefixed hooks as installed-artifact signals (not a clean
+  uninstalled state) rather than as clean user hooks. Unrelated files in the
+  hooks directory are never touched.
 - **Review skill:** uses `skill.Inspect` for each supported harness path.
   Unmodified managed skill files (`Managed && ValidHeader && BodyMatches`) are
   removed, along with the `promptpacket-review` directory only when it becomes
@@ -559,6 +561,13 @@ that used PromptPacket keeps its logs unless the user explicitly opts in.
 
 - Re-running uninstall on an already-clean repository reports `Already clean;
   no changes made.` (JSON: empty `actions`) and leaves everything untouched.
+- If an action fails part-way (for example a git config write or file
+  operation fails), uninstall still reports every action already applied (plain
+  list / JSON `actions`), prints a value-free error (action description plus a
+  category such as `git command failed (exit code N)` or `permission denied` —
+  never command arguments, preserved config values or raw stderr/OS output),
+  sets JSON `ok: false`, `exitCode: 1` with the sanitized `error`, and exits
+  `1`. Re-running is idempotent and completes the remaining work.
 - Partial installs (missing hooks, absent skill, absent/malformed config,
   backups only, missing notes wiring, foreign hooks) clean only the safely
   removable pieces and report warnings for skipped unsafe pieces; they do not
@@ -578,6 +587,8 @@ written to stderr, like `capture`/`backfill`):
 {
   "schemaVersion": "promptpacket-uninstall/0.1",
   "dryRun": false,
+  "ok": true,
+  "exitCode": 0,
   "repoRoot": "/path/to/repo",
   "hooksDir": "/path/to/repo/.git/hooks",
   "actions": ["remove managed commit-msg hook shim at ...", "..."],
@@ -590,10 +601,17 @@ written to stderr, like `capture`/`backfill`):
 }
 ```
 
-In `--dry-run`, `actions` lists planned operations and `notesRefDeleted` stays
-`false`; actual deletion only happens on an applied `--delete-notes` run.
+`ok` is true on success and false on failure; `exitCode` is `0` or `1`; the
+optional `error` field is a value-free failure summary (omitted on success)
+and `actions` lists applied actions so far even on failure. In `--dry-run`,
+`actions` lists planned operations and `notesRefDeleted` stays `false`; actual
+deletion only happens on an applied `--delete-notes` run, and
 `notesRefPreserved` is true unless the local notes ref was actually deleted.
 `notesRefExists` reports whether the local ref existed when inspected.
+`--delete-notes` warning wording is dry-run-specific when `--dry-run` is set
+("would be deleted"; no deletion performed in a dry run) and explicitly says
+nothing is deleted when the local ref is absent; plain output, stderr warnings
+and JSON warnings agree.
 
 - Hooks and per-clone git config are shared by linked worktrees (removed
   through the shared hooks dir/config); committed review-skill and

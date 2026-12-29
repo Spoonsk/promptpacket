@@ -19,6 +19,34 @@ import (
 type UninstallOptions struct {
 	DryRun      bool
 	DeleteNotes bool
+
+	// runGit is a package-test seam overriding git command execution in uninstall
+	// apply closures; nil runs git normally. The CLI never sets it.
+	runGit func(args ...string) ([]byte, []byte, error)
+}
+
+// sanitizeUninstallError turns apply-time errors into value-free categories.
+// Git command failures report only the exit status category, never command
+// arguments, config values or stderr; OS/filesystem failures report a fixed
+// reason category. Action descriptions carry only safe paths/keys/counts.
+func sanitizeUninstallError(err error) string {
+	var cmdErr *gitutil.CommandError
+	if errors.As(err, &cmdErr) {
+		if code := gitutil.ExitCode(err); code >= 0 {
+			return fmt.Sprintf("git command failed (exit code %d)", code)
+		}
+		return "git command failed"
+	}
+	switch {
+	case errors.Is(err, os.ErrPermission):
+		return "permission denied"
+	case errors.Is(err, os.ErrNotExist):
+		return "file not found"
+	case errors.Is(err, os.ErrExist):
+		return "file already exists"
+	default:
+		return "local operation failed"
+	}
 }
 
 // UninstallResult reports what uninstall did (or would do in dry-run).
@@ -253,7 +281,7 @@ func planUninstallRepoConfig(root string, warnings *[]string, actions *[]planned
 	}
 	body, err := encodeRepoConfig(next)
 	if err != nil {
-		return fmt.Errorf("encoding %s: %w", repoConfigFile, err)
+		return fmt.Errorf("encoding %s: config could not be encoded", repoConfigFile)
 	}
 	path := cfgPath
 	bodyCopy := body
@@ -291,7 +319,7 @@ func remoteNames(r gitutil.Repo) ([]string, error) {
 // entries from notes.rewriteRef (preserving other values), and
 // notes.rewriteMode only when it is exactly the init-set concatenate value.
 // Other git config is untouched.
-func planUninstallNotesConfig(r gitutil.Repo, warnings *[]string, actions *[]plannedAction) error {
+func planUninstallNotesConfig(r gitutil.Repo, runGit func(args ...string) ([]byte, []byte, error), warnings *[]string, actions *[]plannedAction) error {
 	remotes, err := remoteNames(r)
 	if err != nil {
 		return err
@@ -326,11 +354,11 @@ func planUninstallNotesConfig(r gitutil.Repo, warnings *[]string, actions *[]pla
 		*actions = append(*actions, plannedAction{
 			description: fmt.Sprintf("remove canonical notes fetch refspec from %s (%d entr(y/ies); preserving %d other fetch refspec(s))", key, removedCount, len(keptCopy)),
 			apply: func() error {
-				if _, _, err := r.Run("config", "--local", "--unset-all", keyCopy); err != nil {
+				if _, _, err := runGit("config", "--local", "--unset-all", keyCopy); err != nil {
 					return err
 				}
 				for _, v := range keptCopy {
-					if _, _, err := r.Run("config", "--local", "--add", keyCopy, v); err != nil {
+					if _, _, err := runGit("config", "--local", "--add", keyCopy, v); err != nil {
 						return err
 					}
 				}
@@ -358,11 +386,11 @@ func planUninstallNotesConfig(r gitutil.Repo, warnings *[]string, actions *[]pla
 		*actions = append(*actions, plannedAction{
 			description: fmt.Sprintf("remove refs/notes/promptpacket from notes.rewriteRef (%d entr(y/ies); preserving %d other value(s))", removedCount, len(keptCopy)),
 			apply: func() error {
-				if _, _, err := r.Run("config", "--local", "--unset-all", "notes.rewriteRef"); err != nil {
+				if _, _, err := runGit("config", "--local", "--unset-all", "notes.rewriteRef"); err != nil {
 					return err
 				}
 				for _, v := range keptCopy {
-					if _, _, err := r.Run("config", "--local", "--add", "notes.rewriteRef", v); err != nil {
+					if _, _, err := runGit("config", "--local", "--add", "notes.rewriteRef", v); err != nil {
 						return err
 					}
 				}
@@ -378,7 +406,7 @@ func planUninstallNotesConfig(r gitutil.Repo, warnings *[]string, actions *[]pla
 		*actions = append(*actions, plannedAction{
 			description: fmt.Sprintf("remove notes.rewriteMode %s (init-set value)", notesRewriteMode),
 			apply: func() error {
-				_, _, err := r.Run("config", "--local", "--unset-all", "notes.rewriteMode")
+				_, _, err := runGit("config", "--local", "--unset-all", "notes.rewriteMode")
 				return err
 			},
 		})
@@ -412,9 +440,25 @@ func Uninstall(r gitutil.Repo, opts UninstallOptions) (UninstallResult, error) {
 		return res, fmt.Errorf("could not inspect %s (git ref read failed)", notesRef)
 	}
 	res.NotesRefExists = exists
+	runGit := opts.runGit
+	if runGit == nil {
+		runGit = func(args ...string) ([]byte, []byte, error) {
+			return r.Run(args...)
+		}
+	}
 
 	if opts.DeleteNotes {
-		res.Warnings = append(res.Warnings, "--delete-notes explicitly requested: only the local refs/notes/promptpacket ref is deleted (no network). Other clones and remotes may retain notes; a fetch or another clone's pre-push push can resurrect deleted notes; existing commit messages remain without PromptPacket trailers. Remote notes deletion is manual and out of scope.")
+		const caveats = "Other clones and remotes may retain notes; a fetch or another clone's pre-push push can resurrect deleted notes; existing commit messages remain without PromptPacket trailers. Remote notes deletion is manual and out of scope."
+		switch {
+		case opts.DryRun && exists:
+			res.Warnings = append(res.Warnings, "--delete-notes explicitly requested (dry run): the local refs/notes/promptpacket ref would be deleted locally only; no deletion is performed in a dry run and no network is used. "+caveats)
+		case opts.DryRun && !exists:
+			res.Warnings = append(res.Warnings, "--delete-notes explicitly requested (dry run): the local refs/notes/promptpacket ref is not present, so there is nothing that would be deleted; no deletion is performed in a dry run and no network is used. "+caveats)
+		case exists:
+			res.Warnings = append(res.Warnings, "--delete-notes explicitly requested: only the local refs/notes/promptpacket ref is deleted locally (no network). "+caveats)
+		default:
+			res.Warnings = append(res.Warnings, "--delete-notes explicitly requested: the local refs/notes/promptpacket ref is not present, so nothing is deleted (no network). "+caveats)
+		}
 	}
 
 	var actions []plannedAction
@@ -427,14 +471,14 @@ func Uninstall(r gitutil.Repo, opts UninstallOptions) (UninstallResult, error) {
 	if err := planUninstallRepoConfig(r.Root, &res.Warnings, &actions); err != nil {
 		return res, err
 	}
-	if err := planUninstallNotesConfig(r, &res.Warnings, &actions); err != nil {
+	if err := planUninstallNotesConfig(r, runGit, &res.Warnings, &actions); err != nil {
 		return res, err
 	}
 	if opts.DeleteNotes && exists {
 		actions = append(actions, plannedAction{
 			description: fmt.Sprintf("delete local notes ref %s (--delete-notes; local ref only, no network)", notesRef),
 			apply: func() error {
-				_, _, err := r.Run("update-ref", "-d", notesRef)
+				_, _, err := runGit("update-ref", "-d", notesRef)
 				return err
 			},
 			onSuccess: func() {
@@ -450,7 +494,7 @@ func Uninstall(r gitutil.Repo, opts UninstallOptions) (UninstallResult, error) {
 			continue
 		}
 		if err := a.apply(); err != nil {
-			return res, fmt.Errorf("%s: %w", a.description, err)
+			return res, fmt.Errorf("%s: %s", a.description, sanitizeUninstallError(err))
 		}
 		res.Actions = append(res.Actions, a.description)
 		if a.onSuccess != nil {
@@ -474,7 +518,10 @@ func repoLooksInstalled(r gitutil.Repo) bool {
 		hookPath := filepath.Join(hooksDir, spec.name)
 		content, readErr := os.ReadFile(hookPath)
 		if readErr == nil {
-			if isManagedHook(content) {
+			// Treat hand-edited sentinel-prefixed hooks as installed-artifact
+			// signals too, so doctor does not label a modified managed shim as a
+			// clean uninstalled state (uninstall warns about it separately).
+			if isManagedHook(content) || looksPromptPacketRelatedHook(content) {
 				return true
 			}
 		} else if !errors.Is(readErr, os.ErrNotExist) {

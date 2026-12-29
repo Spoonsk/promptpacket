@@ -75,7 +75,7 @@ handler or stage names.
 
 | Check id | What it checks | Broken/degraded examples and named fixes |
 | --- | --- | --- |
-| `hooks` | `commit-msg`, `post-commit` and `pre-push` are managed shims, respect `core.hooksPath`; preserved pre-existing hooks are intact and chained; the binary path stamped in each shim exists, runs and reports a version | missing hook, non-managed/foreign hook, dead hook binary path, damaged chain loop, non-executable shim or preserved hook. Fix: reinstall managed hooks with `promptpacket doctor --fix` or `promptpacket init` (existing user hooks preserved and chained). In the uninstalled clean state, absent hooks or restored user hooks are reported `ok` with "not installed"/user-hook details, no fix and no auto-repair plan. |
+| `hooks` | `commit-msg`, `post-commit` and `pre-push` are managed shims, respect `core.hooksPath`; preserved pre-existing hooks are intact and chained; the binary path stamped in each shim exists, runs and reports a version | missing hook, non-managed/foreign hook, sentinel-prefixed but non-structurally-managed hook (diagnosed as promptpacket-related/unrecognized, consistent with uninstall's warning), dead hook binary path, damaged chain loop, non-executable shim or preserved hook. Fix: reinstall managed hooks with `promptpacket doctor --fix` or `promptpacket init` (existing user hooks preserved and chained). In the uninstalled clean state, absent hooks or restored user hooks are reported `ok` with "not installed"/user-hook details, no fix and no auto-repair plan. |
 | `git-notes-config` | per-clone notes wiring: remote fetch refspec `+refs/notes/promptpacket:refs/notes/promptpacket`, `notes.rewriteRef` includes `refs/notes/promptpacket`, `notes.rewriteMode` is `concatenate` | missing/conflicting/duplicated fetch refspec (the fresh-clone failure mode), missing rewriteRef, wrong rewriteMode, no remote. Fix: `promptpacket doctor --fix` rewires the local config safely (preserving other refspecs) or `promptpacket init`; adding a remote is manual. In the uninstalled clean state, absent notes wiring is reported `ok` with "not wired"/uninstalled details (including no-remote), no fix and no auto-repair plan. |
 | `capture` | live hook-time capture diagnostics: normalized provider details for harness session locations (OpenCode SQLite path, VS Code `workspaceStorage` roots/overrides and the Copilot CLI session store `~/.copilot/session-store.db` with `promptpacket.copilotcliUserDataDir` overrides), recent sessions visible (24h window), per-clone capture watermark state sane / stale / ahead / invalid, configured overrides, effective `attachStaleWindowDays` and pending spool validity/count without prompt content | invalid/unreadable spool or invalid entries (broken; fix or remove the spool, doctor --fix never changes prompt data); all pending entries older than the stale window (warning with the configured N-day value, staleness cutoff excluding everything); invalid/stale/ahead/missing-timestamp capture watermark (warning; fix names the watermark file reset/repair or new commit); empty/malformed or UNC/device `promptpacket.copilotideUserDataDir` or `promptpacket.copilotcliUserDataDir` overrides, unsupported/unreadable Copilot CLI session-store schema, or missing override/no matched workspace in Remote-SSH/dev-container (warning, missing log; real fix names the config key); in-memory `OPENCODE_DB=:memory:` (warning with in-memory detail; real fix names OPENCODE_DB); unreadable/unsupported OpenCode database or missing configured `OPENCODE_DB` path (warning, missing log; fix names OpenCode 2.0.14+ / path). With no watermark yet and finite/absent/readable harness locations the check is `ok`; the healthy summary says no local harness session locations were found when both providers are absent rather than claiming locations are readable. |
 | `redaction` | built-in rules active (synthetic self-check); committed repo rules valid or loud `REPO REDACTION RULES ARE NOT IN FORCE`; org rules cache in force or loud `ORG REDACTION RULES ARE NOT IN FORCE` with value-free reason; local `PROMPTPACKET_RULES_FILE` debug override noted | invalid repo rules (broken; fix or remove `.promptpacket-rules.json`, validate with `rules test`), malformed orgRules pointer or unreadable committed config (broken), org rules configured but cache missing/stale/digest-mismatched/invalid (degraded with the loud banner; `promptpacket init` fetches/pins, doctor --fix does not use the network), invalid local debug override (degraded). Advisory match-nothing rules warn. |
@@ -91,8 +91,12 @@ reports it honestly instead of treating absent init pieces as broken or
 nagging a reinstall. The detection is **all of** these signals absent:
 
 - no structurally managed `commit-msg`/`post-commit`/`pre-push` hook shim and
-  no preserved `<hook>.pre-promptpacket*` backup (restored pre-existing user
-  hooks or other foreign hooks do not count);
+  no preserved `<hook>.pre-promptpacket*` backup. Restored pre-existing user
+  hooks or other foreign hooks do not count, but a hook that contains the
+  managed sentinel prefix yet is not structurally recognized (for example a
+  hand-edited shim or changed shebang) **is** treated as an installed-artifact
+  signal (not clean) and diagnosed as promptpacket-related/unrecognized rather
+  than as a clean user hook;
 - no per-clone notes wiring: no fetch refspec equal to
   `+refs/notes/promptpacket:refs/notes/promptpacket` or otherwise naming
   `refs/notes/promptpacket` on any configured remote, no
@@ -265,8 +269,8 @@ Tests use real temporary git repositories and `httptest` forge API servers only
   configured override missing, harness location/recent-session details);
   clean uninstalled state after `promptpacket uninstall` (private/public/unknown
   visibility, preserved notes, no repairs/auto-fix, still diagnoses partial
-  installed fixtures for missing hooks, missing notes wiring and managed
-  config-only; `internal/setup/uninstall_test.go`);
+  installed fixtures for missing hooks, missing notes wiring, managed
+  config-only and sentinel-prefixed non-managed hook; `internal/setup/uninstall_test.go`);
 - CLI end-to-end tests (`internal/cli/doctor_e2e_test.go`): healthy plain/JSON
   output and help/usage exit codes; read-only vs numbered/idempotent `--fix`
   repairs; broken fixtures (missing refspec, dead hook path, invalid config,

@@ -15,8 +15,10 @@ capture integration implemented for issue #50 (hook-time OpenCode/Copilot
 session capture behind the internal capture interface, redaction before pending
 write, per-clone watermark and multi-repo targeting), and notes retention
 decided for issue #31 (document-and-stop, keep-forever default, reserved
-`notesRetentionDays` setting, no cleanup implementation — see
-[retention decision](#retention-decision-and-future-options-2026-12-28)).
+`notesRetentionDays` setting, no retention cleanup implementation — the
+separate `uninstall --delete-notes` local notes-ref opt-in is not retention;
+see [retention decision](#retention-decision-and-future-options-2026-12-28) and
+[ADR 0010 amendment](adr/0010-notes-retention-keep-forever-default.md)).
 Recorded in [ADR 0005](adr/0005-git-notes-transport-and-commit-path-contract.md)
 and [ADR 0010](adr/0010-notes-retention-keep-forever-default.md).
 Notes live under
@@ -1039,7 +1041,9 @@ document-and-stop now, keep-forever default. No pruning, archive or fetch-side
 implementation ships in v1 (orphaned notes and rewritten history accumulate in
 `refs/notes/promptpacket`); the reserved `notesRetentionDays` setting
 (default 0 = keep forever) is documented in
-[configuration.md](configuration.md).
+[configuration.md](configuration.md). The separate explicit local
+`refs/notes/promptpacket` ref deletion in `uninstall --delete-notes` is not
+retention/prune cleanup (ADR 0010 amendment).
 
 ### Method
 
@@ -1172,6 +1176,16 @@ implemented now):
 - **Retention period configurable.** Use the documented `notesRetentionDays`
   setting (positive cut-off) with the same layered/policy validation; keep the
   keep-forever default.
+
+**Separate clean-uninstall opt-in (not retention/prune):** the clean uninstall
+command's explicit `promptpacket uninstall --delete-notes` flag
+([Removing init wiring](#removing-init-wiring-promptpacket-uninstall)) deletes
+only the **local** `refs/notes/promptpacket` ref (`git update-ref -d`, no
+network; `--dry-run` plans only) and carries the same resurrection,
+other-clone/remote and trailer caveats. This is not a fetch-side/archive/prune
+retention implementation: the keep-forever default, `notesRetentionDays=0` and
+the future prune requirements above are unchanged (ADR 0010 2026-12-28
+amendment). Default uninstall never deletes notes or the notes ref.
 
 ## `promptpacket init` wiring
 

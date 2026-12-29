@@ -2,6 +2,7 @@ package setup
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -593,6 +594,14 @@ func TestUninstallDryRunMakesNoWrites(t *testing.T) {
 	if len(res.Warnings) == 0 || !strings.Contains(joinedUninstallWarnings(res), "resurrect") {
 		t.Errorf("dry-run --delete-notes missing caveat warning: %v", res.Warnings)
 	}
+	for _, want := range []string{"dry run", "would be deleted locally only", "no deletion is performed in a dry run"} {
+		if !strings.Contains(joinedUninstallWarnings(res), want) {
+			t.Errorf("dry-run --delete-notes warning missing %q: %v", want, res.Warnings)
+		}
+	}
+	if strings.Contains(joinedUninstallWarnings(res), "is deleted locally") {
+		t.Errorf("dry-run --delete-notes warning uses live deletion tense: %v", res.Warnings)
+	}
 	for _, p := range paths {
 		info, err := os.Stat(p)
 		if !snap[p].exists {
@@ -658,10 +667,13 @@ func TestUninstallNotesPreservedByDefaultDeletedOnlyWithExplicitOptIn(t *testing
 		t.Errorf("dry-run missing planned delete action: %v", dry.Actions)
 	}
 	caveat := joinedUninstallWarnings(dry)
-	for _, want := range []string{"no network", "Other clones and remotes may retain notes", "resurrect", "without PromptPacket trailers", "manual and out of scope"} {
+	for _, want := range []string{"no network", "Other clones and remotes may retain notes", "resurrect", "without PromptPacket trailers", "manual and out of scope", "dry run", "would be deleted locally only", "no deletion is performed in a dry run"} {
 		if !strings.Contains(caveat, want) {
 			t.Errorf("delete-notes caveat missing %q: %v", want, dry.Warnings)
 		}
+	}
+	if strings.Contains(caveat, "is deleted locally") {
+		t.Errorf("dry-run caveat uses live deletion tense: %v", dry.Warnings)
 	}
 
 	del, err := Uninstall(repo, UninstallOptions{DeleteNotes: true})
@@ -674,8 +686,8 @@ func TestUninstallNotesPreservedByDefaultDeletedOnlyWithExplicitOptIn(t *testing
 	if exists, _ := repo.NotesRefExists(notesRef); exists {
 		t.Error("notes ref still exists after explicit --delete-notes")
 	}
-	if !strings.Contains(joinedUninstallWarnings(del), "resurrect") {
-		t.Errorf("delete-note warning missing caveat: %v", del.Warnings)
+	if !strings.Contains(joinedUninstallWarnings(del), "resurrect") || !strings.Contains(joinedUninstallWarnings(del), "is deleted locally") {
+		t.Errorf("delete-note warning missing live caveat wording: %v", del.Warnings)
 	}
 
 	// Deleting again is idempotent (nothing to delete).
@@ -688,6 +700,33 @@ func TestUninstallNotesPreservedByDefaultDeletedOnlyWithExplicitOptIn(t *testing
 	}
 	if again.NotesRefExists || again.NotesRefDeleted {
 		t.Errorf("second --delete-notes fields = exists %v deleted %v", again.NotesRefExists, again.NotesRefDeleted)
+	}
+	againWarn := joinedUninstallWarnings(again)
+	for _, want := range []string{"not present", "nothing is deleted"} {
+		if !strings.Contains(againWarn, want) {
+			t.Errorf("repeat live --delete-notes warning missing %q: %v", want, again.Warnings)
+		}
+	}
+	if strings.Contains(againWarn, "is deleted locally") {
+		t.Errorf("repeat live --delete-notes warning falsely says ref is deleted: %v", again.Warnings)
+	}
+
+	// Dry-run after deletion must say nothing would be deleted, with no action.
+	dryAbsent, err := Uninstall(repo, UninstallOptions{DryRun: true, DeleteNotes: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dryAbsent.NotesRefExists || len(dryAbsent.Actions) != 0 {
+		t.Errorf("dry-run absent notes ref = exists %v actions %v, want absent no actions", dryAbsent.NotesRefExists, dryAbsent.Actions)
+	}
+	dryAbsentWarn := joinedUninstallWarnings(dryAbsent)
+	for _, want := range []string{"dry run", "not present", "nothing that would be deleted", "no deletion is performed in a dry run"} {
+		if !strings.Contains(dryAbsentWarn, want) {
+			t.Errorf("dry-run absent notes warning missing %q: %v", want, dryAbsent.Warnings)
+		}
+	}
+	if strings.Contains(dryAbsentWarn, "is deleted locally") {
+		t.Errorf("dry-run absent warning uses live deletion tense: %v", dryAbsent.Warnings)
 	}
 }
 
@@ -1026,4 +1065,108 @@ func TestDoctorCleanUninstalledStateAndStillDiagnosesBrokenInstalled(t *testing.
 			t.Errorf("notes check = %+v, want broken for partial installed config-only fixture", notes)
 		}
 	})
+
+	t.Run("sentinel-prefixed non-managed hook is not clean and diagnosed honestly", func(t *testing.T) {
+		repo, _, hooksDir := newUninstallFixture(t)
+		hookPath := filepath.Join(hooksDir, "commit-msg")
+		edited := "#!/bin/bash\n" + hooksSentinelLine + "\n# hand-edited shim that is no longer structurally managed\n"
+		if err := os.WriteFile(hookPath, []byte(edited), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(hookPath, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		report := Doctor(repo, doctorPrivateOptions())
+		if report.Status != DoctorOverallBroken || report.ExitCode != DoctorExitBroken {
+			t.Fatalf("sentinel-prefixed hook fixture status = %q/%d, want broken/3; checks: %+v", report.Status, report.ExitCode, report.Checks)
+		}
+		hooks := findDoctorCheck(t, report, DoctorCheckHooks)
+		if hooks.Status != DoctorStatusBroken || !strings.Contains(hooks.Summary, "looks promptpacket-related") || !strings.Contains(hooks.Summary, "not a structurally recognized managed shim") {
+			t.Errorf("sentinel-prefixed hook check = %+v, want broken promptpacket-related unrecognized", hooks)
+		}
+		if !strings.Contains(strings.Join(hooks.Details, "\n"), "promptpacket-related but unrecognized hook") {
+			t.Errorf("sentinel-prefixed hook details = %v, want unrecognized detail", hooks.Details)
+		}
+		if !hooks.AutoFixable {
+			t.Errorf("sentinel-prefixed hook not marked auto-fixable")
+		}
+	})
+}
+
+func TestUninstallConfigAddFailureValueFreePartialActionsAndRerun(t *testing.T) {
+	repo, exe, _ := newUninstallFixture(t)
+	initUninstallFixture(t, repo, exe)
+	const sentinelRewrite = "refs/notes/SENTINEL-UNINSTALL-REWRITE-VALUE"
+	setupGitRun(t, repo.Root, "config", "--local", "--add", "notes.rewriteRef", sentinelRewrite)
+	realRun := func(args ...string) ([]byte, []byte, error) { return repo.Run(args...) }
+	failedAdd := false
+	opts := UninstallOptions{runGit: func(args ...string) ([]byte, []byte, error) {
+		if len(args) >= 5 && args[0] == "config" && strings.Contains(strings.Join(args, " "), "--add notes.rewriteRef") && args[len(args)-1] == sentinelRewrite {
+			failedAdd = true
+			return nil, []byte("fatal: synthetic add failure " + sentinelRewrite + "\n"), &gitutil.CommandError{
+				Args:   append([]string(nil), args...),
+				Stderr: "fatal: synthetic add failure " + sentinelRewrite + "\n",
+				Err:    errors.New("exit status 5"),
+			}
+		}
+		return realRun(args...)
+	}}
+	res, err := Uninstall(repo, opts)
+	if err == nil {
+		t.Fatalf("Uninstall with failing config --add succeeded; failedAdd=%v", failedAdd)
+	}
+	if !failedAdd {
+		t.Fatalf("seam did not observe failing --add: %v", err)
+	}
+	errMsg := err.Error()
+	for _, want := range []string{"remove refs/notes/promptpacket from notes.rewriteRef", "git command failed"} {
+		if !strings.Contains(errMsg, want) {
+			t.Errorf("error missing %q: %q", want, errMsg)
+		}
+	}
+	for _, leak := range []string{sentinelRewrite, "--add", "fatal:", "synthetic add failure"} {
+		if strings.Contains(errMsg, leak) {
+			t.Errorf("error leaked raw config/command detail %q: %q", leak, errMsg)
+		}
+	}
+	actions := joinedUninstallActions(res)
+	for _, want := range []string{"remove managed commit-msg hook shim", "remove managed review skill at .opencode/skills/promptpacket-review/SKILL.md", "remove committed .promptpacket.json", "remove canonical notes fetch refspec from remote.origin.fetch"} {
+		if !strings.Contains(actions, want) {
+			t.Errorf("partial result missing applied action %q: %v", want, res.Actions)
+		}
+	}
+	if strings.Contains(actions, "remove refs/notes/promptpacket from notes.rewriteRef") {
+		t.Errorf("partial result reported failed action as applied: %v", res.Actions)
+	}
+
+	// Rerun without the seam completes idempotently (rewriteRef was unset by the
+	// failed action; rewriteMode remains to be removed).
+	rerun, err := Uninstall(repo, UninstallOptions{})
+	if err != nil {
+		t.Fatalf("rerun Uninstall: %v", err)
+	}
+	if !strings.Contains(joinedUninstallActions(rerun), "remove notes.rewriteMode concatenate") {
+		t.Errorf("rerun actions = %v, want remaining rewriteMode removal", rerun.Actions)
+	}
+	if vals, _ := repo.ConfigGetAll("notes.rewriteRef"); len(vals) != 0 {
+		t.Errorf("notes.rewriteRef after failed/rerun = %v, want unset", vals)
+	}
+	again, err := Uninstall(repo, UninstallOptions{})
+	if err != nil {
+		t.Fatalf("third Uninstall: %v", err)
+	}
+	if len(again.Actions) != 0 || len(again.Warnings) != 0 {
+		t.Errorf("third Uninstall = actions %v warnings %v, want clean", again.Actions, again.Warnings)
+	}
+
+	// Direct sanitizer check with a command error carrying a preserved value.
+	synth := &gitutil.CommandError{
+		Args:   []string{"config", "--local", "--add", "notes.rewriteRef", sentinelRewrite},
+		Stderr: "fatal: bad value " + sentinelRewrite,
+		Err:    errors.New("exit status 5"),
+	}
+	msg := sanitizeUninstallError(synth)
+	if msg != "git command failed" || strings.Contains(msg, sentinelRewrite) || strings.Contains(msg, "--add") {
+		t.Errorf("sanitizeUninstallError = %q", msg)
+	}
 }

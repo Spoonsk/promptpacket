@@ -13,6 +13,9 @@ import (
 type cliUninstallJSON struct {
 	SchemaVersion        string   `json:"schemaVersion"`
 	DryRun               bool     `json:"dryRun"`
+	OK                   bool     `json:"ok"`
+	ExitCode             int      `json:"exitCode"`
+	Error                string   `json:"error"`
 	RepoRoot             string   `json:"repoRoot"`
 	HooksDir             string   `json:"hooksDir"`
 	Actions              []string `json:"actions"`
@@ -71,7 +74,7 @@ func TestE2EUninstallFullRestoreJSONDryRunAndDoctorClean(t *testing.T) {
 		t.Fatalf("uninstall --dry-run --json = code %d stderr %q\nstdout:\n%s", dryRun.code, dryRun.stderr, dryRun.stdout)
 	}
 	dryRep := parseUninstallJSON(t, dryRun.stdout)
-	if dryRep.SchemaVersion != "promptpacket-uninstall/0.1" || !dryRep.DryRun {
+	if dryRep.SchemaVersion != "promptpacket-uninstall/0.1" || !dryRep.DryRun || !dryRep.OK || dryRep.ExitCode != 0 || dryRep.Error != "" {
 		t.Errorf("dry-run report metadata = %+v", dryRep)
 	}
 	if len(dryRep.Actions) == 0 || len(dryRep.Warnings) != 0 {
@@ -88,7 +91,7 @@ func TestE2EUninstallFullRestoreJSONDryRunAndDoctorClean(t *testing.T) {
 		t.Fatalf("uninstall --json = code %d stderr %q\nstdout:\n%s", actual.code, actual.stderr, actual.stdout)
 	}
 	rep := parseUninstallJSON(t, actual.stdout)
-	if rep.SchemaVersion != "promptpacket-uninstall/0.1" || rep.DryRun {
+	if rep.SchemaVersion != "promptpacket-uninstall/0.1" || rep.DryRun || !rep.OK || rep.ExitCode != 0 || rep.Error != "" {
 		t.Errorf("uninstall report metadata = %+v", rep)
 	}
 	joined := strings.Join(rep.Actions, "\n")
@@ -239,7 +242,25 @@ func TestE2EUninstallDeleteNotesOptInAndUsageErrors(t *testing.T) {
 		t.Fatalf("default uninstall deleted note")
 	}
 
-	// Dry-run explicit opt-in plans deletion only, with loud caveats.
+	// Dry-run explicit opt-in plans deletion only, with loud dry-run caveats in
+	// plain output, stderr warnings and JSON.
+	plainDry := r.cli("uninstall", "--delete-notes", "--dry-run")
+	if plainDry.code != 0 {
+		t.Fatalf("plain --delete-notes --dry-run = code %d stderr %q", plainDry.code, plainDry.stderr)
+	}
+	for _, want := range []string{"planned for local deletion only (dry run; no deletion performed; no network)", "[dry-run] delete local notes ref refs/notes/promptpacket"} {
+		if !strings.Contains(plainDry.stdout, want) {
+			t.Errorf("plain dry-run delete stdout missing %q:\n%s", want, plainDry.stdout)
+		}
+	}
+	for _, want := range []string{"warning:", "dry run", "no deletion is performed in a dry run"} {
+		if !strings.Contains(plainDry.stderr, want) {
+			t.Errorf("plain dry-run delete stderr missing %q:\n%s", want, plainDry.stderr)
+		}
+	}
+	if strings.Contains(plainDry.stdout+plainDry.stderr, "is deleted locally") {
+		t.Errorf("plain dry-run delete output uses live deletion tense:\n%s\n%s", plainDry.stdout, plainDry.stderr)
+	}
 	dry := r.cli("uninstall", "--delete-notes", "--dry-run", "--json")
 	if dry.code != 0 || !strings.Contains(dry.stderr, "warning:") || !strings.Contains(dry.stderr, "resurrect") {
 		t.Fatalf("--delete-notes --dry-run = code %d stderr %q", dry.code, dry.stderr)
@@ -248,11 +269,14 @@ func TestE2EUninstallDeleteNotesOptInAndUsageErrors(t *testing.T) {
 	if !dryRep.DryRun || !dryRep.DeleteNotesRequested || dryRep.NotesRefDeleted || !dryRep.NotesRefPreserved || !dryRep.NotesRefExists {
 		t.Errorf("dry-run delete-notes fields = %+v", dryRep)
 	}
+	dryWarnings := strings.Join(dryRep.Warnings, "\n")
+	for _, want := range []string{"no network", "dry run", "would be deleted locally only", "no deletion is performed in a dry run", "resurrect"} {
+		if !strings.Contains(dryWarnings, want) {
+			t.Errorf("dry-run delete warnings missing %q: %v", want, dryRep.Warnings)
+		}
+	}
 	if !strings.Contains(strings.Join(dryRep.Actions, "\n"), "delete local notes ref refs/notes/promptpacket") {
 		t.Errorf("dry-run delete actions missing deletion: %v", dryRep.Actions)
-	}
-	if !strings.Contains(strings.Join(dryRep.Warnings, "\n"), "no network") {
-		t.Errorf("dry-run delete warnings missing caveats: %v", dryRep.Warnings)
 	}
 	if _, ok := r.note(sha); !ok {
 		t.Fatalf("dry-run --delete-notes deleted the note")
@@ -300,6 +324,109 @@ func TestE2EUninstallDeleteNotesOptInAndUsageErrors(t *testing.T) {
 	if outside.code != 1 || outside.stdout != "" || !strings.Contains(outside.stderr, "not a git work tree") {
 		t.Errorf("uninstall outside work tree = code %d stdout %q stderr %q", outside.code, outside.stdout, outside.stderr)
 	}
+}
+
+func TestE2EUninstallPartialFailureReportsAppliedActionsValueFree(t *testing.T) {
+	const sentinelRewrite = "refs/notes/SENTINEL-UNINSTALL-REWRITE-VALUE"
+	setupPartialFailureRepo := func(t *testing.T) (*testRepo, string) {
+		t.Helper()
+		env := newE2EEnv(t)
+		r := newTestRepo(t, env)
+		r.addBareRemote("origin")
+		r.initWired()
+		r.git("config", "--local", "--add", "notes.rewriteRef", sentinelRewrite)
+		lockPath := filepath.Join(r.gitDir(), "config.lock")
+		if err := os.WriteFile(lockPath, []byte("held\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Remove(lockPath) })
+		return r, lockPath
+	}
+
+	t.Run("plain reports applied actions and sanitized error then rerun completes", func(t *testing.T) {
+		r, lockPath := setupPartialFailureRepo(t)
+		failed := r.cli("uninstall")
+		_ = os.Remove(lockPath)
+		if failed.code != 1 {
+			t.Fatalf("partial uninstall code = %d, want 1\nstdout:\n%s\nstderr:\n%s", failed.code, failed.stdout, failed.stderr)
+		}
+		if !strings.Contains(failed.stdout, "remove managed commit-msg hook shim") || !strings.Contains(failed.stdout, "remove managed review skill at .opencode/skills/promptpacket-review/SKILL.md") || !strings.Contains(failed.stdout, "remove committed .promptpacket.json") {
+			t.Errorf("failure plain output did not report applied actions:\n%s", failed.stdout)
+		}
+		if strings.Contains(failed.stdout, "Already clean; no changes made.") {
+			t.Errorf("failed uninstall falsely reported already clean:\n%s", failed.stdout)
+		}
+		for _, want := range []string{"promptpacket uninstall:", "git command failed (exit code ", "remove canonical notes fetch refspec from remote.origin.fetch"} {
+			if !strings.Contains(failed.stderr, want) {
+				t.Errorf("failure stderr missing %q:\n%s", want, failed.stderr)
+			}
+		}
+		for _, leak := range []string{sentinelRewrite, "could not lock config file", "fatal:"} {
+			if strings.Contains(failed.stdout, leak) || strings.Contains(failed.stderr, leak) {
+				t.Errorf("failure output leaked raw config/command detail %q:\nstdout:\n%s\nstderr:\n%s", leak, failed.stdout, failed.stderr)
+			}
+		}
+		// Remaining wiring is still present after the mid-run failure.
+		if got := r.git("config", "--local", "--get-all", "notes.rewriteRef"); !strings.Contains(got, sentinelRewrite) || !strings.Contains(got, "refs/notes/promptpacket") {
+			t.Errorf("notes.rewriteRef changed unexpectedly by failed run: %s", got)
+		}
+		if got := r.git("config", "--local", "--get-all", "remote.origin.fetch"); !strings.Contains(got, "+refs/notes/promptpacket:refs/notes/promptpacket") {
+			t.Errorf("canonical refspec unexpectedly removed by failed run: %s", got)
+		}
+
+		// Rerun idempotently completes the remaining wiring cleanup.
+		rerun := r.cli("uninstall", "--json")
+		if rerun.code != 0 || rerun.stderr != "" {
+			t.Fatalf("rerun uninstall = code %d stderr %q\nstdout:\n%s", rerun.code, rerun.stderr, rerun.stdout)
+		}
+		rep := parseUninstallJSON(t, rerun.stdout)
+		if !rep.OK || rep.ExitCode != 0 || rep.Error != "" {
+			t.Errorf("rerun report = %+v", rep)
+		}
+		joined := strings.Join(rep.Actions, "\n")
+		if !strings.Contains(joined, "remove canonical notes fetch refspec") || !strings.Contains(joined, "remove refs/notes/promptpacket from notes.rewriteRef") || !strings.Contains(joined, "remove notes.rewriteMode concatenate") {
+			t.Errorf("rerun actions = %v, want remaining notes wiring cleanup", rep.Actions)
+		}
+		if got := r.git("config", "--local", "--get-all", "notes.rewriteRef"); strings.TrimSpace(got) != sentinelRewrite {
+			t.Errorf("rerun notes.rewriteRef = %q, want preserved custom value %q", got, sentinelRewrite)
+		}
+		finalRun := r.cli("uninstall", "--json")
+		if finalRun.code != 0 {
+			t.Fatalf("final clean uninstall = code %d stderr %q", finalRun.code, finalRun.stderr)
+		}
+		finalRep := parseUninstallJSON(t, finalRun.stdout)
+		if !finalRep.OK || len(finalRep.Actions) != 0 {
+			t.Errorf("final clean report = %+v", finalRep)
+		}
+	})
+
+	t.Run("json reports applied actions and value-free error", func(t *testing.T) {
+		r, lockPath := setupPartialFailureRepo(t)
+		failed := r.cli("uninstall", "--json")
+		_ = os.Remove(lockPath)
+		if failed.code != 1 {
+			t.Fatalf("partial uninstall --json code = %d, want 1\nstdout:\n%s\nstderr:\n%s", failed.code, failed.stdout, failed.stderr)
+		}
+		rep := parseUninstallJSON(t, failed.stdout)
+		if rep.OK || rep.ExitCode != 1 || rep.Error == "" {
+			t.Errorf("failure JSON status = ok=%v exit=%d error=%q", rep.OK, rep.ExitCode, rep.Error)
+		}
+		for _, want := range []string{"git command failed (exit code ", "remove canonical notes fetch refspec from remote.origin.fetch"} {
+			if !strings.Contains(rep.Error, want) {
+				t.Errorf("failure JSON error missing %q: %q", want, rep.Error)
+			}
+		}
+		joinedActions := strings.Join(rep.Actions, "\n")
+		if !strings.Contains(joinedActions, "remove managed commit-msg hook shim") || !strings.Contains(joinedActions, "remove managed review skill at .opencode/skills/promptpacket-review/SKILL.md") || !strings.Contains(joinedActions, "remove committed .promptpacket.json") {
+			t.Errorf("failure JSON actions did not report applied actions: %v", rep.Actions)
+		}
+		for _, leak := range []string{sentinelRewrite, "could not lock config file", "fatal:"} {
+			if strings.Contains(failed.stdout, leak) || strings.Contains(failed.stderr, leak) {
+				t.Errorf("failure JSON output leaked raw config/command detail %q:\nstdout:\n%s\nstderr:\n%s", leak, failed.stdout, failed.stderr)
+			}
+		}
+	})
+
 }
 
 func TestE2EUninstallMalformedConfigWarningValueFree(t *testing.T) {
