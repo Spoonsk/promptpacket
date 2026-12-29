@@ -93,8 +93,9 @@ asserts the exact comment payload behaviour on every PR:
   notices and no token leak in helper output;
 - `TestGitHubHelperFindsMarkerOnLaterPage` and
   `TestAzureDevOpsHelperFollowsContinuationToken` — pagination;
-- `TestExamplePipelineRenderingWithRealLog` — real local git fixture through
-  `extract` / `review-table` into the stub API comment payload;
+- `TestExamplePipelineRenderingWithRealLog` - real local git fixture through
+  `extract` / `review-table --table-only` into the stub API comment payload
+  (table-only; no acceptance criteria/findings/verdict sections);
 - `TestExampleFilesAndStructure`, `TestYAMLParsesWithPyYAML` and
   `TestInlineShellSyntax` — example YAML/helper structural and syntax checks.
 
@@ -109,7 +110,7 @@ The live canary is an env-driven Python 3 standard-library script
 [`.github/workflows/canary.yml`](../.github/workflows/canary.yml). It covers
 both forges (`PROMPTPACKET_CANARY_FORGE=github|azuredevops`), opens a
 throwaway PR on a dedicated canary target carrying a synthetic note fixture,
-asserts the example pipeline's single PromptPacket review-table comment, runs
+asserts the example pipeline's single table-only PromptPacket review-table comment, runs
 the org-rules canary scenario, and always cleans up. It skips cleanly with
 `CANARY SKIPPED: ...` and exit 0 when required secrets/variables are absent.
 

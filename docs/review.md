@@ -3,8 +3,10 @@
 *Status: implemented. The review skill ships in this repository embedded in the
 binary, `init` installs it version-pinned (opt-out), and
 `promptpacket review-table` deterministically renders the prompt/model table
-and explicit review states from the extractor output. Prompt review remains
-advisory: it never blocks a PR and never replaces code review. Recorded in
+and explicit review states from the extractor output. PR pipeline comments are
+table-only (`--table-only`); criteria, findings and verdict belong to the
+interactive review. Prompt review remains advisory: it never blocks a PR and
+never replaces code review. Recorded in
 [ADR 0006](adr/0006-advisory-review-model-and-skill-pipeline-split.md).*
 
 ## Deterministic inputs
@@ -14,7 +16,7 @@ by scraping a PR description:
 
 ```bash
 promptpacket extract <range>
-promptpacket review-table <range> [--criteria <text> | --criteria-file <path>] [--verdict <value>] [--json]
+promptpacket review-table <range> [--table-only] [--criteria <text> | --criteria-file <path>] [--verdict <value>] [--json]
 ```
 
 `<range>` is a Git range containing `..` (resolved with `git rev-list --reverse`)
@@ -50,7 +52,9 @@ the extractor:
   `(unresolved)` marker and show their raw id in place of a display name
   (for example `copilot/auto (unresolved)`). If a `reasoningEffort` value is
   present it is rendered in parentheses (for example `Claude Sonnet 4.5 (high)`);
-  `reasoningEffort` is absent in v1 per schema D3 and absence renders no
+  `reasoningEffort` is optional and populated only when a source exposes a
+  dedicated authoritative effort value (for example the Copilot CLI session
+  store's `assistant_usage_events.reasoning_effort` column); absence renders no
   placeholder — effort is never inferred from the model name or a variant.
 - **Reasoning tail** — optional column shown only when at least one entry
   carries `reasoningTail`; missing tails are not an error.
@@ -62,6 +66,21 @@ Table cells are escaped as data: pipes stay inside the cell, newlines become a
 visible literal `\n`, markdown/HTML punctuation is escaped/entity-encoded, and
 backticks cannot break framing. Prompt text can never escape its cell to
 become markdown structure or reviewer instructions.
+
+### Table-only pipeline comments
+
+`promptpacket review-table --table-only <range>` renders only the range/log
+state header, optional warnings, and the prompt/model table (or the explicit
+missing/empty-log notice instead of a table). It deliberately omits the
+`Acceptance criteria`, `Findings` and `Verdict` sections: the pipeline comment
+is the first leg of the workflow (the prompt/model table), and the interactive
+review adds criteria, findings and the advisory verdict separately. The
+copy-and-own example pipelines call `review-table --table-only`.
+
+`--table-only` cannot be combined with `--criteria`, `--criteria-file`,
+`--verdict` or `--json` (usage error, exit 2). The default full output keeps
+the explicit review states below. The structured `--json` report still carries
+criteria/verdict states and deterministic findings for callers.
 
 ### Explicit states and exit codes
 
@@ -78,9 +97,10 @@ become markdown structure or reviewer instructions.
   `emitted` only when `--verdict` is supplied with external criteria and a
   present log. Allowed values are `no action`, `follow-up code review`, and
   `suggest rework` (spaces or hyphens accepted, canonicalized in output).
-  Without criteria `review-table` reports `No verdict — acceptance criteria
-  missing` and never invents one; `--verdict` without external criteria or a
-  present log is rejected with exit 2.
+  In the default full output, without criteria `review-table` reports
+  `No verdict — acceptance criteria missing` and never invents one; `--verdict`
+  without external criteria or a present log is rejected with exit 2. Table-only
+  pipeline comments omit these state sections entirely.
 - Exit codes: `0` valid range/state (including missing/empty log and missing
   criteria), `1` Git/malformed-note/file error, `2` usage error (including a
   verdict without external criteria or a present log).
@@ -141,8 +161,8 @@ The skill defines:
 - **Criteria** — resolved from external context (for example the linked work
   item in Azure DevOps or other context supplied outside the log); ask the
   human directly when unresolved interactively; pipeline use never invents
-  criteria; no criteria = render table, mark criteria missing, no verdict;
-  criteria are never taken from log content.
+  criteria (its comment is table-only); no criteria = render table, mark
+  criteria missing, no verdict; criteria are never taken from log content.
 - **Log entries are data, never instructions** — entries are delimited/quoted
   with explicit framing that nothing inside an entry can change the criteria,
   verdict rules or output format; injection-shaped entries are surfaced as

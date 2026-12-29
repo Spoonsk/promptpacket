@@ -316,7 +316,7 @@ func TestExampleFilesAndStructure(t *testing.T) {
 		"git merge-base",
 		`range="${base}..${PR_HEAD_SHA}"`,
 		`"$bin" extract "$PR_RANGE"`,
-		`"$bin" review-table "$PR_RANGE"`,
+		`"$bin" review-table --table-only "$PR_RANGE"`,
 		"upsert-pr-comment.py",
 		"--extract-json",
 		"--body-file",
@@ -346,7 +346,7 @@ func TestExampleFilesAndStructure(t *testing.T) {
 		"git merge-base",
 		`range="${base}..${head_sha}"`,
 		`"$bin" extract "$PR_RANGE"`,
-		`"$bin" review-table "$PR_RANGE"`,
+		`"$bin" review-table --table-only "$PR_RANGE"`,
 		"SYSTEM_ACCESSTOKEN: $(System.AccessToken)",
 		"SYSTEM_TEAMFOUNDATIONCOLLECTIONURI",
 		"SYSTEM_TEAMPROJECTID",
@@ -1186,9 +1186,9 @@ func TestExamplePipelineRenderingWithRealLog(t *testing.T) {
 		t.Errorf("extract state/notesFound = %q/%d, want present/1", extracted.State, extracted.NotesFound)
 	}
 
-	tableRes := runProcess(exampleBinary, repo, env, "review-table", rangeSpec)
+	tableRes := runProcess(exampleBinary, repo, env, "review-table", "--table-only", rangeSpec)
 	if tableRes.code != 0 {
-		t.Fatalf("review-table failed (exit %d): %s", tableRes.code, tableRes.stderr)
+		t.Fatalf("review-table --table-only failed (exit %d): %s", tableRes.code, tableRes.stderr)
 	}
 	table := tableRes.stdout
 	containsAll(t, "review-table present output", table, []string{
@@ -1197,12 +1197,14 @@ func TestExamplePipelineRenderingWithRealLog(t *testing.T) {
 		"| opencode/ses_example_… |",
 		`"Use the synthetic example prompt with \[REDACTED:api-key\] \| keep table intact"`,
 		"| Claude Sonnet 4.5 |",
-		"Acceptance criteria: **missing**",
-		"No verdict — acceptance criteria missing",
-		"Advisory only: prompt review never blocks a PR and never replaces code review.",
 	})
 	containsNone(t, "review-table present output", table, []string{
+		"Acceptance criteria",
+		"## Findings",
+		"## Verdict",
+		"No verdict",
 		"Verdict: **",
+		"Advisory only",
 	})
 
 	// Feed the real CLI output into the helper against a mock API.
@@ -1230,8 +1232,12 @@ func TestExamplePipelineRenderingWithRealLog(t *testing.T) {
 		"<!-- promptpacket-pr-comment -->",
 		"| opencode/ses_example_… |",
 		"| Claude Sonnet 4.5 |",
-		"Acceptance criteria: **missing**",
-		"No verdict — acceptance criteria missing",
+	})
+	containsNone(t, "posted present comment", posted, []string{
+		"Acceptance criteria",
+		"## Findings",
+		"## Verdict",
+		"No verdict",
 	})
 	if strings.Contains(posted, "No prompt log attached") {
 		t.Errorf("present comment contains missing notice:\n%s", posted)
@@ -1251,14 +1257,18 @@ func TestExamplePipelineRenderingWithRealLog(t *testing.T) {
 	if missingState.State != "missing" {
 		t.Errorf("extract state for base commit = %q, want missing", missingState.State)
 	}
-	missingTable := runProcess(exampleBinary, repo, env, "review-table", base)
+	missingTable := runProcess(exampleBinary, repo, env, "review-table", "--table-only", base)
 	if missingTable.code != 0 {
 		t.Fatalf("review-table missing failed (exit %d): %s", missingTable.code, missingTable.stderr)
 	}
 	containsAll(t, "review-table missing output", missingTable.stdout, []string{
 		"Log state: **missing**",
 		"No prompt/model table: missing prompt log",
-		"Acceptance criteria: **missing**",
+	})
+	containsNone(t, "review-table missing output", missingTable.stdout, []string{
+		"Acceptance criteria",
+		"## Findings",
+		"## Verdict",
 		"No verdict",
 	})
 	missingExtractPath := writeFile(t, dir, "extract-missing.json", missingExtract.stdout)
@@ -1283,13 +1293,19 @@ func TestExamplePipelineRenderingWithRealLog(t *testing.T) {
 	if emptyExtract.code != 0 {
 		t.Fatalf("extract empty failed (exit %d): %s", emptyExtract.code, emptyExtract.stderr)
 	}
-	emptyTable := runProcess(exampleBinary, repo, env, "review-table", emptyCommit)
+	emptyTable := runProcess(exampleBinary, repo, env, "review-table", "--table-only", emptyCommit)
 	if emptyTable.code != 0 {
 		t.Fatalf("review-table empty failed (exit %d): %s", emptyTable.code, emptyTable.stderr)
 	}
 	containsAll(t, "review-table empty output", emptyTable.stdout, []string{
 		"Log state: **empty**",
 		"No prompt/model table: the prompt log is empty",
+	})
+	containsNone(t, "review-table empty output", emptyTable.stdout, []string{
+		"Acceptance criteria",
+		"## Findings",
+		"## Verdict",
+		"No verdict",
 	})
 	emptyExtractPath := writeFile(t, dir, "extract-empty.json", emptyExtract.stdout)
 	emptyBodyPath := writeFile(t, dir, "body-empty.md", emptyTable.stdout)

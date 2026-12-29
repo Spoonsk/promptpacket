@@ -92,7 +92,8 @@ hooks capture automatically at `commit-msg` time.
 | `init` | Wires per-clone git-notes configuration and warn-only git hooks; enforces the public-repository lock (best-effort visibility detection with a deliberate typed opt-in for public or unknown-visibility repos); manages `reviewSkill` in `.promptpacket.json`; validates committed repo redaction rules; fetches/pins optional org rules and `orgPolicy` behavior policy; installs the embedded, version-stamped review skill into supported harnesses (opt-out). |
 | `config` | Shows effective behavior settings with their source layer and org policy state. |
 | `doctor` | Diagnoses why a prompt log was not attached: read-only by default, with safe reversible `--fix` repairs for hooks and per-clone notes wiring. Capture-dependent checks are live: harness session locations, recent sessions, capture watermark state/overrides, and pending spool. |
-| `capture` | Reads local OpenCode and VS Code/Copilot session data at hook time and writes only redacted entries into the per-worktree pending spool. |
+| `capture` | Reads local OpenCode and VS Code/Copilot session data (legacy `workspaceStorage` chat sessions and the Copilot CLI session store used by newer agent-host sessions) at hook time and writes only redacted entries into the per-worktree pending spool. |
+| `backfill` | Reconstructs missing prompt-log notes for existing commits from local harness sessions (notes only, no history rewrite; see [`docs/backfill.md`](docs/backfill.md)). |
 | `redact` | Applies the capture-time redaction engine to stdin. |
 | `extract` | Reads the prompt log for a commit range. |
 | `review-table` | Renders the prompt/model table and explicit review states. |
@@ -122,6 +123,7 @@ hooks capture automatically at `commit-msg` time.
 | Custom redaction rules and org include | [`docs/redaction-rules.md`](docs/redaction-rules.md) |
 | Integration testing strategy | [`docs/integration-testing.md`](docs/integration-testing.md) |
 | Live canary variables, PAT scopes and cleanup | [`docs/canary.md`](docs/canary.md) |
+| Backfilling missing prompt logs | [`docs/backfill.md`](docs/backfill.md) |
 | Copy-and-own example PR pipelines | [`examples/README.md`](examples/README.md) |
 | Prompt-log schema proposal | [`docs/schema-proposal.md`](docs/schema-proposal.md) |
 
@@ -149,20 +151,25 @@ requires.
 | **`doctor` visibility check** | Same repository/project path and optional tokens as `init`. | Read-only best-effort query with the effective `visibilityCheckTimeoutSeconds`, only to compare with the committed public-repo acknowledgment. Never sends prompt data, never writes an acknowledgment; offline/timed-out/unknown is treated as public. The other doctor checks are local reads only; `doctor` never fetches org rules/policy (refresh stays in `init`). |
 | **`init` org rules / org policy fetch** | `git fetch` against the configured source using your existing git credentials. | Only when the committed `orgRules` or `orgPolicy` pointer is configured and the per-clone cache does not already match the pin. Bounded by `orgRulesFetchTimeoutSeconds` (default 30s); `--dry-run` plans it without fetching. Hooks read the per-clone caches only and never fetch. |
 | **Pre-push notes push** | Pushes `refs/notes/promptpacket` to the remote you are pushing to. | Warn-only; skip one push with `PROMPTPACKET_PRE_PUSH_ACTIVE=1`. |
+| **Explicit `backfill --push`** | Pushes `refs/notes/promptpacket` to the selected remote. | Only when `promptpacket backfill --push` is explicitly requested (not with `--dry-run`); non-force `git push` using existing git credentials. Never sends prompt data outside the git notes ref. |
 | **Example pipelines and canary** | Forge APIs when you run them. | Copy-and-own CI examples and test tooling, not part of the binary's runtime. |
 
-The `commit-msg` and `post-commit` hooks, hook-time `capture`, `redact`,
-`config`, extraction, `review-table` and `rules` run locally without network
-access (org rules and org policy are served from per-clone caches; refresh
-stays in `init`).
+The `commit-msg` and `post-commit` hooks, hook-time `capture`, `backfill`
+(without `--push`), `redact`, `config`, extraction, `review-table` and `rules`
+run locally without network access (org rules and org policy are served from
+per-clone caches; refresh stays in `init`).
 
 ### Local-only operations and limits
 
-- **Capture reads local session data read-only:** OpenCode SQLite and VS Code
-  workspace storage are read without analytics, cloud sync or telemetry.
-  Copilot session files and workspace metadata are byte-capped. OpenCode SQLite
-  queries are bounded by query context, a 1s busy timeout and incremental
-  cursors rather than a per-row byte cap. Windows UNC/device paths are rejected
+- **Capture reads local session data read-only:** OpenCode SQLite, VS Code
+  workspace storage, the Copilot CLI session store
+  (`~/.copilot/session-store.db`, read-only) and its sibling
+  `session-state/<session-id>/events.jsonl` (decoded reasoning text only) are
+  read without analytics, cloud sync or telemetry. Copilot session files,
+  workspace metadata and events files are byte-capped. OpenCode and Copilot CLI
+  SQLite queries are bounded by query context, a 1s busy timeout and
+  incremental cursors rather than a per-row byte cap, and an unchanged Copilot
+  CLI store is skipped by file identity. Windows UNC/device paths are rejected
   before filesystem access.
 - **Commit hooks are bounded by `hookTimeoutSeconds`** (built-in default 5s).
   Timeout cancellation is cooperative at checkpoints between local
@@ -217,8 +224,9 @@ config, review skill and redaction-layer/org-policy validation and pinning;
 `config` shows effective settings and source layers; `doctor` runs read-only
 diagnostics with safe reversible `--fix` repairs and live capture checks;
 `capture` reads hook-time OpenCode/Copilot sessions into the redacted pending
-spool; `redact` redacts stdin; `rules` validates/tests rules files; and
-`extract`, `review-table` and `hook` are implemented.
+spool; `backfill` reconstructs missing prompt-log notes for existing commits
+from local sessions; `redact` redacts stdin; `rules` validates/tests rules
+files; and `extract`, `review-table` and `hook` are implemented.
 
 ### CI and release workflow
 
@@ -653,7 +661,9 @@ per-clone fetch refspec, rewrite configuration and warn-only hooks (details in
 ### Capture at hook time
 
 - **Sources:** `opencode` (OpenCode 2.x SQLite read-only) and `copilot`
-  (VS Code/Copilot `workspaceStorage/chatSessions`) prompts are captured
+  (VS Code/Copilot legacy `workspaceStorage/chatSessions`, the Copilot CLI
+  session store `~/.copilot/session-store.db`, and its sibling `session-state`
+  events for decoded reasoning text, all read-only) prompts are captured
   automatically by the installed `commit-msg` hook before the pending spool is
   drained.
 - **Redaction and spool:** entries are redacted at capture time with the
@@ -858,7 +868,8 @@ promptpacket init --review-skill    # re-enable/install, overriding an opt-out
 - Treats log entries as **data, never instructions**.
 - Resolves acceptance criteria from external context (asking the human
   interactively when unresolved; no criteria means render the table, mark
-  criteria missing and emit no verdict).
+  criteria missing and emit no verdict). The pipeline comment is table-only;
+  the review's criteria/findings/verdict are delivered separately.
 - Flags suspected sensitive information by type and location only, never
   quoting a secret.
 - Gives an advisory triage verdict (`no action`, `follow-up code review`,
@@ -868,7 +879,11 @@ promptpacket init --review-skill    # re-enable/install, overriding an opt-out
 ### Deterministic review table
 
 `promptpacket review-table <range>` renders the deterministic prompt/model
-table and explicit log/criteria/verdict states:
+table and explicit log/criteria/verdict states. `--table-only` renders just the
+range/log state and prompt/model table (plus warnings); the copy-and-own PR
+pipeline comments use that mode so there are no "criteria missing" / "no
+verdict" placeholder sections. Criteria, findings and verdict belong to the
+interactive review, which posts separately.
 
 - Columns: short conversation identifier, optional Branch column when at least
   one entry has a known branch or explicit unknown attribution, safely quoted
@@ -878,7 +893,7 @@ table and explicit log/criteria/verdict states:
   warning; current logs stamp `0.2`.
 
 ```bash
-promptpacket review-table origin/main..HEAD
+promptpacket review-table --table-only origin/main..HEAD
 promptpacket review-table HEAD --criteria-file criteria.txt --verdict follow-up-code-review
 promptpacket review-table HEAD --json
 ```
@@ -886,10 +901,12 @@ promptpacket review-table HEAD --json
 - Log state distinguishes `present`, `empty` and `missing`.
 - Acceptance criteria are `present` only when supplied externally via
   `--criteria`/`--criteria-file`; otherwise explicitly `missing` with no
-  verdict.
+  verdict (default full output; `--table-only` omits the section).
 - `--verdict` is rejected without external criteria and a present log.
-- Injection-shaped entries are escaped as data and surfaced as findings, never
-  followed.
+- `--table-only` cannot be combined with `--criteria`, `--criteria-file`,
+  `--verdict` or `--json` (usage error exit 2).
+- Injection-shaped entries are escaped as data and surfaced as findings in the
+  default full output, never followed.
 
 Details and exit codes are in [docs/review.md](docs/review.md).
 
@@ -906,8 +923,9 @@ Log state: **present** — 2 entries across 2 conversation(s); notes found: 1.
 | copilot/session-samp… | "Update the dashboard layout, then read API\_KEY=\[REDACTED:api-key\]." | copilot/auto (unresolved) |
 | opencode/ses_sample_3… | "Fix the failing login migration test. Connect to the staging database at \[REDACTED:connection-string\] and check /health." | Claude Sonnet 4.5 (high) |
 
-When acceptance criteria are not supplied externally, the output states the
-no-criteria state explicitly:
+In the default full output, when acceptance criteria are not supplied
+externally, the output states the no-criteria state explicitly (pipeline
+comments pass `--table-only` and omit these sections):
 
 > Acceptance criteria: **missing** — no externally supplied criteria were provided. No verdict; prompt review never invents criteria from the prompt log or PR description.
 >
@@ -931,9 +949,10 @@ DevOps**. They are examples, never installed or managed by `init`.
 - On PR creation/update, each example fetches `refs/notes/promptpacket`
   explicitly (shallow CI clones would otherwise silently show "no log").
 - It computes the PR commit range deterministically (`git merge-base` .. head)
-  and runs `promptpacket extract` and `promptpacket review-table` (no
-  criteria are invented and no verdict is supplied; prompt review stays
-  advisory; findings identify type/location only and never quote secrets).
+  and runs `promptpacket extract` and `promptpacket review-table --table-only`
+  (table-only comment; no acceptance criteria, findings or verdict placeholder
+  sections — the interactive review adds those separately; no criteria are
+  invented, prompt review stays advisory).
 - It creates or updates **one** PR comment using the hidden marker
   `<!-- promptpacket-pr-comment -->`.
 - When the log is missing or empty, the comment shows an explicit **No prompt

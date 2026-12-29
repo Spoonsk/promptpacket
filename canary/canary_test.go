@@ -447,11 +447,7 @@ func commentBody(org bool) string {
 		"| Conversation (short) | Prompt (redacted, quoted data) | Model |\n" +
 		"| --- | --- | --- |\n" +
 		"| opencode/ses_canary1 | \"" + prompt + "\" | Synthetic Canary Model 0.1 |\n\n" +
-		"## Acceptance criteria\n\n" +
-		"Acceptance criteria: **missing** — no externally supplied criteria were provided. No verdict; prompt review never invents criteria from the prompt log or PR description.\n\n" +
-		"## Verdict\n\n" +
-		"No verdict — acceptance criteria missing. Prompt review never invents criteria.\n\n" +
-		"Advisory only: prompt review never blocks a PR and never replaces code review.\n"
+		"This comment is updated in place on new commits by the example promptpacket pipeline (advisory only; never blocks a PR and never replaces code review).\n"
 }
 
 type ghMock struct {

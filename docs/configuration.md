@@ -177,6 +177,27 @@ canonical settings table and do not use environment overrides):
   `%APPDATA%/Code/User/workspaceStorage` on Windows,
   `~/.config/Code/User/workspaceStorage` on Linux and
   `~/Library/Application Support/Code/User/workspaceStorage` on macOS.
+- **Copilot CLI / newer VS Code agent-host sessions (`copilot`):** reads the
+  Copilot CLI SQLite session store at `~/.copilot/session-store.db`
+  (`sessions`, `turns`, `session_files`, `assistant_usage_events`) read-only,
+  mapping turns as `copilot` conversations with file evidence, model and
+  reasoning effort. When present, the sibling
+  `~/.copilot/session-state/<session-id>/events.jsonl` is also read (read-only,
+  bounded) for decoded `assistant.message.reasoningText`, grouped by user turn
+  and passed through the same redact-then-truncate path for the optional
+  `reasoningTail`; `turns.assistant_response` is never used as reasoning and
+  opaque/encrypted reasoning is omitted. This is the storage used by VS Code
+  1.151 Copilot agent-host sessions. A missing store is not an error (not every
+  machine has Copilot CLI sessions); a missing events file just leaves the
+  optional tail absent. For Remote-SSH/dev-container mounts or tests, set the
+  local per-clone git config key
+  `git config --local --add promptpacket.copilotcliUserDataDir <dir>` where
+  `<dir>` is the directory containing `session-store.db` (and optionally
+  `session-state/`; optional `copilotcli:` prefix). Like
+  `copilotideUserDataDir`, this is machine topology config, not a behavior
+  setting. Missing/unreadable configured overrides warn loudly as a missing
+  log. Historical gaps can be repaired with
+  [`promptpacket backfill`](backfill.md).
 - **Remote-SSH / dev containers:** when git/hooks run on a remote host or in a
   container, mount the host VS Code user-data directory (the directory whose
   child is `User`, e.g. `<mount>/Code`) and configure the local per-clone git
@@ -386,6 +407,8 @@ policyConstraint?, policyLocked?, policyBounds?}`), `orgPolicy`
 | `reviewSkill` | committed top-level boolean in `.promptpacket.json` | The repo-layer value of the `reviewSkill` behavior setting (above). |
 | `git config --local promptpacket.excludeConversation <source>/<id>` | local per-clone multivalue git config | Transport privacy exclusion: skips/drops matching pending conversations; local only, not committable, every clone must set it. Malformed values warn naming the key and are ignored. See [transport.md](transport.md#local-per-clone-conversation-exclusion-vector-2). |
 | `PROMPTPACKET_RULES_FILE` env | local file path | Local debugging-only additive redaction rules layer; per-machine/invisible, never load-bearing, cannot disable built-ins/repo/org rules; invalid path warns loudly. Not a behavior setting and not an override layer for settings. |
+| `git config --local promptpacket.copilotcliUserDataDir <dir>` | local per-clone path(s) | Optional location of the Copilot CLI session store directory containing `session-store.db` and its sibling `session-state/` events (optional `copilotcli:` prefix) for Remote-SSH/dev-container mounts or tests; local only, not committable. Missing configured path warns loudly as a missing log. |
+| `git config --local promptpacket.copilotideUserDataDir <dir>` | local per-clone path(s) | Optional VS Code user-data directory (parent of `User`, or a `workspaceStorage` path) for the legacy `workspaceStorage/chatSessions` Copilot source; optional `copilotide:` prefix; local only, not committable. |
 | `PROMPTPACKET_PRE_PUSH_ACTIVE` env | any non-empty value | Recursion guard to skip the installed pre-push notes push helper for one push (for example `git push --dry-run`); not a behavior setting. |
 | `GITHUB_TOKEN` / `GH_TOKEN`, `AZURE_DEVOPS_EXT_PAT` / `AZURE_DEVOPS_PAT` | optional env tokens | Optional read tokens for `init`'s visibility check only; never sent prompt data and never embedded in config. |
 
@@ -447,7 +470,7 @@ Fixed non-configurable constants (not behavior settings) audited from the code:
 | Reflog timestamp resolution | 1 second (Git reflog format) | `internal/transport/branch.go` | Inherent Git reflog one-second timestamp granularity; attribution is conservative and resolves same-second ambiguity to explicit `unknown` (no configurable clock). |
 | Warning token/list bounds | `maxTokenRunes = 128`, `maxListed = 10` | `internal/transport/filters.go` | Value-free warning output bound; formatting safety, not behavior. |
 | Capture reasoning raw suffix bound (positive tail) | `max(2*reasoningTailLength+512, 1024)` runes | `internal/capture/mapper.go` | Bounds commit-path redaction work on megabyte-scale full reasoning; stored `reasoningTail` remains redacted-then-truncated and never stores raw reasoning. Residual: a very long secret straddling the raw-suffix cut could evade a prefix-anchored rule in the retained tail (margin ≥ `N+512` runes for large `N`); see the `reasoningTailLength` note above. |
-| Capture local read bounds | Copilot session file 32 MiB; `workspace.json` 1 MiB; `.code-workspace` 4 MiB; pending spool 32 MiB; watermark 16 MiB; SQLite busy timeout 1s | `internal/capture/copilot_format.go`, `internal/capture/copilot_workspace.go`, `internal/capture/pending.go`, `internal/capture/watermark.go`, `internal/capture/opencode.go` | Bounds commit-path local reads/SQLite waits; oversized files are skipped with value-free missing-log warnings where applicable. Not behavior tuning. |
+| Capture local read bounds | Copilot session file 32 MiB; Copilot CLI `session-state` events file 64 MiB; `workspace.json` 1 MiB; `.code-workspace` 4 MiB; pending spool 32 MiB; watermark 16 MiB; SQLite busy timeout 1s | `internal/capture/copilot_format.go`, `internal/capture/copilot_events.go`, `internal/capture/copilot_workspace.go`, `internal/capture/pending.go`, `internal/capture/watermark.go`, `internal/capture/opencode.go` | Bounds commit-path local reads/SQLite waits; oversized files are skipped with value-free warnings where applicable (oversized/absent Copilot CLI events omit only the optional reasoning tail). Not behavior tuning. |
 | Capture path locality | Windows UNC/device namespace paths rejected (`\\...`, `//...`, `\\?\...`, `\\.\...`) | `internal/capture/provider_util.go`, `internal/capture/path.go` | Prevents filesystem access to network shares/devices on the commit path; local drive paths only. |
 | Capture pending/watermark durability | temp file + fsync + atomic rename | `internal/capture/watermark.go` | Durability ordering: pending spool write completes before the per-clone watermark advances. |
 | Git child pipe wait guards | `commandWaitDelay = 250ms`, `orgFetchWaitDelay = 2s` | `internal/gitutil/git.go`, `internal/rulelayers/org.go` | Bounded `WaitDelay` after a cancelled/killed git child so inherited pipes cannot hang; cleanup safety after the configurable hook/fetch timeout fires. |

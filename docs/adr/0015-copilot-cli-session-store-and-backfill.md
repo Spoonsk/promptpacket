@@ -1,0 +1,134 @@
+# ADR 0015: Copilot CLI session-store capture and git-notes backfill
+
+Status: Accepted (2026-12-28); amended (2026-12-28)
+
+## Context
+
+VS Code 1.151 runs GitHub Copilot agent sessions through Copilot CLI and
+stores those sessions outside the legacy `workspaceStorage/<id>/chatSessions`
+files: prompts and turns live in the Copilot CLI session store
+(`~/.copilot/session-store.db` SQLite tables `sessions`, `turns`,
+`session_files`, `assistant_usage_events`), with additional VS Code
+agent-host state under `agentSessionData/` and `globalStorage/agent-host.db`.
+The original Copilot provider read only `chatSessions`, so these sessions
+were invisible to capture; no pending spool, watermark, note or trailer was
+created and PR pipelines correctly reported a missing prompt log.
+
+A missed capture can also happen for older reasons (hooks not installed yet,
+temporary misconfiguration). Those commits may have no prompt log even though
+the local harness sessions still exist. There was no supported repair path
+short of manually seeding a pending spool and making new commits (which
+cannot attach to the already-created commits).
+
+## Decision
+
+- **Read the Copilot CLI session store as a second Copilot source.** The
+  built-in `copilot` provider also reads `~/.copilot/session-store.db`
+  read-only (SQLite `mode=ro`, 1s busy timeout) and maps `turns` as
+  `copilot`-sourced conversation turns: prompt text (redacted before
+  storage), `entryId` `turn-<turnIndex>`, sequence `turnIndex + 1`, turn
+  timestamp, model and `reasoningEffort` from `assistant_usage_events`, and
+  per-turn file evidence from `session_files`. It never reads assistant
+  response text (`turns.assistant_response`); optional `reasoningTail` comes
+  from the sibling `session-state/<session-id>/events.jsonl` as amended
+  below. It keeps per-conversation cursors in the existing opaque
+  `capture-watermark.json` (`cursor.store = "copilotcli"`,
+  `lastTurnIndex`). A local per-clone git config key
+  `promptpacket.copilotcliUserDataDir` (optional `copilotcli:` prefix,
+  never committed) overrides the default directory for Remote-SSH/dev-
+  container mounts and tests; explicit `copilotcli:` test locations suppress
+  the home default alongside legacy `copilotide:` paths.
+- **Multi-repo attribution without workspace-folder metadata.** A session
+  rooted in this repository with no evidence outside it is treated as a
+  direct single-repo session; a session rooted elsewhere, or one that touched
+  files outside this repository, requires in-repository file evidence per
+  prompt. Prompts with no evidence in an evidence-required session are
+  skipped rather than guessed across sibling repositories.
+- **Add `promptpacket backfill` as a repair command.** `backfill --range
+  <range> [--dry-run] [--json] [--push] [--remote <name>]` runs a full
+  cursor-independent scan through the same capture providers and redaction
+  layers, attributes prompts to commits in the requested range by committer
+  timestamp windows (merge commits skipped like live transport), applies
+  local exclusion/stale guards, and attaches `promptpacket-log/0.2` notes to
+  commits that lack notes. Existing notes are never overwritten. Backfill
+  writes notes only: existing commit messages are **not** rewritten and gain
+  no `PromptPacket-*` trailers. It advances the capture watermark only when
+  every scanned entry was accounted for (no skipped pre-range/existing-note/
+  excluded/stale entries) and no scanned prompt is newer than the last
+  processed range commit. `--push` explicitly pushes
+  `refs/notes/promptpacket` non-force and is recorded as a user-invoked network
+  call site in the ADR 0008 amendment.
+- **Backfill is honest about fidelity.** It uses current redaction rules,
+  turn-record timestamps (Copilot CLI `turns.timestamp` is turn completion
+  time), reflog-at-backfill-time branch attribution, and the subset of
+  optional fields available in the session store plus the sibling session
+  events (reasoning tail when available; no token usage/outcomes). It is a
+  repair path, not a substitute for live hook-time capture; the full matrix
+  lives in [backfill.md](../backfill.md).
+- **No schema or redaction-floor change.** Entries remain
+  `promptpacket-log/0.2`; built-in redaction remains immutable and
+  redaction-before-storage remains mandatory for both capture and backfill.
+  `reasoningEffort` is mapped through the existing optional schema field.
+
+## Consequences
+
+- Newer VS Code/Copilot agent-host sessions become visible to normal capture
+  and `doctor` on the next commit/sync; existing sessions can be repaired
+  through `promptpacket backfill --range ... --push` and the PR pipeline
+  surface updates after rerun/fetch.
+- Backfilled commits lack trailer parity and optional fields and can have
+  approximate timestamps/branch attribution; the pipeline and review table
+  continue to work from notes, and `doctor` reports a note-without-trailer HEAD
+  as broken (expected for backfilled commits until normal hooked commits
+  resume).
+- Local-only session data remains read-only and unredacted text is never
+  persisted; multi-root prompts with insufficient evidence stay skipped.
+- Backfill can recover proactively from future capture gaps only when the
+  harness storage format is readable by the installed provider; a new format
+  still requires provider support first.
+
+## Amendments
+
+### 2026-12-28 — Copilot CLI reasoning tail from session-state events
+
+- The Copilot CLI source also reads `<store-dir>/session-state/<session-id>/events.jsonl`
+  read-only when present (local paths only, 64 MiB cap, session id must be a
+  single safe path segment), extracting only decoded
+  `assistant.message.reasoningText`. `user.message` events delimit turns in
+  session-store turn order; the per-assistant-step `turnId` resets for each
+  user message and is not the store `turn_index`. Only turns after the capture
+  cursor are read; raw text is passed in memory to the existing capture mapper,
+  which redacts it and truncates to `reasoningTailLength` (redact-then-truncate;
+  raw/full reasoning is never stored).
+- Encrypted/opaque reasoning (`reasoningOpaque`) is ignored. Session-store
+  `turns.assistant_response` is the final assistant answer, not reasoning, and
+  is never substituted as a reasoning tail. A missing events file simply omits
+  the optional tail; unreadable/oversized files warn value-free. Backfill uses
+  the same capture scan, so rebuilt notes include the redacted tail when the
+  local session-state events exist. Evidence: `internal/capture/copilot_events.go`,
+  `internal/capture/copilot_store.go`, `internal/capture/copilot_store_test.go`;
+  details in [backfill.md](../backfill.md) and [configuration.md](../configuration.md).
+
+## Decision record
+
+- Status: **Accepted** (2026-12-28), prompted by an investigate request with
+  live Azure DevOps two-repo test data on 2026-12-28/29; implementation in
+  this change (`internal/capture/copilot_store.go`,
+  `internal/backfill/backfill.go`, `promptpacket backfill` CLI,
+  `docs/backfill.md`, `docs/configuration.md`, `README.md`).
+- Evidence: live `~/.copilot/session-store.db` contained 2 sessions and 8
+  turns across the two bio-page repositories while v0.2.0 `capture --dry-run`
+  reported 0 entries; after this change capture previews 6 entries for
+  `basic-bio-page` and 3 for `second-bio-page` (the shared multi-repo prompts
+  appear in both; two no-evidence prompts are skipped).
+- Related: [ADR 0002](0002-capture-integration.md),
+  [ADR 0004](0004-prompt-log-schema-and-versioning.md),
+  [ADR 0005](0005-git-notes-transport-and-commit-path-contract.md),
+  [ADR 0008](0008-privacy-visibility-and-network-boundary.md),
+  [ADR 0013](0013-init-and-doctor-trust-boundaries.md); details in
+  [backfill.md](../backfill.md) and
+  [configuration.md](../configuration.md#harness-session-discovery-and-remote-ssh--dev-container-override).
+- The ADR 0004 D3 field decision is amended 2026-12-28 to record this
+  Copilot CLI session-store `assistant_usage_events.reasoning_effort` source as
+  the first source that populates optional `reasoningEffort` (see
+  [ADR 0004](0004-prompt-log-schema-and-versioning.md), Amendments 2026-12-28).

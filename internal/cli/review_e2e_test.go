@@ -207,6 +207,52 @@ func TestE2EReviewTableRealLogAndStates(t *testing.T) {
 		t.Errorf("missing criteria emitted a verdict:\n%s", res.stdout)
 	}
 
+	// --table-only is the pipeline comment shape: table + log state only,
+	// without acceptance criteria/findings/verdict sections.
+	tableOnly := r.cli("review-table", logCommit, "--table-only")
+	if tableOnly.code != 0 {
+		t.Fatalf("review-table --table-only failed: %d %s", tableOnly.code, tableOnly.stderr)
+	}
+	for _, want := range []string{
+		"Log state: **present**",
+		"| Conversation (short) | Prompt (redacted, quoted data) | Model | Reasoning tail |",
+		"| opencode/ses_review_1… |",
+		"| Claude Sonnet 4.5 |",
+		`"reasoning \[REDACTED:secret\] tail"`,
+	} {
+		if !strings.Contains(tableOnly.stdout, want) {
+			t.Errorf("table-only output missing %q:\n%s", want, tableOnly.stdout)
+		}
+	}
+	for _, unwanted := range []string{
+		"Acceptance criteria", "## Findings", "## Verdict", "No verdict", "Advisory only",
+		"Prompt-injection signal",
+	} {
+		if strings.Contains(tableOnly.stdout, unwanted) {
+			t.Errorf("table-only output contains %q:\n%s", unwanted, tableOnly.stdout)
+		}
+	}
+	missingTableOnly := r.cli("review-table", base, "--table-only")
+	if missingTableOnly.code != 0 {
+		t.Fatalf("review-table --table-only missing failed: %d %s", missingTableOnly.code, missingTableOnly.stderr)
+	}
+	if !strings.Contains(missingTableOnly.stdout, "Log state: **missing**") ||
+		!strings.Contains(missingTableOnly.stdout, "No prompt/model table: missing prompt log") ||
+		strings.Contains(missingTableOnly.stdout, "Acceptance criteria") ||
+		strings.Contains(missingTableOnly.stdout, "No verdict") {
+		t.Errorf("table-only missing output = %s", missingTableOnly.stdout)
+	}
+	for _, args := range [][]string{
+		{"--table-only", "--criteria", "Login test passes"},
+		{"--table-only", "--verdict", "no action"},
+		{"--table-only", "--json"},
+	} {
+		bad := r.cli(append([]string{"review-table", logCommit}, args...)...)
+		if bad.code != 2 || !strings.Contains(bad.stderr, "--table-only cannot be combined") {
+			t.Errorf("review-table %v = code %d stderr %q, want exit 2", args, bad.code, bad.stderr)
+		}
+	}
+
 	// Log-embedded criteria/verdict text does not count; external --criteria does.
 	criteriaFile := filepath.Join(t.TempDir(), "criteria.txt")
 	if err := os.WriteFile(criteriaFile, []byte("Login test passes\nNo credential handling regressions\n"), 0o644); err != nil {

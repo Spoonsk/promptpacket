@@ -153,7 +153,8 @@ evidence live in [schema-proposal.md](../schema-proposal.md).
   [ADR 0003](0003-redaction-security-model-and-immutable-floor.md),
   [ADR 0005](0005-git-notes-transport-and-commit-path-contract.md),
   [ADR 0006](0006-advisory-review-model-and-skill-pipeline-split.md),
-  [ADR 0009](0009-product-versioning-and-release-process.md).
+  [ADR 0009](0009-product-versioning-and-release-process.md),
+  [ADR 0015](0015-copilot-cli-session-store-and-backfill.md).
 
 ## Amendments
 
@@ -198,3 +199,27 @@ evidence live in [schema-proposal.md](../schema-proposal.md).
   text is deduped by text, not builder length.
 - Evidence: issue #50; `internal/capture`; `docs/schema-proposal.md` §8;
   `docs/capture-evaluation.md` §15; `docs/configuration.md`.
+
+### 2026-12-28 — Copilot CLI session-store `reasoningEffort` source (PR #66)
+
+- **D3 is no longer "absent everywhere":** the second Copilot source in
+  [ADR 0015](0015-copilot-cli-session-store-and-backfill.md) reads the Copilot
+  CLI session store and maps `assistant_usage_events.reasoning_effort` (a
+  dedicated authoritative per-turn column, taken from the first usage event for
+  the turn when non-empty) into the existing optional `reasoningEffort` schema
+  field (`internal/capture/copilot_store.go`, `internal/capture/mapper.go`).
+  The original D3 rule is unchanged: the value is populated only when a source
+  exposes a dedicated authoritative effort value, is never inferred from a
+  model name or variant (OpenCode `model.variant` remains unmapped), and
+  absence still renders no placeholder.
+- **No schema version change:** `reasoningEffort` was already an optional field
+  in `promptpacket-log/0.2`, so the writer version stays `0.2` (optional field
+  absent on sources that do not expose effort; D8 absence rules unchanged).
+- Topic docs updated to match: [schema-proposal.md](../schema-proposal.md)
+  (§5.1, D3, §8 Copilot CLI source, §10), [review.md](../review.md),
+  [architecture.md](../architecture.md), and
+  `internal/skill/promptpacket-review/SKILL.md`. The issue #50 field-check note
+  in ADR 0002 covers the OpenCode and legacy VS Code Copilot sources only; the
+  Copilot CLI session-store source is recorded in ADR 0015.
+- Evidence: `internal/capture/copilot_store.go`, `mapper.go`,
+  `copilot_store_test.go`; `docs/schema-proposal.md` §8; `docs/backfill.md`.
