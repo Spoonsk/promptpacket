@@ -460,18 +460,27 @@ func TestE2EOrchestratorEntriesAttachWhenOptedIn(t *testing.T) {
 	}
 }
 
-// Vector 8 opt-in vs org policy force-off: committed matcher rules alone
-// (setting left at default false, org policy forced/locked false) never
-// capture or attach orchestrator entries; the hook keeps the default
-// exclusion/count warning and attaches only human prompts.
+// Vector 8 opt-in vs org policy force-off: the repo commits matcher rules AND
+// explicitly opts in with `settings.orchestratorPromptCapture: true` (written
+// after init because init refuses an explicit out-of-policy override), while
+// the pinned org policy forces/locks the setting false. The hook warns loudly
+// naming the setting/policy constraint (value-free), falls back to the safe
+// built-in false default, keeps the default orchestrator exclusion/count
+// warning and attaches only human prompts. Removing the policy force-off or the
+// safe fallback would attach the matching orchestrator entry and fail this test.
 func TestE2EOrchestratorEntriesExcludedWhenOrgPolicyForcesOff(t *testing.T) {
 	env := newE2EEnv(t)
 	policyContent := `{"settings":{"orchestratorPromptCapture":{"forced":false}}}`
 	source, rel, commit, sha := cliPolicyFixture(t, env, policyContent)
 	r := newTestRepo(t, env)
 	r.addBareRemote("origin")
-	r.writeFile(".promptpacket.json", `{"orchestratorCaptureRules":[{"matchAll":true}],"orgPolicy":`+cliPolicyPointerJSON(source, rel, commit, sha)+`}`)
+	policyJSON := cliPolicyPointerJSON(source, rel, commit, sha)
+	r.writeFile(".promptpacket.json", `{"orchestratorCaptureRules":[{"matchAll":true}],"orgPolicy":`+policyJSON+`}`)
 	r.initWired()
+
+	// Explicit repo opt-in written after init: out-of-policy against the
+	// in-force forced-false policy, so the hook must refuse it and fall back.
+	r.writeFile(".promptpacket.json", `{"settings":{"orchestratorPromptCapture":true},"orchestratorCaptureRules":[{"matchAll":true}],"orgPolicy":`+policyJSON+`}`)
 
 	const sentinel = "Synthetic policy-forced-off orchestrator prompt SENTINEL-POLICY-OFF"
 	human := branchEntry("human1", "opencode", "ses_policy_human", 1, "Synthetic policy human prompt", auditTimestamp(-time.Hour))
@@ -481,16 +490,26 @@ func TestE2EOrchestratorEntriesExcludedWhenOrgPolicyForcesOff(t *testing.T) {
 	orch.Conversation.ParentID = "ses_policy_parent"
 	r.writePending(human, orch)
 
-	commitSHA, res := r.commitRes("Commit with committed rules under forced-false org policy", map[string]string{"policy-off.txt": "p\n"})
+	commitSHA, res := r.commitRes("Commit with explicit opt-in under forced-false org policy", map[string]string{"policy-off.txt": "p\n"})
 	if res.code != 0 {
 		t.Fatalf("commit failed: %s", res.stderr)
 	}
 	if strings.Contains(res.stderr, "ORG POLICY IS NOT IN FORCE") {
 		t.Errorf("policy should be in force from init cache:\n%s", res.stderr)
 	}
+	for _, want := range []string{
+		"orchestratorPromptCapture",
+		"not allowed by org policy",
+		"forced to false",
+		"explicit out-of-policy overrides are refused",
+	} {
+		if !strings.Contains(res.stderr, want) {
+			t.Errorf("out-of-policy fallback warning missing %q:\n%s", want, res.stderr)
+		}
+	}
 	entries := parseNoteEntries(t, r, commitSHA)
 	if len(entries) != 1 || entries[0].EntryID != "human1" {
-		t.Fatalf("note entries = %+v, want only human entry (orchestrator excluded under forced-off policy)", entries)
+		t.Fatalf("note entries = %+v, want only human entry (orchestrator excluded under forced-off policy fallback)", entries)
 	}
 	for _, want := range []string{"promptOrigin orchestrator", "1 pending entries", "opencode/ses_policy_orch"} {
 		if !strings.Contains(res.stderr, want) {
@@ -502,6 +521,63 @@ func TestE2EOrchestratorEntriesExcludedWhenOrgPolicyForcesOff(t *testing.T) {
 	}
 	if r.pendingExists() {
 		t.Errorf("pending spool not consumed after forced-off orchestration exclusion")
+	}
+}
+
+// Direct hook-path proof that the local exact-session key alone (setting true,
+// NO committed orchestratorCaptureRules) activates transport include in both
+// hooks: dropping cfg.OrchestratorLocal.Rules from the hook matcher builder
+// would leave the matcher inactive, exclude the orchestrator entry and fail.
+func TestE2EOrchestratorEntriesAttachWithLocalRuleOnly(t *testing.T) {
+	env := newE2EEnv(t)
+	r := newTestRepo(t, env)
+	r.addBareRemote("origin")
+	r.initWired()
+	r.writeFile(".promptpacket.json", `{"settings":{"orchestratorPromptCapture":true}}`)
+	r.git("config", "--local", "--add", "promptpacket.captureOrchestratorSession", "opencode/ses_local_only")
+
+	const sentinel = "Synthetic local-only orchestrator prompt SENTINEL-LOCAL-ONLY"
+	human := branchEntry("human1", "opencode", "ses_local_human", 1, "Synthetic local human prompt", auditTimestamp(-time.Hour))
+	human.PromptOrigin = "human"
+	orch := branchEntry("orch1", "opencode", "ses_local_only", 1, sentinel, auditTimestamp(-time.Hour))
+	orch.PromptOrigin = "orchestrator"
+	orch.Conversation.ParentID = "ses_local_parent"
+	r.writePending(human, orch)
+
+	sha, res := r.commitRes("Commit with local-only orchestrator rule", map[string]string{"local-rule.txt": "l\n"})
+	if res.code != 0 {
+		t.Fatalf("commit failed: %s", res.stderr)
+	}
+	entries := parseNoteEntries(t, r, sha)
+	if len(entries) != 2 {
+		t.Fatalf("note entries = %+v, want human + local-rule-selected orchestrator", entries)
+	}
+	foundOrch := false
+	for _, e := range entries {
+		if e.EntryID == "orch1" {
+			foundOrch = true
+			if e.PromptOrigin != "orchestrator" || e.Conversation.ParentID != "ses_local_parent" {
+				t.Errorf("local-only orchestrator origin/parent = %q/%q", e.PromptOrigin, e.Conversation.ParentID)
+			}
+		}
+	}
+	if !foundOrch {
+		t.Errorf("local-only orchestrator entry was not attached: %+v", entries)
+	}
+	if strings.Contains(res.stderr, "promptOrigin orchestrator") {
+		t.Errorf("local-only attach emitted default orchestrator exclusion warning:\n%s", res.stderr)
+	}
+	if strings.Contains(res.stderr, "promptpacket.captureOrchestratorSession") {
+		t.Errorf("valid local-only rule triggered malformed-key warning:\n%s", res.stderr)
+	}
+	if strings.Contains(res.stderr, "does not match") {
+		t.Errorf("false trailer mismatch on local-only orchestrator attach:\n%s", res.stderr)
+	}
+	if strings.Contains(res.stderr, sentinel) {
+		t.Errorf("warning leaked prompt text:\n%s", res.stderr)
+	}
+	if r.pendingExists() {
+		t.Errorf("pending spool not consumed after local-only orchestrator attach")
 	}
 }
 

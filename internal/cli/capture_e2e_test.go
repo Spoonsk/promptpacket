@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Spoonsk/promptpacket/internal/logschema"
 )
 
 const e2eCaptureSecret = "sk-CORPUSfakeCORPUSfake"
@@ -454,9 +456,9 @@ func TestE2ECaptureLocalRuleOnlyActivationAndMalformedWarning(t *testing.T) {
 		writeOpenCodeE2EDB(t, dbPath, r.dir)
 		addOpenCodeOrchestratorE2EChildren(t, dbPath, r.dir)
 
-		res := r.cliEnv([]string{"OPENCODE_DB=" + dbPath}, "capture", "--dry-run", "--json")
+		res := r.cliEnv([]string{"OPENCODE_DB=" + dbPath}, "capture", "--json")
 		if res.code != 0 {
-			t.Fatalf("capture --dry-run --json failed (%d): %s", res.code, res.stderr)
+			t.Fatalf("capture --json failed (%d): %s", res.code, res.stderr)
 		}
 		for _, want := range []string{"promptpacket.captureOrchestratorSession", "1 malformed or empty value(s)", "ignored"} {
 			if !strings.Contains(res.stderr, want) {
@@ -466,9 +468,6 @@ func TestE2ECaptureLocalRuleOnlyActivationAndMalformedWarning(t *testing.T) {
 		if strings.Contains(res.stderr, "malformed-local-value") {
 			t.Errorf("malformed local key value echoed in warning:\n%s", res.stderr)
 		}
-		if strings.Contains(res.stdout, e2eCaptureSecret) || strings.Contains(res.stdout, "Child orchestrator prompt") || strings.Contains(res.stdout, "GRANDCHILD-ORCHESTRATOR-SENTINEL") {
-			t.Errorf("capture output leaked raw child/grandchild prompt or secret:\n%s", res.stdout)
-		}
 		var rep struct {
 			DryRun          bool `json:"dryRun"`
 			CapturedEntries int  `json:"capturedEntries"`
@@ -477,8 +476,41 @@ func TestE2ECaptureLocalRuleOnlyActivationAndMalformedWarning(t *testing.T) {
 		if err := json.Unmarshal([]byte(res.stdout), &rep); err != nil {
 			t.Fatalf("capture JSON: %v\n%s", err, res.stdout)
 		}
-		if !rep.DryRun || rep.CapturedEntries != 2 {
-			t.Errorf("local-only capture report = %+v, want dryRun with 2 entries (parent human + local-selected child)", rep)
+		if rep.DryRun || rep.CapturedEntries != 2 {
+			t.Errorf("local-only capture report = %+v, want non-dry-run with 2 entries (parent human + local-selected child)", rep)
+		}
+		pendingData, err := os.ReadFile(r.pendingPath())
+		if err != nil {
+			t.Fatalf("read pending spool after local-only capture: %v", err)
+		}
+		if strings.Contains(string(pendingData), e2eCaptureSecret) || strings.Contains(string(pendingData), "GRANDCHILD-ORCHESTRATOR-SENTINEL") {
+			t.Errorf("pending spool leaked raw child secret or grandchild prompt:\n%s", pendingData)
+		}
+		pendingEntries, err := logschema.ParseStream(pendingData)
+		if err != nil {
+			t.Fatalf("parse pending spool: %v", err)
+		}
+		if len(pendingEntries) != 2 {
+			t.Fatalf("pending entries = %d (%+v), want parent human + local-selected child", len(pendingEntries), pendingEntries)
+		}
+		foundChild := false
+		for _, e := range pendingEntries {
+			switch e.Conversation.ID {
+			case "ses_e2e_hook":
+			case "ses_e2e_child":
+				foundChild = true
+				if e.PromptOrigin != "orchestrator" || e.Conversation.ParentID != "ses_e2e_hook" {
+					t.Errorf("pending child origin/parent = %q/%q", e.PromptOrigin, e.Conversation.ParentID)
+				}
+				if strings.Contains(e.Prompt, e2eCaptureSecret) || !strings.Contains(e.Prompt, "[REDACTED:api-key]") {
+					t.Errorf("pending child prompt not redacted at capture: %q", e.Prompt)
+				}
+			default:
+				t.Errorf("unexpected pending conversation captured with local-only rule: %s", e.Conversation.ID)
+			}
+		}
+		if !foundChild {
+			t.Errorf("local-only selected child missing from pending spool: %+v", pendingEntries)
 		}
 	})
 
