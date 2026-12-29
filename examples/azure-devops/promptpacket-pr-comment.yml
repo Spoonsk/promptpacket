@@ -7,6 +7,11 @@
 # Upstream source: promptpacket examples/ (record the commit/tag you copied here: ____).
 # See examples/README.md for prerequisites, branch-policy setup, the
 # copy-and-own contract, checking for updates and manual test steps.
+#
+# Prompt/model section layout: set the pipeline variable PROMPTPACKET_VIEW to
+# "table" (default) or "list" (narrow-screen-friendly label/value blocks). Any
+# other value fails the render step loudly. Do not add a YAML variable default
+# here; it would shadow a pipeline/UI variable of the same name.
 
 trigger: none
 
@@ -104,16 +109,28 @@ jobs:
           work="${WORK_DIR:-${Agent.TempDirectory:-/tmp}/promptpacket-pr-comment}"
           mkdir -p "$work"
 
+          # PROMPTPACKET_VIEW selects the prompt/model section layout: "table"
+          # (default) or "list". Reject anything else loudly.
+          view="${PROMPTPACKET_VIEW:-table}"
+          case "$view" in
+            table|list) ;;
+            *)
+              echo "##vso[task.logissue type=error]PROMPTPACKET_VIEW must be 'table' or 'list' (got '$view')."
+              exit 1
+              ;;
+          esac
+
           # extract reports log state (present | empty | missing) as deterministic JSON.
           "$bin" extract "$PR_RANGE" > "$work/extract.json"
-          # --table-only keeps the pipeline comment to the log state and
-          # prompt/model table: pipelines never invent criteria or verdicts, and
-          # the interactive review adds criteria/findings/verdict separately.
-          "$bin" review-table --table-only "$PR_RANGE" > "$work/body.md"
+          # --table-only keeps the pipeline comment to the log state and the
+          # prompt/model section (table or list view): pipelines never invent
+          # criteria or verdicts, and the interactive review adds
+          # criteria/findings/verdict separately.
+          "$bin" review-table --table-only --view "$view" "$PR_RANGE" > "$work/body.md"
         env:
           PR_RANGE: $(PROMPTPACKET_PR_RANGE)
           WORK_DIR: $(Agent.TempDirectory)/promptpacket-pr-comment
-        displayName: Render prompt/model review table
+        displayName: Render prompt/model review section
 
       - bash: |
           set -euo pipefail

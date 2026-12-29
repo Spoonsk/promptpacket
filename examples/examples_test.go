@@ -316,7 +316,10 @@ func TestExampleFilesAndStructure(t *testing.T) {
 		"git merge-base",
 		`range="${base}..${PR_HEAD_SHA}"`,
 		`"$bin" extract "$PR_RANGE"`,
-		`"$bin" review-table --table-only "$PR_RANGE"`,
+		"PROMPTPACKET_VIEW: table",
+		`view="${PROMPTPACKET_VIEW:-table}"`,
+		"PROMPTPACKET_VIEW must be 'table' or 'list'",
+		`"$bin" review-table --table-only --view "$view" "$PR_RANGE"`,
 		"upsert-pr-comment.py",
 		"--extract-json",
 		"--body-file",
@@ -346,7 +349,9 @@ func TestExampleFilesAndStructure(t *testing.T) {
 		"git merge-base",
 		`range="${base}..${head_sha}"`,
 		`"$bin" extract "$PR_RANGE"`,
-		`"$bin" review-table --table-only "$PR_RANGE"`,
+		"view=\"${PROMPTPACKET_VIEW:-table}\"",
+		"PROMPTPACKET_VIEW must be 'table' or 'list'",
+		`"$bin" review-table --table-only --view "$view" "$PR_RANGE"`,
 		"SYSTEM_ACCESSTOKEN: $(System.AccessToken)",
 		"SYSTEM_TEAMFOUNDATIONCOLLECTIONURI",
 		"SYSTEM_TEAMPROJECTID",
@@ -366,6 +371,7 @@ func TestExampleFilesAndStructure(t *testing.T) {
 		"${{ secrets.",
 		"\n      - name:",
 		"  PROMPTPACKET_BIN: promptpacket",
+		"PROMPTPACKET_VIEW: table",
 	})
 	for _, line := range strings.Split(adoYAML, "\n") {
 		trimmed := strings.TrimSpace(line)
@@ -409,6 +415,9 @@ func TestExampleFilesAndStructure(t *testing.T) {
 		"exercised",
 		"self-hosted agent",
 		"PromptPacket binary",
+		"PROMPTPACKET_VIEW",
+		"label/value blocks",
+		"horizontal rule",
 	})
 	mainNorm := squashSpace(mainReadme)
 	containsAll(t, "README.md", mainNorm, []string{
@@ -1207,6 +1216,28 @@ func TestExamplePipelineRenderingWithRealLog(t *testing.T) {
 		"Advisory only",
 	})
 
+	listRes := runProcess(exampleBinary, repo, env, "review-table", "--table-only", "--view", "list", rangeSpec)
+	if listRes.code != 0 {
+		t.Fatalf("review-table --table-only --view list failed (exit %d): %s", listRes.code, listRes.stderr)
+	}
+	containsAll(t, "review-table list output", listRes.stdout, []string{
+		"Log state: **present** — 1 entries across 1 conversation(s)",
+		"## Prompt/model list",
+		"**Conversation (short):** opencode/ses_example_…",
+		`**Prompt (redacted, quoted data):** "Use the synthetic example prompt with \[REDACTED:api-key\] \| keep table intact"`,
+		"**Model:** Claude Sonnet 4.5",
+	})
+	containsNone(t, "review-table list output", listRes.stdout, []string{
+		"Acceptance criteria",
+		"## Findings",
+		"## Verdict",
+		"No verdict",
+		"Advisory only",
+		"## Prompt/model table",
+		"| Conversation (short) |",
+		"\n---\n",
+	})
+
 	// Feed the real CLI output into the helper against a mock API.
 	mock := &githubMock{}
 	server := httptest.NewServer(mock)
@@ -1323,6 +1354,119 @@ func TestExamplePipelineRenderingWithRealLog(t *testing.T) {
 	})
 	if strings.Contains(emptyPosted, "No prompt log attached") {
 		t.Errorf("empty-log comment contains missing notice:\n%s", emptyPosted)
+	}
+}
+
+func TestExampleRenderStepsSelectViewAndRejectInvalid(t *testing.T) {
+	bash := findBash()
+	if bash == "" {
+		t.Skip("bash not available; skipping shell step execution tests")
+	}
+	ghYAML := readRepoText(t, "examples/github-actions/promptpacket-pr-comment.yml")
+	adoYAML := readRepoText(t, "examples/azure-devops/promptpacket-pr-comment.yml")
+	blocks := []struct {
+		name   string
+		script string
+	}{
+		{"GitHub Actions", extractStepBlock(t, ghYAML, "Render prompt/model review section", "run")},
+		{"Azure DevOps", extractStepBlock(t, adoYAML, "Render prompt/model review section", "bash")},
+	}
+
+	env := isolatedGitEnv(t)
+	repo := newGitRepo(t, env)
+	base := commitFile(t, repo, env, "Base commit", "base.txt", "base\n")
+	feature := commitFile(t, repo, env, "Feature commit", "feature.txt", "feature\n")
+	entry := logschema.Entry{
+		SchemaVersion: logschema.SchemaVersion,
+		EntryID:       "entry-render-view-1",
+		Conversation:  logschema.Conversation{Source: "opencode", ID: "ses_example_1234567890"},
+		Sequence:      1,
+		Timestamp:     "2026-12-26T00:00:00Z",
+		Prompt:        "Use the synthetic example prompt with [REDACTED:api-key] | keep section intact",
+		Model:         logschema.Model{Name: "Claude Sonnet", Version: "4.5", RawID: "claude-sonnet-4-5-example"},
+	}
+	noteBody, err := logschema.EncodeContainer([]logschema.Entry{entry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	notePath := writeFile(t, repo, "note.json", string(noteBody))
+	gitOK(t, repo, env, "notes", "--ref", "refs/notes/promptpacket", "add", "-F", notePath, feature)
+	rangeSpec := base + ".." + feature
+
+	for _, b := range blocks {
+		t.Run(b.name+" list view", func(t *testing.T) {
+			work := filepath.ToSlash(t.TempDir())
+			stepEnv := withEnv(env, map[string]string{
+				"PROMPTPACKET_BIN":  filepath.ToSlash(exampleBinary),
+				"PR_RANGE":          rangeSpec,
+				"GITHUB_ENV":        filepath.ToSlash(filepath.Join(t.TempDir(), "github-env")),
+				"WORK_DIR":          work + "/promptpacket-pr-comment",
+				"RUNNER_TEMP":       work,
+				"PROMPTPACKET_VIEW": "list",
+			})
+			res := runProcess(bash, repo, stepEnv, "-c", b.script)
+			if res.code != 0 {
+				t.Fatalf("render step (list) failed (exit %d):\nstdout: %s\nstderr: %s\n--- script ---\n%s", res.code, res.stdout, res.stderr, b.script)
+			}
+			data, err := os.ReadFile(filepath.Join(work, "promptpacket-pr-comment", "body.md"))
+			if err != nil {
+				t.Fatalf("render step did not write body.md: %v", err)
+			}
+			text := string(data)
+			containsAll(t, "render step list body", text, []string{
+				"## Prompt/model list",
+				"**Conversation (short):** opencode/ses_example_…",
+				"**Model:** Claude Sonnet 4.5",
+			})
+			containsNone(t, "render step list body", text, []string{
+				"## Prompt/model table", "Acceptance criteria", "## Findings", "## Verdict",
+			})
+		})
+		t.Run(b.name+" default table view", func(t *testing.T) {
+			work := filepath.ToSlash(t.TempDir())
+			stepEnv := withEnv(env, map[string]string{
+				"PROMPTPACKET_BIN": filepath.ToSlash(exampleBinary),
+				"PR_RANGE":         rangeSpec,
+				"GITHUB_ENV":       filepath.ToSlash(filepath.Join(t.TempDir(), "github-env")),
+				"WORK_DIR":         work + "/promptpacket-pr-comment",
+				"RUNNER_TEMP":      work,
+			})
+			res := runProcess(bash, repo, stepEnv, "-c", b.script)
+			if res.code != 0 {
+				t.Fatalf("render step (default) failed (exit %d):\nstdout: %s\nstderr: %s", res.code, res.stdout, res.stderr)
+			}
+			data, err := os.ReadFile(filepath.Join(work, "promptpacket-pr-comment", "body.md"))
+			if err != nil {
+				t.Fatalf("render step did not write body.md: %v", err)
+			}
+			text := string(data)
+			containsAll(t, "render step default body", text, []string{
+				"## Prompt/model table",
+				"| Conversation (short) | Prompt (redacted, quoted data) | Model |",
+			})
+			containsNone(t, "render step default body", text, []string{"## Prompt/model list"})
+		})
+		t.Run(b.name+" invalid view fails loudly", func(t *testing.T) {
+			work := filepath.ToSlash(t.TempDir())
+			stepEnv := withEnv(env, map[string]string{
+				"PROMPTPACKET_BIN":  filepath.ToSlash(exampleBinary),
+				"PR_RANGE":          rangeSpec,
+				"GITHUB_ENV":        filepath.ToSlash(filepath.Join(t.TempDir(), "github-env")),
+				"WORK_DIR":          work + "/promptpacket-pr-comment",
+				"RUNNER_TEMP":       work,
+				"PROMPTPACKET_VIEW": "cards",
+			})
+			res := runProcess(bash, repo, stepEnv, "-c", b.script)
+			if res.code == 0 {
+				t.Fatalf("render step accepted invalid PROMPTPACKET_VIEW; stdout: %s", res.stdout)
+			}
+			if !strings.Contains(res.stdout+res.stderr, "PROMPTPACKET_VIEW must be 'table' or 'list'") {
+				t.Errorf("invalid view output unexpected: stdout %q stderr %q", res.stdout, res.stderr)
+			}
+			if _, err := os.Stat(filepath.Join(work, "promptpacket-pr-comment", "body.md")); !os.IsNotExist(err) {
+				t.Errorf("invalid view still wrote body.md (err=%v)", err)
+			}
+		})
 	}
 }
 

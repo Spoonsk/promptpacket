@@ -13,6 +13,13 @@ import (
 	"github.com/Spoonsk/promptpacket/internal/logschema"
 )
 
+// Views select the markdown layout of the prompt/model section. The table
+// view is the default; the list view renders one label/value block per entry.
+const (
+	ViewTable = "table"
+	ViewList  = "list"
+)
+
 // Criteria states.
 const (
 	CriteriaPresent = "present"
@@ -102,10 +109,14 @@ type Input struct {
 	Criteria       string // externally supplied; never read from the log
 	CriteriaSource string
 	Verdict        string // canonical verdict, optional; requires criteria + present log
-	// TableOnly renders only the log state and prompt/model table (plus
-	// warnings). Acceptance criteria, findings and verdict sections are left
-	// out so a PR pipeline comment is table-only; the interactive review adds
-	// those separately.
+	// View selects the markdown layout of the prompt/model section: "table"
+	// (default, empty means table) or "list" (label/value blocks). It only
+	// affects markdown; the structured Report fields are unchanged.
+	View string
+	// TableOnly renders only the log state and prompt/model section (plus
+	// warnings) in the selected view. Acceptance criteria, findings and verdict
+	// sections are left out so a PR pipeline comment stays prompt/model-only;
+	// the interactive review adds those separately.
 	TableOnly bool
 }
 
@@ -122,6 +133,15 @@ func Render(in Input) (Result, error) {
 		rangeSpec = in.Extract.Range
 	}
 	criteria := strings.TrimSpace(in.Criteria)
+	view := in.View
+	if view == "" {
+		view = ViewTable
+	}
+	switch view {
+	case ViewTable, ViewList:
+	default:
+		return Result{}, errors.New("invalid view (allowed: table, list)")
+	}
 	hasCriteria := criteria != ""
 	if in.TableOnly && (hasCriteria || strings.TrimSpace(in.Verdict) != "") {
 		return Result{}, errors.New("table-only output cannot be combined with acceptance criteria or a verdict")
@@ -233,7 +253,7 @@ func Render(in Input) (Result, error) {
 		report.VerdictState = VerdictPending
 	}
 
-	md := renderMarkdown(report, criteria, hasCriteria, in.TableOnly)
+	md := renderMarkdown(report, criteria, hasCriteria, in.TableOnly, view)
 	return Result{Report: report, Markdown: md}, nil
 }
 
@@ -426,10 +446,53 @@ func shortSHAs(shas []string) string {
 	return strings.Join(out, ", ")
 }
 
-func renderMarkdown(report Report, criteria string, hasCriteria bool, tableOnly bool) string {
+// renderListView renders the prompt/model section as one label/value block
+// per entry (PowerShell Format-List style), in extractor order. Every entry is
+// separated by a single-line markdown horizontal rule "---" with one blank
+// line before and after (between entries only; no trailing separator). Labels
+// match the table headers and values reuse the same escaping helpers, so
+// prompt/tail text stays quoted data and cannot become labels, separators or
+// markdown structure.
+func renderListView(b *strings.Builder, rows []Row, hasBranch, hasOrchestratorOrigin, hasTail bool) {
+	for i, row := range rows {
+		if i > 0 {
+			b.WriteString("\n---\n\n")
+		}
+		fields := []string{"**Conversation (short):** " + escapeLabel(row.Conversation)}
+		if hasBranch {
+			fields = append(fields, "**Branch:** "+branchCell(row))
+		}
+		if hasOrchestratorOrigin {
+			fields = append(fields, "**Origin:** "+originCell(row))
+		}
+		fields = append(fields,
+			"**Prompt (redacted, quoted data):** "+quoteData(row.Prompt),
+			"**Model:** "+escapeLabel(row.Model),
+		)
+		if hasTail {
+			tail := "—"
+			if row.ReasoningTail != "" {
+				tail = quoteData(row.ReasoningTail)
+			}
+			fields = append(fields, "**Reasoning tail:** "+tail)
+		}
+		for j, field := range fields {
+			b.WriteString(field + "\n")
+			if j < len(fields)-1 {
+				b.WriteString("\n")
+			}
+		}
+	}
+}
+
+func renderMarkdown(report Report, criteria string, hasCriteria bool, tableOnly bool, view string) string {
 	var b strings.Builder
 	b.WriteString("# promptpacket review table\n\n")
 	fmt.Fprintf(&b, "Range: %s\n", quoteData(report.Range))
+	sectionKind := "table"
+	if view == ViewList {
+		sectionKind = "list"
+	}
 	switch report.LogState {
 	case extract.StatePresent:
 		fmt.Fprintf(&b, "Log state: **present** — %d entries across %d conversation(s); notes found: %d.\n",
@@ -437,7 +500,7 @@ func renderMarkdown(report Report, criteria string, hasCriteria bool, tableOnly 
 		if len(report.CommitsWithoutNotes) > 0 {
 			fmt.Fprintf(&b, "Commits without notes: %s\n", escapeCell(shortSHAs(report.CommitsWithoutNotes)))
 		}
-		b.WriteString("\n## Prompt/model table\n\n")
+		fmt.Fprintf(&b, "\n## Prompt/model %s\n\n", sectionKind)
 		hasTail := false
 		hasBranch := false
 		hasOrchestratorOrigin := false
@@ -451,6 +514,10 @@ func renderMarkdown(report Report, criteria string, hasCriteria bool, tableOnly 
 			if row.PromptOrigin == "orchestrator" {
 				hasOrchestratorOrigin = true
 			}
+		}
+		if view == ViewList {
+			renderListView(&b, report.Rows, hasBranch, hasOrchestratorOrigin, hasTail)
+			break
 		}
 		headerCells := []string{"Conversation (short)"}
 		if hasBranch {
@@ -489,13 +556,13 @@ func renderMarkdown(report Report, criteria string, hasCriteria bool, tableOnly 
 		}
 	case extract.StateEmpty:
 		b.WriteString("Log state: **empty** — a refs/notes/promptpacket note exists in the range but contains zero entries.\n")
-		b.WriteString("No prompt/model table: the prompt log is empty.\n")
+		fmt.Fprintf(&b, "No prompt/model %s: the prompt log is empty.\n", sectionKind)
 		if len(report.CommitsWithoutNotes) > 0 {
 			fmt.Fprintf(&b, "Commits without notes: %s\n", escapeCell(shortSHAs(report.CommitsWithoutNotes)))
 		}
 	default:
 		b.WriteString("Log state: **missing** — no refs/notes/promptpacket note exists for any commit in the range.\n")
-		b.WriteString("No prompt/model table: missing prompt log (advisory finding, not a merge blocker).\n")
+		fmt.Fprintf(&b, "No prompt/model %s: missing prompt log (advisory finding, not a merge blocker).\n", sectionKind)
 		if len(report.CommitsWithoutNotes) > 0 {
 			fmt.Fprintf(&b, "Commits without notes: %s\n", escapeCell(shortSHAs(report.CommitsWithoutNotes)))
 		}

@@ -317,6 +317,100 @@ func TestE2EReviewTableRealLogAndStates(t *testing.T) {
 		t.Errorf("json injection findings = %d, want 1: %+v", injectionFindings, report.Findings)
 	}
 
+	// List view: --view list / --view=list render the label/value layout
+	// (table remains default) and keep full review sections unchanged.
+	listRes := r.cli("review-table", logCommit, "--view", "list")
+	if listRes.code != 0 {
+		t.Fatalf("review-table --view list failed: %d %s", listRes.code, listRes.stderr)
+	}
+	listEq := r.cli("review-table", logCommit, "--view=list")
+	if listEq.code != 0 || listEq.stdout != listRes.stdout {
+		t.Errorf("--view=list differs from --view list (code %d stderr %q)", listEq.code, listEq.stderr)
+	}
+	for _, want := range []string{
+		"## Prompt/model list",
+		"**Conversation (short):** opencode/ses_review_1…",
+		`**Prompt (redacted, quoted data):** "Fix the login test \| keep \[REDACTED:api-key\] out of docs and &lt;script&gt; entries"`,
+		"**Model:** Claude Sonnet 4.5",
+		`**Reasoning tail:** "reasoning \[REDACTED:secret\] tail"`,
+		"Acceptance criteria: **missing**",
+		"## Findings",
+		"## Verdict",
+		"No verdict — acceptance criteria missing",
+	} {
+		if !strings.Contains(listRes.stdout, want) {
+			t.Errorf("list output missing %q:\n%s", want, listRes.stdout)
+		}
+	}
+	for _, unwanted := range []string{"## Prompt/model table", "| Conversation (short) |"} {
+		if strings.Contains(listRes.stdout, unwanted) {
+			t.Errorf("list output contains %q:\n%s", unwanted, listRes.stdout)
+		}
+	}
+	if strings.HasSuffix(listRes.stdout, "\n---\n") {
+		t.Errorf("list output has a trailing separator:\n%s", listRes.stdout)
+	}
+	separatorLines := 0
+	for _, line := range strings.Split(listRes.stdout, "\n") {
+		if line == "---" {
+			separatorLines++
+		}
+	}
+	if separatorLines != 2 {
+		t.Errorf("list separator count = %d, want 2 (three entries):\n%s", separatorLines, listRes.stdout)
+	}
+
+	listTableOnly := r.cli("review-table", logCommit, "--table-only", "--view", "list")
+	if listTableOnly.code != 0 {
+		t.Fatalf("review-table --table-only --view list failed: %d %s", listTableOnly.code, listTableOnly.stderr)
+	}
+	for _, want := range []string{"## Prompt/model list", "**Conversation (short):**", "**Model:**"} {
+		if !strings.Contains(listTableOnly.stdout, want) {
+			t.Errorf("table-only list output missing %q:\n%s", want, listTableOnly.stdout)
+		}
+	}
+	for _, unwanted := range []string{
+		"Acceptance criteria", "## Findings", "## Verdict", "No verdict", "Advisory only",
+		"Prompt-injection signal", "## Prompt/model table",
+	} {
+		if strings.Contains(listTableOnly.stdout, unwanted) {
+			t.Errorf("table-only list output contains %q:\n%s", unwanted, listTableOnly.stdout)
+		}
+	}
+
+	// --view list --json is accepted; layout only affects markdown, so the
+	// structured report matches the default --json output exactly.
+	listJSONRes := r.cli("review-table", logCommit, "--criteria", "Login test passes", "--view", "list", "--json")
+	if listJSONRes.code != 0 {
+		t.Fatalf("review-table --view list --json failed: %d %s", listJSONRes.code, listJSONRes.stderr)
+	}
+	if listJSONRes.stdout != jsonRes.stdout {
+		t.Errorf("--view list changed the --json report:\nlist:\n%s\ndefault:\n%s", listJSONRes.stdout, jsonRes.stdout)
+	}
+
+	// --view=table matches the default table output exactly.
+	tableView := r.cli("review-table", logCommit, "--view=table")
+	if tableView.code != 0 || tableView.stdout != res.stdout {
+		t.Errorf("--view=table differs from default table output (code %d stderr %q)", tableView.code, tableView.stderr)
+	}
+
+	// List view works with external criteria and an emitted verdict.
+	listVerdict := r.cli("review-table", logCommit, "--view", "list", "--criteria", "Login test passes", "--verdict", "suggest-rework")
+	if listVerdict.code != 0 {
+		t.Fatalf("review-table --view list --criteria --verdict failed: %d %s", listVerdict.code, listVerdict.stderr)
+	}
+	for _, want := range []string{
+		"## Prompt/model list",
+		`Acceptance criteria: **present** (source: "command-line --criteria")`,
+		"> Login test passes",
+		"Verdict: **suggest rework**",
+		"Prompt-injection signal",
+	} {
+		if !strings.Contains(listVerdict.stdout, want) {
+			t.Errorf("list criteria/verdict output missing %q:\n%s", want, listVerdict.stdout)
+		}
+	}
+
 	// Missing log is explicit and distinct from empty.
 	missing := r.cli("review-table", base)
 	if missing.code != 0 {
@@ -345,6 +439,22 @@ func TestE2EReviewTableRealLogAndStates(t *testing.T) {
 	}
 	if !strings.Contains(empty.stdout, "Log state: **empty**") || !strings.Contains(empty.stdout, "No prompt/model table: the prompt log is empty") {
 		t.Errorf("empty-log state not explicit:\n%s", empty.stdout)
+	}
+	missingList := r.cli("review-table", base, "--view", "list")
+	if missingList.code != 0 {
+		t.Fatalf("review-table missing --view list failed: %d %s", missingList.code, missingList.stderr)
+	}
+	if !strings.Contains(missingList.stdout, "No prompt/model list: missing prompt log") ||
+		strings.Contains(missingList.stdout, "No prompt/model table") ||
+		strings.Contains(missingList.stdout, "## Prompt/model list") {
+		t.Errorf("missing list output = %s", missingList.stdout)
+	}
+	emptyList := r.cli("review-table", emptyCommit, "--view", "list")
+	if emptyList.code != 0 {
+		t.Fatalf("review-table empty --view list failed: %d %s", emptyList.code, emptyList.stderr)
+	}
+	if !strings.Contains(emptyList.stdout, "No prompt/model list: the prompt log is empty") || strings.Contains(emptyList.stdout, "## Prompt/model list") {
+		t.Errorf("empty list output = %s", emptyList.stdout)
 	}
 
 	// Missing criteria file is an IO/usage-style failure.

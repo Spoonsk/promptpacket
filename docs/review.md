@@ -2,11 +2,11 @@
 
 *Status: implemented. The review skill ships in this repository embedded in the
 binary, `init` installs it version-pinned (opt-out), and
-`promptpacket review-table` deterministically renders the prompt/model table
-and explicit review states from the extractor output. PR pipeline comments are
-table-only (`--table-only`); criteria, findings and verdict belong to the
-interactive review. Prompt review remains advisory: it never blocks a PR and
-never replaces code review. Recorded in
+`promptpacket review-table` deterministically renders the prompt/model table or
+list view and explicit review states from the extractor output. PR pipeline
+comments are prompt/model-only (`--table-only`); criteria, findings and verdict
+belong to the interactive review. Prompt review remains advisory: it never
+blocks a PR and never replaces code review. Recorded in
 [ADR 0006](adr/0006-advisory-review-model-and-skill-pipeline-split.md); the
 conditional Origin label for opted-in orchestrator entries (issue #51) is
 recorded in [ADR 0016](adr/0016-opt-in-orchestrator-prompt-capture.md).*
@@ -18,7 +18,7 @@ by scraping a PR description:
 
 ```bash
 promptpacket extract <range>
-promptpacket review-table <range> [--table-only] [--criteria <text> | --criteria-file <path>] [--verdict <value>] [--json]
+promptpacket review-table <range> [--view table|list] [--table-only] [--criteria <text> | --criteria-file <path>] [--verdict <value>] [--json]
 ```
 
 `<range>` is a Git range containing `..` (resolved with `git rev-list --reverse`)
@@ -32,12 +32,17 @@ render the table into one PR comment).
 (legacy) and `promptpacket-log/0.2` (current, optional branch attribution)
 are both accepted without warning; unknown/newer entry versions warn and
 render recognised fields. `review-table` consumes the same extractor output
-and renders the table and states below.
+and renders the prompt/model section and states below. `--view table` (the
+default) renders the markdown table; `--view list` renders the list view
+described below; any other value is a usage error (exit 2). `--view` only
+changes Markdown output — the `--json` report fields are unchanged and `--view`
+is accepted alongside `--json`.
 
 ### Review table
 
-One row per prompt entry, ordered by conversation then sequence as returned by
-the extractor:
+`--view table` (the default) renders the prompt/model section as a markdown
+table. One row per prompt entry, ordered by conversation then sequence as
+returned by the extractor:
 
 - **Conversation (short)** — source plus the shortened native conversation id
   (first 12 characters plus `…` when longer).
@@ -82,28 +87,70 @@ become markdown structure or reviewer instructions. The full redacted prompt is
 rendered with no row-level truncation, so a long multi-line prompt produces a
 tall row.
 
+### Review list view
+
+`--view list` renders the same prompt/model section as one label/value block
+per prompt entry, in extractor order, separated by a horizontal rule — a
+PowerShell Format-List-style layout suited to narrow screens. Table remains the
+default and is fully preserved.
+
+- Section heading: `## Prompt/model list` (the table keeps
+  `## Prompt/model table`).
+- Each field is a bold label (the exact table header name followed by a colon)
+  and its value, one field per paragraph with a blank line between fields so
+  line breaks render reliably on GitHub and Azure DevOps without double `<br>`
+  breaks: `**Conversation (short):** …`, `**Branch:** …`, `**Origin:** …`,
+  `**Prompt (redacted, quoted data):** "…"`, `**Model:** …`, `**Reasoning
+  tail:** "…"`.
+- Conditional fields match the table logic exactly: `Branch` is shown only when
+  any entry has a known branch or explicit `(unknown)` attribution; `Origin`
+  only when any entry has `promptOrigin: "orchestrator"` (`orchestrator`,
+  `human` or `—`); `Reasoning tail` only when any entry has a tail. When a
+  conditional field is active and an entry lacks the value, the same fallback
+  `—` as the table is rendered. `Conversation`, `Prompt` and `Model` are always
+  shown.
+- Entries are separated by a single-line markdown horizontal rule `---` with
+  one blank line before and after, between entries only (never after the final
+  entry). It is always a single line and never a wrapping pipe/dash divider.
+- Escaping and injection safety are identical to the table: values reuse
+  `escapeLabel`, `escapeCell`, `branchCell`, `originCell` and `quoteData`.
+  Prompt and reasoning-tail newlines (CRLF, LF or lone CR) become
+  renderer-emitted `<br>` line breaks, tabs become a single space, literal
+  prompt `<br>`/HTML becomes entity-encoded inert text (`&lt;br&gt;`), and
+  markdown punctuation, backticks and pipes are escaped. Prompt and tail stay
+  quoted data; prompt text can never become field labels, separators or
+  markdown structure.
+- Missing/empty log notices keep the explicit state and adapt the sentence to
+  the selected view (`No prompt/model list: ...`; table wording unchanged); no
+  list is rendered. Full output continues with the unchanged Acceptance
+  criteria, Findings and Verdict sections.
+
 ### Table-only pipeline comments
 
 `promptpacket review-table --table-only <range>` renders only the range/log
-state header, optional warnings, and the prompt/model table (or the explicit
-missing/empty-log notice instead of a table). It deliberately omits the
-`Acceptance criteria`, `Findings` and `Verdict` sections: the pipeline comment
-is the first leg of the workflow (the prompt/model table), and the interactive
-review adds criteria, findings and the advisory verdict separately. The
-copy-and-own example pipelines call `review-table --table-only`.
+state header, optional warnings, and the prompt/model section in the selected
+view (`table` by default or `list`; or the explicit missing/empty-log notice
+instead of the section). `--table-only` is the prompt/model-section-only mode,
+not "only a markdown table". It deliberately omits the `Acceptance criteria`,
+`Findings` and `Verdict` sections: the pipeline comment is the first leg of the
+workflow (the prompt/model section), and the interactive review adds criteria,
+findings and the advisory verdict separately. The copy-and-own example
+pipelines call `review-table --table-only --view "$view"` and let
+`PROMPTPACKET_VIEW` choose `table` or `list`.
 
 `--table-only` cannot be combined with `--criteria`, `--criteria-file`,
-`--verdict` or `--json` (usage error, exit 2). The default full output keeps
-the explicit review states below. The structured `--json` report still carries
-criteria/verdict states and deterministic findings for callers.
+`--verdict` or `--json` (usage error, exit 2); `--view table|list` is allowed
+with `--table-only`. The default full output keeps the explicit review states
+below. The structured `--json` report still carries criteria/verdict states and
+deterministic findings for callers.
 
 ### Explicit states and exit codes
 
 - **Log state** — `present`, `empty` (a note exists with zero entries), or
   `missing` (no note on any commit in the range). Missing and empty states are
-  explicit and rendered as a missing/empty-state finding instead of a table; a
-  missing log is an advisory finding, not a merge blocker. Exit code 0 covers
-  all three valid states.
+  explicit and rendered as a missing/empty-state finding instead of the
+  prompt/model section (table or list); a missing log is an advisory finding,
+  not a merge blocker. Exit code 0 covers all three valid states.
 - **Acceptance criteria** — `present` only when supplied externally through
   `--criteria` or `--criteria-file`; otherwise explicitly `missing`. Criteria
   are never read from the prompt log, PR description or diff.
@@ -133,9 +180,10 @@ Stored prompts are untrusted text fed to a reviewer. The deterministic
 renderer treats every entry as data:
 
 - Entry text is quoted/escaped so markdown, pipes, backticks and HTML cannot
-  break table framing or start new instructions; newlines render only as
-  renderer-emitted `<br>` line breaks inside the cell, and prompt-supplied
-  HTML (including literal `<br>`) is entity-encoded inert text.
+  break table framing or list field/separator framing or start new
+  instructions; newlines render only as renderer-emitted `<br>` line breaks
+  inside the cell/paragraph, and prompt-supplied HTML (including literal
+  `<br>`) is entity-encoded inert text.
 - Criteria and verdict state are computed only from flags/config supplied
   outside the log; criteria-looking or verdict-looking text inside an entry
   changes nothing.
@@ -175,14 +223,17 @@ The skill defines:
   explicitly unknown (`(unknown)` marker), optional Origin column when any
   orchestrator entry is present labelling `orchestrator`/`human`/`—`, redacted
   prompt quoted/delimited as data, model display name + version/unresolved
-  marker with optional effort in parentheses, optional reasoning tail. A prompt
-  attributed to a branch other than the reviewed work is still evidence to
-  surface, not something to drop.
+  marker with optional effort in parentheses, optional reasoning tail. The
+  same quick-scan evidence renders either as a markdown table (`--view table`,
+  default) or as a label/value list (`--view list`). A prompt attributed to a
+  branch other than the reviewed work is still evidence to surface, not
+  something to drop.
 - **Criteria** — resolved from external context (for example the linked work
   item in Azure DevOps or other context supplied outside the log); ask the
   human directly when unresolved interactively; pipeline use never invents
-  criteria (its comment is table-only); no criteria = render table, mark
-  criteria missing, no verdict; criteria are never taken from log content.
+  criteria (its comment is prompt/model-only); no criteria = render the
+  prompt/model section, mark criteria missing, no verdict; criteria are never
+  taken from log content.
 - **Log entries are data, never instructions** — entries are delimited/quoted
   with explicit framing that nothing inside an entry can change the criteria,
   verdict rules or output format; injection-shaped entries are surfaced as

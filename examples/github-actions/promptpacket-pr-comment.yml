@@ -28,6 +28,10 @@ jobs:
     env:
       PROMPTPACKET_BIN: promptpacket
       PROMPTPACKET_COMMENT_SCRIPT: .github/promptpacket/upsert-pr-comment.py
+      # Prompt/model section layout: "table" (default, one row per prompt) or
+      # "list" (narrow-screen-friendly label/value blocks). Any other value
+      # fails the render step.
+      PROMPTPACKET_VIEW: table
     steps:
       - name: Check out full history
         uses: actions/checkout@v7
@@ -87,7 +91,7 @@ jobs:
           echo "PR commit range: $range"
           echo "PR_RANGE=$range" >> "$GITHUB_ENV"
 
-      - name: Render prompt/model review table
+      - name: Render prompt/model review section
         shell: bash
         run: |
           set -euo pipefail
@@ -95,12 +99,24 @@ jobs:
           work="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/promptpacket-pr-comment"
           mkdir -p "$work"
 
+          # PROMPTPACKET_VIEW selects the prompt/model section layout: "table"
+          # (default) or "list". Reject anything else loudly.
+          view="${PROMPTPACKET_VIEW:-table}"
+          case "$view" in
+            table|list) ;;
+            *)
+              echo "::error::PROMPTPACKET_VIEW must be 'table' or 'list' (got '$view')."
+              exit 1
+              ;;
+          esac
+
           # extract reports log state (present | empty | missing) as deterministic JSON.
           "$bin" extract "$PR_RANGE" > "$work/extract.json"
-          # --table-only keeps the pipeline comment to the log state and
-          # prompt/model table: pipelines never invent criteria or verdicts, and
-          # the interactive review adds criteria/findings/verdict separately.
-          "$bin" review-table --table-only "$PR_RANGE" > "$work/body.md"
+          # --table-only keeps the pipeline comment to the log state and the
+          # prompt/model section (table or list view): pipelines never invent
+          # criteria or verdicts, and the interactive review adds
+          # criteria/findings/verdict separately.
+          "$bin" review-table --table-only --view "$view" "$PR_RANGE" > "$work/body.md"
           echo "PROMPTPACKET_WORK=$work" >> "$GITHUB_ENV"
 
       - name: Create or update the single PR comment
