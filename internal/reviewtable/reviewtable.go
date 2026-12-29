@@ -309,9 +309,13 @@ func normalizeText(s string) string {
 }
 
 // escapeCell makes untrusted prompt/tail text safe inside a markdown table
-// cell (and in other markdown bullet lines): markdown/HTML punctuation is
-// escaped, pipes stay inside the cell, and newlines become a visible literal
-// \n.
+// cell (and in other markdown inline/bullet lines): markdown/HTML punctuation
+// is escaped, pipes stay inside the cell, and newlines become a
+// renderer-emitted <br> line break after normalizing CRLF/lone CR to LF.
+// Tabs become a single space so tab-separated text does not render as a
+// literal escape or run together. Prompt-supplied '<' and '&' are
+// entity-encoded too, so literal prompt text such as <br> renders as
+// &lt;br&gt; and can never inject markup.
 func escapeCell(s string) string {
 	s = normalizeText(s)
 	var b strings.Builder
@@ -333,11 +337,11 @@ func escapeCell(s string) string {
 			b.WriteByte('\\')
 			b.WriteRune(r)
 		case '\n':
-			b.WriteString(`\n`)
+			b.WriteString("<br>")
 		case '\r':
 			b.WriteString(`\r`)
 		case '\t':
-			b.WriteString(`\t`)
+			b.WriteByte(' ')
 		default:
 			if r < 0x20 || r == 0x7f {
 				fmt.Fprintf(&b, `\u%04x`, r)
