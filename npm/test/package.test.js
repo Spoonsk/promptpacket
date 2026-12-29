@@ -39,7 +39,9 @@ test('npm/LICENSE matches the repository LICENSE and README is package-facing', 
 
 test('bin entry is an executable Node ESM script that only delegates to lib', () => {
   const binPath = path.join(REPO_ROOT, 'npm', 'bin', 'promptpacket.js');
-  const source = fs.readFileSync(binPath, 'utf8');
+  const source = fs
+    .readFileSync(binPath, 'utf8')
+    .replaceAll('\r\n', '\n');
   assert.ok(source.startsWith('#!/usr/bin/env node\n'));
   assert.match(source, /from '\.\.\/lib\/main\.js'/);
   assert.ok(!/redact|capture/i.test(source), 'wrapper bin must not implement capture/redaction');

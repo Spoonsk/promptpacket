@@ -474,7 +474,14 @@ test('staging guards manifest identity, parity, private flag and LICENSE drift',
 
 test('real check-only run stages and verifies the real package with npm pack --dry-run', async () => {
   const { logs, log } = makeLogs();
-  const code = await run({ tag: 'v0.2.0', checkOnly: true, env: {}, log });
+  // Preserve PATH/runtime env so npm can start on every runner, but strip
+  // npm credentials: check-only must need no credentials (childEnv strips token
+  // env defensively regardless).
+  const env = { ...process.env };
+  delete env.NPM_TOKEN;
+  delete env.NPM_TRUSTED_PUBLISHING;
+  delete env.NODE_AUTH_TOKEN;
+  const code = await run({ tag: 'v0.2.0', checkOnly: true, env, log });
   assert.equal(code, 0);
   const output = logs.join('\n');
   assert.match(output, /npm publish check passed: staged promptpacket@0\.2\.0/);
