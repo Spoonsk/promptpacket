@@ -198,6 +198,10 @@ Supported harness skill paths (installed and committed by `init`):
 - Existing files that are not promptpacket-managed review skills, and
   locally modified managed skills, are preserved with a warning rather than
   overwritten.
+- `promptpacket uninstall` removes only unmodified managed skill files installed
+  by `init` (and their now-empty skill directory); unmanaged or locally
+  modified skills are preserved with a warning (see
+  [init-design.md §8](init-design.md#8-uninstall-implemented-issue-64)).
 
 Installation mechanics, wrapper/pin remainder and repository config details are
 in [init-design.md](init-design.md).

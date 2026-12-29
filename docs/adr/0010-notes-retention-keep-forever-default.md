@@ -1,6 +1,6 @@
 # ADR 0010: Notes retention — keep forever by default
 
-Status: Accepted (2026-12-28)
+Status: Accepted (2026-12-28); amended (2026-12-28)
 
 ## Context
 
@@ -71,8 +71,13 @@ Gentlest first:
 - Notes grow forever in v1 by default; growth is measured as modest/moderate
   at plausible scales and the measurement method is documented for re-checking
   after capture lands.
-- No deletion, history rewrite or force-push behavior ships, so there is no
-  accidental-resurrection risk today.
+- No retention/prune deletion, history rewrite or force-push behavior ships in
+  v1, so notes retention keeps everything by default and there is no
+  automatic-cleanup accidental-resurrection risk. The only notes deletion
+  surface is the explicit clean-uninstall opt-in (`promptpacket uninstall
+  --delete-notes`, local `refs/notes/promptpacket` ref only; see the 2026-12-28
+  amendment below), which is not retention/prune and carries the documented
+  resurrection/other-clone caveats.
 - `notesRetentionDays` being accepted by config is forward-compatible; users
   must understand it currently has no cleanup effect (documented in
   [configuration.md](../configuration.md)).
@@ -90,4 +95,35 @@ Gentlest first:
   [configuration.md](../configuration.md).
 - Related: [ADR 0005](0005-git-notes-transport-and-commit-path-contract.md),
   [ADR 0007](0007-layered-configuration-and-org-policy.md),
-  [ADR 0008](0008-privacy-visibility-and-network-boundary.md).
+  [ADR 0008](0008-privacy-visibility-and-network-boundary.md),
+  [ADR 0013](0013-init-and-doctor-trust-boundaries.md).
+
+## Amendments
+
+### 2026-12-28 — issue #64 explicit local notes-ref deletion via `uninstall --delete-notes`
+
+- Clean uninstall (`promptpacket uninstall`, issue #64/PR #70;
+  [ADR 0013](0013-init-and-doctor-trust-boundaries.md),
+  [init-design.md §8](../init-design.md#8-uninstall-implemented-issue-64),
+  [transport.md Removing init wiring](../transport.md#removing-init-wiring-promptpacket-uninstall))
+  adds **one explicit opt-in deletion surface** outside retention:
+  `--delete-notes` deletes only the **local** `refs/notes/promptpacket` ref
+  (`git update-ref -d`, no network, no remote changes). `--dry-run` only plans
+  it and performs no deletion. Default uninstall never deletes prompt notes or
+  the notes ref.
+- This is **not** retention/prune/cleanup: the keep-forever default, reserved
+  `notesRetentionDays=0`, no fetch-side/archive/prune implementation, and the
+  future prune sequencing/force-push requirements above are unchanged. There is
+  still no scheduled/automatic notes cleanup and no history rewrite; retraction
+  of the old "no deletion behavior ships" consequence is recorded above.
+- The prune/resurrection caveats above apply equally to `--delete-notes`:
+  other clones and remotes may retain notes; a fetch or another clone's
+  `pre-push` push (or `backfill --push`) can resurrect deleted notes; deleting
+  the tip ref does not shrink clones/reclaim notes-ref history (objects/history
+  may remain until GC/server GC); existing commits remain without PromptPacket
+  trailers; remote notes deletion is manual and out of scope. Delete-notes warns
+  loudly with these caveats in plain output, warnings and JSON.
+- Evidence: issue #64; PR #70; `internal/setup/uninstall.go`,
+  `internal/setup/uninstall_test.go`, `internal/cli/uninstall_e2e_test.go`;
+  [init-design.md](../init-design.md#8-uninstall-implemented-issue-64);
+  [transport.md](../transport.md#removing-init-wiring-promptpacket-uninstall).

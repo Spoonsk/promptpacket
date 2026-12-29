@@ -153,3 +153,82 @@ Details live in [init-design.md](../init-design.md), [doctor.md](../doctor.md),
 - Evidence: issue #50; [doctor.md](../doctor.md);
   `internal/setup/doctor.go`, `internal/capture/doctor.go`,
   `internal/setup/doctor_test.go`, `internal/cli/doctor_e2e_test.go`.
+
+### 2026-12-28 — issue #64 clean uninstall trust boundary
+
+- **Reverse only init-installed artifacts.** `promptpacket uninstall`
+  ([init-design.md §8](../init-design.md#8-uninstall-implemented-issue-64),
+  [transport.md](../transport.md), [doctor.md](../doctor.md)) is
+  idempotent/partial-install safe, supports `--dry-run` (no writes) and
+  value-free `--json` (`promptpacket-uninstall/0.1`), exits `0` on success
+  including already-clean/dry-run, `1` failure, `2` usage error, and never
+  touches prompts, notes, history, pending spools, watermarks or unrelated
+  user files/config/git config. On a mid-run failure it still reports the
+  actions applied so far in plain output and JSON (`ok: false`, `exitCode: 1`,
+  sanitized `error`, applied `actions`), is re-runnable/idempotent, and
+  sanitizes uninstall errors to action/key plus exit-status/reason category
+  without command args, preserved config values, raw git stderr or raw OS
+  errors (ADR 0011); CLI outside-work-tree errors are value-free too.
+- **Hooks:** removes only structurally recognized managed `commit-msg`,
+  `post-commit` and `pre-push` shims (`isManagedHook`), respecting
+  `core.hooksPath` and linked worktrees via `HooksDir`. Restores a preserved
+  pre-existing hook (`<hook>.pre-promptpacket` preferred, else first sorted
+  `.pre-promptpacket.*`) to `<hook>` only when the slot is free, preserving
+  file mode; conflicting extra backups, foreign/unrecognized files and backups
+  blocked by an occupied slot are preserved with value-free warnings, never
+  deleted/overwritten.
+- **Review skill/config:** removes only unmodified managed skill files
+  (`skill.Inspect`: managed marker, valid header, body hash matches) and the
+  now-empty `promptpacket-review` directory; unmanaged and locally modified
+  skills are preserved with warnings. Removes the two init-managed committed
+  config fields `reviewSkill` and `publicRepoAcknowledgment` (the latter is
+  deliberately removed as init-created config so a future `init` on a
+  public/unknown repo requires fresh explicit acknowledgment; intended rationale
+  is committed config owned by `init`). All unrelated fields are preserved via
+  the existing config encoder; malformed config/non-object or malformed managed
+  fields leave the whole file untouched with a value-free warning; if removing
+  managed fields leaves zero keys the file is removed; an already-empty object
+  without managed fields is left untouched.
+- **Per-clone notes wiring:** removes exact canonical
+  `+refs/notes/promptpacket:refs/notes/promptpacket` entries from
+  `remote.<remote>.fetch` for configured remotes (all duplicates; preserving
+  every other refspec, warning on leftover non-canonical notes mappings),
+  exact `refs/notes/promptpacket` entries from `notes.rewriteRef` (preserving
+  other values), and `notes.rewriteMode` only when it is a single exact
+  init-set `concatenate` value. Custom rewrite mode/other refs/unrelated git
+  config are never clobbered; pre-existing exact values indistinguishable from
+  init-set values are removed (documented limitation).
+- **Notes safety:** uninstall **never deletes** prompt notes or
+  `refs/notes/promptpacket` by default. Only explicit `--delete-notes` deletes
+  the **local** notes ref (`git update-ref -d`, no network, no remote changes)
+  and warns loudly with the ADR 0010 caveats: other clones/remotes may retain
+  notes, fetch or a stale clone's `pre-push` push can resurrect deleted notes
+  (local notes history/objects may remain until GC), commits remain
+  trailer-less, and remote notes deletion is manual/out of scope. `--dry-run`
+  only plans deletion, performs no deletion, and uses dry-run warning wording
+  ("would be deleted"); absent-ref wording is accurate too. Keep-forever
+  default (ADR 0010) is unchanged; uninstall is not a retention feature.
+- **Doctor clean state:** doctor conservatively detects an uninstalled or
+  never-initialized repository only when **no** managed hook shim or preserved
+  hook backup exists (a sentinel-prefixed but non-structurally-managed hook is
+  also treated as an installed-artifact signal/not clean, and diagnosed as
+  promptpacket-related/unrecognized), **no** managed notes wiring
+  (canonical/conflicting notes fetch refspec, `notes.rewriteRef
+  refs/notes/promptpacket`, single `notes.rewriteMode concatenate`), **no**
+  init-managed config field (`reviewSkill`/`publicRepoAcknowledgment`;
+  unreadable/malformed config does not qualify), and **no** unmodified managed
+  skill file remains. Preserved notes ref, pending spool, capture watermark,
+  caches and preserved unrelated config fields do not block clean detection. In
+  that state hooks/notes checks are `ok` with explicit uninstalled wording and
+  no fix/auto-repair plans, last-commit with no note/trailer (including unborn
+  HEAD) is `ok`, and no public-repo acknowledgment is required (visibility
+  check `ok`); capture, redaction and configuration checks still report real
+  issues. Partial installs or installed-but-broken setups (any remaining
+  signal) keep the normal diagnosis where missing hooks/notes wiring/config are
+  broken. `--fix` scope is unchanged and performs no repairs/writes in the
+  clean state.
+- Evidence: issue #64; [init-design.md](../init-design.md#8-uninstall-implemented-issue-64),
+  [transport.md](../transport.md),
+  [doctor.md](../doctor.md#uninstalled-clean-state); `internal/setup/uninstall.go`,
+  `internal/setup/uninstall_test.go`, `internal/setup/doctor.go`,
+  `internal/cli/uninstall_e2e_test.go`, CLI help/README command docs.

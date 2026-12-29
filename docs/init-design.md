@@ -13,7 +13,10 @@ redaction layers (strict repo rules validation, optional `orgRules` include
 fetch/pin into a common git dir cache) and behavior configuration settings plus
 the pinned `orgPolicy` include fetch/pin into a common git dir cache are
 implemented too; see [redaction-rules.md](redaction-rules.md) and
-[configuration.md](configuration.md). Wrapper/pin
+[configuration.md](configuration.md). Clean uninstall (`promptpacket
+uninstall`, issue #64) is implemented and reverses only init-installed pieces
+while preserving notes by default; see
+[Uninstall](#8-uninstall-implemented-issue-64). Wrapper/pin
 installation, ecosystem detection and the remaining repository config pin
 fields remain planned; `init` reports those parts as unimplemented. Trust
 boundaries are recorded in [ADR 0013](adr/0013-init-and-doctor-trust-boundaries.md)
@@ -458,6 +461,171 @@ issues land. The review skill itself is installed by `init` (or opted out).
   pin, skill) as a reviewed pull request; note that per-clone wiring (hooks,
   notes config) must be run locally by each developer/CI checkout (or applied
   manually per README).
+
+## 8. Uninstall (implemented, issue #64)
+
+`promptpacket uninstall` reverses only what `promptpacket init` installed. It
+is safe and idempotent on partial installs and already-clean repositories, and
+reports every action (or, with `--dry-run`, every planned action) and warning.
+The trust boundary is recorded in [ADR 0013](adr/0013-init-and-doctor-trust-boundaries.md);
+per-clone hook/notes removal details are also in [transport.md](transport.md).
+
+```bash
+promptpacket uninstall [--dry-run] [--json] [--delete-notes]
+```
+
+| Flag | Purpose |
+| --- | --- |
+| `--dry-run` | Print every planned removal without applying it (no files or git config changed). |
+| `--json` | Print the value-free machine-readable report (`promptpacket-uninstall/0.1`, schema below). |
+| `--delete-notes` | Explicit opt-in: delete **only the local** `refs/notes/promptpacket` ref (local `git update-ref -d`, no network). Never deletes notes without this flag; `--dry-run` only plans it (no deletion) with dry-run wording. |
+
+Exit codes: `0` success (including already clean and `--dry-run`); `1` failure
+(not a git work tree or a local read/write/git failure); `2` usage error
+(unknown flag or unexpected argument). Warnings do not turn success into
+failure.
+
+### What uninstall removes and what it preserves
+
+- **Hooks (`commit-msg`, `post-commit`, `pre-push`):** resolves the hooks
+  directory through Git so `core.hooksPath` and linked worktrees behave like
+  `init`/`doctor`. Removes only structurally recognized managed shims
+  (`isManagedHook`). When the hook slot is free (or was just freed) and a
+  preserved pre-existing hook exists, restores it to `<hook>` preserving its
+  file mode: the canonical `<hook>.pre-promptpacket` backup is preferred;
+  otherwise the first sorted `.pre-promptpacket.*` backup is restored. Extra
+  numbered backups are conflicting artifacts and are left untouched with a
+  warning (never deleted). Foreign/user hooks are left untouched. If a
+  preserved backup exists but the hook slot is occupied by a non-managed file,
+  the file and backup are both preserved with a warning. A hook file that
+  looks PromptPacket-related (contains the managed sentinel prefix) but is not
+  structurally recognized is left untouched with a warning; doctor also treats
+  such sentinel-prefixed hooks as installed-artifact signals (not a clean
+  uninstalled state) rather than as clean user hooks. Unrelated files in the
+  hooks directory are never touched.
+- **Review skill:** uses `skill.Inspect` for each supported harness path.
+  Unmodified managed skill files (`Managed && ValidHeader && BodyMatches`) are
+  removed, along with the `promptpacket-review` directory only when it becomes
+  empty. Unmanaged files and locally modified managed skills (body/hash or
+  header mismatch) are preserved with a warning; parent directories are not
+  removed.
+- **Committed `.promptpacket.json`:** removes the init-managed fields
+  `reviewSkill` and `publicRepoAcknowledgment`. Removing the acknowledgment is
+  deliberate: it is init-written config created by an explicit
+  `--accept-public-repo` action, and a future `init` on a public/unknown repo
+  should require fresh explicit acknowledgment rather than silently inheriting
+  stale uninstalled config. All other fields (`version`, `ecosystem`,
+  `harnesses`, `settings`, `orgRules`, `orgPolicy`, custom fields) are
+  preserved; the file is re-encoded with the existing config encoder. If
+  removing managed fields leaves no keys, `.promptpacket.json` itself is
+  removed. Malformed JSON/non-object config, a non-boolean `reviewSkill`, or a
+  malformed `publicRepoAcknowledgment` causes the whole file to be left
+  untouched with a value-free warning (never destroyed/partially rewritten). As
+  with `init`, validation errors never echo untrusted config values. A file
+  that is an empty object `{}` with no managed fields is left untouched (it is
+  already clean).
+- **Per-clone git-notes wiring:** removes entries exactly equal to the canonical
+  init-added fetch refspec `+refs/notes/promptpacket:refs/notes/promptpacket`
+  from `remote.<remote>.fetch` for every configured remote (all duplicates
+  removed; every other refspec, including heads wildcards and wildcard notes
+  mappings, preserved). If another non-canonical fetch refspec naming
+  `refs/notes/promptpacket` remains, it is left untouched with a warning (init
+  cannot tell what conflicting mapping it may have replaced). Removes entries
+  exactly equal to `refs/notes/promptpacket` from `notes.rewriteRef`, preserving
+  all other values. Removes `notes.rewriteMode` only when it is a single value
+  exactly equal to the init-set `concatenate`; a custom rewrite mode is
+  preserved untouched. No other git config is touched (for example
+  `promptpacket.excludeConversation`, other `notes.rewriteRef` values, custom
+  sections). A manually configured exact value that happens to equal an
+  init-set value cannot be distinguished and is removed; other notes values are
+  never clobbered.
+
+### Notes safety (hard rule)
+
+Uninstall **never** deletes prompt notes or `refs/notes/promptpacket` by
+default. `--delete-notes` is required to delete the **local** notes ref only
+(no network, no remote ref changes). Even then it warns loudly that:
+
+- other clones and remotes may retain notes;
+- a fetch or another clone's `pre-push` push can resurrect deleted notes (and
+  the local notes-ref history/objects may remain until Git garbage collection);
+- existing commit messages remain without PromptPacket trailers;
+- remote notes deletion is manual and out of scope.
+
+This follows the keep-forever default and prune caveats in
+[ADR 0010](adr/0010-notes-retention-keep-forever-default.md); uninstall is not
+a retention feature. Notes are preserved even on a clean default run, so a repo
+that used PromptPacket keeps its logs unless the user explicitly opts in.
+
+### Idempotence, partial installs and reporting
+
+- Re-running uninstall on an already-clean repository reports `Already clean;
+  no changes made.` (JSON: empty `actions`) and leaves everything untouched.
+- If an action fails part-way (for example a git config write or file
+  operation fails), uninstall still reports every action already applied (plain
+  list / JSON `actions`), prints a value-free error (action description plus a
+  category such as `git command failed (exit code N)` or `permission denied` —
+  never command arguments, preserved config values or raw stderr/OS output),
+  sets JSON `ok: false`, `exitCode: 1` with the sanitized `error`, and exits
+  `1`. Re-running is idempotent and completes the remaining work.
+- Partial installs (missing hooks, absent skill, absent/malformed config,
+  backups only, missing notes wiring, foreign hooks) clean only the safely
+  removable pieces and report warnings for skipped unsafe pieces; they do not
+  fail merely because an init piece is absent.
+- `--dry-run` lists every removal (including a planned `--delete-notes`
+  deletion) plus warnings without applying any change.
+- Warning/error output is value-free: paths and action descriptions only, never
+  prompt content, note content, secrets, credentials or raw malformed config
+  values.
+
+### JSON report schema (`promptpacket-uninstall/0.1`)
+
+`promptpacket uninstall --json` prints one JSON object (warnings are also
+written to stderr, like `capture`/`backfill`):
+
+```json
+{
+  "schemaVersion": "promptpacket-uninstall/0.1",
+  "dryRun": false,
+  "ok": true,
+  "exitCode": 0,
+  "repoRoot": "/path/to/repo",
+  "hooksDir": "/path/to/repo/.git/hooks",
+  "actions": ["remove managed commit-msg hook shim at ...", "..."],
+  "warnings": [],
+  "notesRef": "refs/notes/promptpacket",
+  "notesRefExists": true,
+  "notesRefDeleted": false,
+  "notesRefPreserved": true,
+  "deleteNotesRequested": false
+}
+```
+
+`ok` is true on success and false on failure; `exitCode` is `0` or `1`; the
+optional `error` field is a value-free failure summary (omitted on success)
+and `actions` lists applied actions so far even on failure. In `--dry-run`,
+`actions` lists planned operations and `notesRefDeleted` stays `false`; actual
+deletion only happens on an applied `--delete-notes` run, and
+`notesRefPreserved` is true unless the local notes ref was actually deleted.
+`notesRefExists` reports whether the local ref existed when inspected.
+`--delete-notes` warning wording is dry-run-specific when `--dry-run` is set
+("would be deleted"; no deletion performed in a dry run) and explicitly says
+nothing is deleted when the local ref is absent; plain output, stderr warnings
+and JSON warnings agree.
+
+- Hooks and per-clone git config are shared by linked worktrees (removed
+  through the shared hooks dir/config); committed review-skill and
+  `.promptpacket.json` files are working-tree files, so run uninstall in the
+  worktree/checkout whose files you want cleaned (or pull/apply the committed
+  removals) and re-run it per clone.
+
+### Doctor clean state after uninstall
+
+After a clean uninstall, `promptpacket doctor` detects the uninstalled (or
+never-initialized) state conservatively and reports it honestly as healthy
+(`exit 0`) instead of treating absent init pieces as broken; partial installs
+and installed-but-broken setups are still diagnosed. See
+[doctor.md](doctor.md#uninstalled-clean-state) for the exact detection signals.
 
 ## Open questions
 
