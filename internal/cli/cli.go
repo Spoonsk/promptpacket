@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -426,13 +427,18 @@ every sample or no sample. Raw sample prompt text is never echoed.
 
 Corpus regression mode: "rules test --corpus <dir-or-file>" loads synthetic
 corpus case file(s) in the built-in corpus format (one JSON file or every
-*.json file in a directory; strict decoding, duplicate/unknown/rejected fields,
-trailing data and validation errors fail loud naming the file/case). Every case
-runs against the effective redaction stack loaded for the current repository:
-always-on built-in rules, committed .promptpacket-rules.json, the pinned
-orgRules cache, and a valid local PROMPTPACKET_RULES_FILE override. Caches are
-read only; no network fetch happens. Run inside the repository work tree for
-the full stack (outside a git work tree only built-in rules run).
+direct *.json file in a directory, non-recursive; strict decoding,
+duplicate/unknown/rejected fields, trailing data and validation errors fail
+loud naming the file and case). Every case runs against the effective redaction
+stack: always-on built-in rules; inside a git work tree, committed
+.promptpacket-rules.json, the pinned orgRules cache, and a valid local
+PROMPTPACKET_RULES_FILE override (caches read only; no network fetch). If a git
+work tree is detected but repository discovery fails, the command fails loud
+value-free instead of silently testing built-ins; outside any work tree,
+built-in rules plus the valid local PROMPTPACKET_RULES_FILE override (not
+repo-scoped) run; an invalid/unreadable local override fails loud everywhere.
+Use --corpus=<path> for a path starting with '-'; the space-separated form
+treats a leading-dash token as a missing path (exit 2).
 
 The corpus exits non-zero on any secret-bearing must-redact miss (case id,
 category, placeholder types/counts and synthetic-value survival counts only).
@@ -460,9 +466,13 @@ Exit codes: 0 valid rules and samples evaluated (single-file mode, including
 match-nothing advisory flags), or corpus evaluated with no secret-bearing
 misses; 1 invalid rules file, unreadable/empty sample input, malformed or
 unreadable corpus, redaction engine error, any secret-bearing corpus miss, or a
-configured redaction layer not in force; 2 usage errors (missing/invalid flags
-or arguments, --corpus without a path, --corpus path that does not exist, or
---corpus combined with positional arguments).
+configured redaction layer not in force (or work tree detected with failed git
+discovery); 2 usage errors (missing/invalid flags or arguments, --corpus
+without a path, --corpus path that does not exist, or --corpus combined with
+positional arguments). Single-file mode keeps its existing mapping (missing
+rules or samples input is exit 1); in corpus mode a missing or nonexistent
+--corpus path is a usage error (exit 2) while an inaccessible/malformed corpus
+is exit 1.
 
 Rules file format, layering and corpus regression cases: docs/redaction-rules.md`,
 	},
@@ -1806,6 +1816,69 @@ func isRedactionLayerNotInForceWarning(warning string) bool {
 		strings.HasPrefix(warning, "LOCAL REDACTION RULES ARE NOT IN FORCE:")
 }
 
+// insideRepoWorkTree reports whether the current directory is inside a git
+// work tree (or explicitly pointed at a repository via GIT_DIR/GIT_WORK_TREE)
+// without depending on the git executable. It walks parent directories for a
+// .git directory or file (the marker used by normal clones and linked
+// worktrees) so a failed git discovery inside a repository cannot be mistaken
+// for "not a repository" and silently drop repo/org layers.
+func insideRepoWorkTree() bool {
+	if strings.TrimSpace(os.Getenv("GIT_DIR")) != "" || strings.TrimSpace(os.Getenv("GIT_WORK_TREE")) != "" {
+		return true
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return false
+	}
+	return insideRepoWorkTreeAt(cwd)
+}
+
+func insideRepoWorkTreeAt(dir string) bool {
+	dir = filepath.Clean(dir)
+	for {
+		if hasGitWorkTreeMarker(dir) {
+			return true
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false
+		}
+		dir = parent
+	}
+}
+
+// hasGitWorkTreeMarker reports whether dir carries a real .git work tree
+// marker: a .git directory containing at least one standard git-dir entry
+// (HEAD/config/objects/refs/...), or a .git file holding a gitdir: pointer
+// (linked worktree/submodule). It ignores an unrelated empty/odd directory
+// named .git while staying conservative (treating an unreadable .git dir as a
+// marker) so a failed discovery inside a real repository still fails loud.
+func hasGitWorkTreeMarker(dir string) bool {
+	marker := filepath.Join(dir, ".git")
+	info, err := os.Stat(marker)
+	if err != nil {
+		return false
+	}
+	if !info.IsDir() {
+		data, err := os.ReadFile(marker)
+		if err != nil {
+			return false
+		}
+		return strings.HasPrefix(strings.TrimSpace(string(data)), "gitdir:")
+	}
+	entries, err := os.ReadDir(marker)
+	if err != nil {
+		return true
+	}
+	for _, entry := range entries {
+		switch strings.ToUpper(entry.Name()) {
+		case "HEAD", "CONFIG", "OBJECTS", "REFS", "HOOKS", "INDEX", "PACKED-REFS", "LOGS", "COMMONDIR":
+			return true
+		}
+	}
+	return false
+}
+
 func rulesCorpusCountsText(counts map[string]int) string {
 	if len(counts) == 0 {
 		return "none"
@@ -1844,12 +1917,28 @@ func runRulesTestCorpus(corpusPath string, jsonOutput bool, positional []string,
 		return 1
 	}
 
-	// Effective stack for the current repository: built-in rules always run;
+	// Effective stack: built-in rules always run. Inside a git work tree,
 	// rulelayers.LoadForRepo adds committed repo rules, the pinned org cache
-	// (cache only, never a network fetch) and a valid local debug override.
+	// (cache only, never a network fetch) and the local debug override. If a
+	// work tree is detected but git discovery fails, fail loud rather than
+	// silently testing built-ins without the repo/org layers. Outside any work
+	// tree, built-ins plus the valid local debug override run (the override is
+	// not repo-scoped).
 	var ruleSets []*redaction.RuleSet
 	var layerWarnings []string
-	if repo, err := gitutil.Discover(""); err == nil {
+	repo, discoverErr := gitutil.Discover("")
+	if discoverErr != nil {
+		if insideRepoWorkTree() {
+			fmt.Fprintf(stderr, "%s rules test: corpus regression test cannot run: a git work tree was detected but repository discovery failed, so committed repo rules and org rules cannot be verified in force (ensure git is available and the repository is accessible)\n", binaryName)
+			return 1
+		}
+		if envSet, envWarnings := rulelayers.LoadLocalOverride(); envSet != nil || len(envWarnings) > 0 {
+			if envSet != nil {
+				ruleSets = append(ruleSets, envSet)
+			}
+			layerWarnings = append(layerWarnings, envWarnings...)
+		}
+	} else {
 		loaded := rulelayers.LoadForRepo(repo)
 		ruleSets = loaded.RuleSets
 		layerWarnings = loaded.Warnings

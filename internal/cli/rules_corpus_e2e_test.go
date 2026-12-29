@@ -160,11 +160,11 @@ func TestE2ERulesTestCorpusPassFailJSONValueFreeAndDeterministic(t *testing.T) {
 	if len(rep.Categories) != 1 || rep.Categories[0].Category != "api-keys/example" || rep.Categories[0].Caught != 1 || rep.Categories[0].Total != 1 {
 		t.Errorf("pass report categories = %+v", rep.Categories)
 	}
-	if len(rep.NearMissCategories) != 1 || rep.NearMissCategories[0].Category != "near-misses/uuid" || rep.NearMissCategories[0].Total != 1 {
-		t.Errorf("pass report nearMissCategories = %+v", rep.NearMissCategories)
+	if len(rep.NearMissCategories) != 1 || rep.NearMissCategories[0].Category != "near-misses/uuid" || rep.NearMissCategories[0].Total != 1 || rep.NearMissCategories[0].OverRedacted != 1 {
+		t.Errorf("pass report nearMissCategories = %+v, want 1 case and 1 over-redacted (acceptable loss)", rep.NearMissCategories)
 	}
-	if len(rep.NearMissDetails) != 1 || rep.NearMissDetails[0].CaseID != "near-misses/uuid/example-case" {
-		t.Errorf("pass report nearMissDetails = %+v", rep.NearMissDetails)
+	if len(rep.NearMissDetails) != 1 || rep.NearMissDetails[0].CaseID != "near-misses/uuid/example-case" || !rep.NearMissDetails[0].OverRedacted {
+		t.Errorf("pass report nearMissDetails = %+v, want over-redacted acceptable-loss detail", rep.NearMissDetails)
 	}
 	jsonAgain := runCmdE2E(t, e2eBinary, dir, env, nil, "rules", "test", "--json", "--corpus", passDir)
 	if jsonAgain.code != 0 || jsonAgain.stdout != jsonRes.stdout || jsonAgain.stderr != "" {
@@ -349,6 +349,133 @@ func TestE2ERulesTestCorpusOrgLayerRequiredFailsLoudWhenNotInForce(t *testing.T)
 func jsonString(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
+}
+
+func withPathEnv(env []string, path string) []string {
+	out := make([]string, 0, len(env)+1)
+	for _, kv := range env {
+		key, _, _ := strings.Cut(kv, "=")
+		if strings.EqualFold(key, "PATH") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, "PATH="+path)
+}
+
+func TestInsideRepoWorkTreeAtDetectsMarkers(t *testing.T) {
+	// A .git file (linked worktree marker) in a parent is detected.
+	worktreeRoot := t.TempDir()
+	if err := os.WriteFile(filepath.Join(worktreeRoot, ".git"), []byte("gitdir: synthetic\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	nested := filepath.Join(worktreeRoot, "a", "b")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !insideRepoWorkTreeAt(nested) {
+		t.Errorf("insideRepoWorkTreeAt(nested linked worktree) = false, want true")
+	}
+	// A .git directory containing git-dir entries (normal clone marker) is
+	// detected.
+	cloneRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(cloneRoot, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cloneRoot, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !insideRepoWorkTreeAt(cloneRoot) {
+		t.Errorf("insideRepoWorkTreeAt(.git dir) = false, want true")
+	}
+	// An unrelated empty directory named .git is not a work tree marker.
+	oddRoot := t.TempDir()
+	if err := os.Mkdir(filepath.Join(oddRoot, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if insideRepoWorkTreeAt(oddRoot) {
+		t.Errorf("insideRepoWorkTreeAt(empty .git dir) = true, want false")
+	}
+	// No valid .git marker above a plain directory is not a work tree.
+	plain := t.TempDir()
+	if insideRepoWorkTreeAt(filepath.Join(plain, "sub")) {
+		t.Errorf("insideRepoWorkTreeAt(plain missing dir) = true, want false")
+	}
+	if insideRepoWorkTreeAt(plain) {
+		t.Errorf("insideRepoWorkTreeAt(plain temp dir) = true, want false")
+	}
+}
+
+func TestE2ERulesTestCorpusLocalOverrideOutsideWorkTree(t *testing.T) {
+	env := newE2EEnv(t)
+	dir := t.TempDir()
+	corpusPath := writeE2EFile(t, dir, "local-outside.json",
+		`{"cases":[{"id":"local/credential/outside-case","category":"local/credential","description":"synthetic example local rule shape","prompt":"Synthetic example `+corpusSyntheticLocal+` for the call.","expectedPlaceholders":{"credential":1},"syntheticSecrets":["`+corpusSyntheticLocal+`"]}]}`)
+	envRulesPath := writeE2EFile(t, t.TempDir(), "local-rules.json",
+		`{"schemaVersion":"promptpacket-rules/0.1","rules":[{"id":"local-probe-rule","pattern":"local-probe-[a-z]+","type":"credential"}]}`)
+	missingEnvRules := filepath.Join(t.TempDir(), "MARKER_MISSING_OUTSIDE_ENV_RULES.json")
+	forbidden := []string{corpusSyntheticLocal, "local-probe-[a-z]+", "Synthetic example local-probe", "MARKER_MISSING_OUTSIDE_ENV_RULES"}
+
+	// Outside any work tree without the env override: built-ins only, so the
+	// local-rule case misses (proves the local layer normally supplies it).
+	noEnv := runCmdE2E(t, e2eBinary, dir, env, nil, "rules", "test", "--corpus", corpusPath)
+	if noEnv.code != 1 || noEnv.stderr != "" {
+		t.Fatalf("local corpus outside work tree without env = code %d stderr %q stdout %s, want miss exit 1", noEnv.code, noEnv.stderr, noEnv.stdout)
+	}
+	assertNoCorpusLeak(t, []string{noEnv.stdout, noEnv.stderr}, forbidden...)
+
+	// Valid local override is loaded even outside a work tree (not repo-scoped)
+	// and satisfies the case.
+	withLocalEnv := runCmdE2E(t, e2eBinary, dir, withEnv(env, "PROMPTPACKET_RULES_FILE="+envRulesPath), nil, "rules", "test", "--corpus", corpusPath, "--json")
+	if withLocalEnv.code != 0 || withLocalEnv.stderr != "" {
+		t.Fatalf("local corpus outside work tree with valid env = code %d stderr %q stdout %s, want pass", withLocalEnv.code, withLocalEnv.stderr, withLocalEnv.stdout)
+	}
+	var rep rulesTestCorpusJSONReport
+	if err := json.Unmarshal([]byte(withLocalEnv.stdout), &rep); err != nil {
+		t.Fatalf("outside valid env --json invalid: %v\n%s", err, withLocalEnv.stdout)
+	}
+	if !rep.Passed || len(rep.Misses) != 0 {
+		t.Errorf("outside valid env report = %+v, want passed", rep)
+	}
+	assertNoCorpusLeak(t, []string{withLocalEnv.stdout, withLocalEnv.stderr}, forbidden...)
+
+	// Invalid/unreadable local override outside a work tree fails loud (never
+	// silently skipped).
+	badEnv := runCmdE2E(t, e2eBinary, dir, withEnv(env, "PROMPTPACKET_RULES_FILE="+missingEnvRules), nil, "rules", "test", "--corpus", corpusPath)
+	if badEnv.code != 1 || badEnv.stdout != "" {
+		t.Fatalf("local corpus outside work tree with invalid env = code %d stdout %q stderr %q, want exit 1 empty stdout", badEnv.code, badEnv.stdout, badEnv.stderr)
+	}
+	for _, want := range []string{"LOCAL REDACTION RULES ARE NOT IN FORCE", "PROMPTPACKET_RULES_FILE", "layer is not in force"} {
+		if !strings.Contains(badEnv.stderr, want) {
+			t.Errorf("outside invalid local override stderr missing %q: %q", want, badEnv.stderr)
+		}
+	}
+	assertNoCorpusLeak(t, []string{badEnv.stdout, badEnv.stderr}, forbidden...)
+}
+
+func TestE2ERulesTestCorpusGitDiscoveryFailureInsideRepoFailsLoud(t *testing.T) {
+	env := newE2EEnv(t)
+	r := newTestRepo(t, env)
+	corpusPath := filepath.Join(t.TempDir(), "builtin.json")
+	writeE2EFile(t, filepath.Dir(corpusPath), "builtin.json", `{"cases":[`+corpusBuiltInCaseJSON()+`]}`)
+	emptyPathDir := t.TempDir()
+	// A .git directory exists in r.dir, but git cannot be found on the
+	// cleared PATH, so repository discovery fails inside a detected work tree.
+	for _, args := range [][]string{
+		{"rules", "test", "--corpus", corpusPath},
+		{"rules", "test", "--corpus", corpusPath, "--json"},
+	} {
+		res := runCmdE2E(t, e2eBinary, r.dir, withPathEnv(env, emptyPathDir), nil, args...)
+		if res.code != 1 || res.stdout != "" {
+			t.Errorf("discovery failure args %v = code %d stdout %q stderr %q, want exit 1 empty stdout", args, res.code, res.stdout, res.stderr)
+		}
+		for _, want := range []string{"work tree was detected but repository discovery failed", "in force"} {
+			if !strings.Contains(res.stderr, want) {
+				t.Errorf("discovery failure stderr missing %q: %q", want, res.stderr)
+			}
+		}
+		assertNoCorpusLeak(t, []string{res.stdout, res.stderr}, corpusSyntheticAPIKey, "Synthetic example API call", "executable file not found", "exec:")
+	}
 }
 
 func TestE2ERulesTestCorpusRepoAndLocalLayersAndInvalidFailLoud(t *testing.T) {
@@ -543,6 +670,21 @@ func TestE2ERulesTestCorpusMalformedFailLoudAndUsageErrors(t *testing.T) {
 		assertNoCorpusLeak(t, []string{res.stdout, res.stderr}, "MARKER_MISSING_CORPUS_PATH")
 	}
 
+	// Leading-dash path handling is consistent and documented: the
+	// space-separated form treats it as a missing path (exit 2), while
+	// --corpus=<path> reads the file.
+	dashDir := t.TempDir()
+	writeE2EFile(t, dashDir, "-dash-cases.json", `{"cases":[`+corpusBuiltInCaseJSON()+`]}`)
+	dashSpace := runCmdE2E(t, e2eBinary, dashDir, env, nil, "rules", "test", "--corpus", "-dash-cases.json")
+	if dashSpace.code != 2 || dashSpace.stdout != "" || !strings.Contains(dashSpace.stderr, "requires a <dir-or-file> path") {
+		t.Errorf("--corpus -dash = code %d stdout %q stderr %q, want usage exit 2", dashSpace.code, dashSpace.stdout, dashSpace.stderr)
+	}
+	dashEq := runCmdE2E(t, e2eBinary, dashDir, env, nil, "rules", "test", "--corpus=-dash-cases.json")
+	if dashEq.code != 0 || dashEq.stderr != "" || !strings.Contains(dashEq.stdout, "Result: PASS") {
+		t.Errorf("--corpus=-dash = code %d stdout %q stderr %q, want PASS", dashEq.code, dashEq.stdout, dashEq.stderr)
+	}
+	assertNoCorpusLeak(t, []string{dashSpace.stdout, dashSpace.stderr, dashEq.stdout, dashEq.stderr}, corpusSyntheticAPIKey, "Synthetic example API call")
+
 	// Help documents the corpus surface and keeps the single-file usage line.
 	for _, args := range [][]string{{"rules", "--help"}, {"rules", "test", "--help"}, {"help", "rules"}} {
 		res := runCmdE2E(t, e2eBinary, dir, env, nil, args...)
@@ -557,6 +699,9 @@ func TestE2ERulesTestCorpusMalformedFailLoudAndUsageErrors(t *testing.T) {
 			"never prompt text",
 			"Exit codes",
 			"synthetic",
+			"repository discovery fails",
+			"--corpus=<path>",
+			"outside any work tree",
 		} {
 			if !strings.Contains(res.stdout, want) {
 				t.Errorf("help args %v missing %q:\n%s", args, want, res.stdout)

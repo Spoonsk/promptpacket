@@ -645,7 +645,11 @@ promptpacket rules test --corpus <dir-or-file> [--json]
 - Exits `0` when the valid corpus has no secret-bearing misses; `1` on any
   must-redact miss, malformed/unreadable corpus, or a configured redaction
   layer not in force (`REPO`/`ORG`/`LOCAL REDACTION RULES ARE NOT IN FORCE`);
-  `2` on usage errors (including a missing or nonexistent corpus path).
+  `2` on usage errors (including a missing or nonexistent corpus path). A
+  detected git work tree whose repository discovery fails also exits `1`.
+- Run inside a git work tree for repo/org layers; outside a work tree built-in
+  rules plus the valid `PROMPTPACKET_RULES_FILE` override run. Use
+  `--corpus=<path>` for paths starting with `-`.
 - Near-miss `acceptableLoss` over-redaction is reported but never fails.
 - Output is value-free (case ids, categories, placeholder types/counts only);
   cases are synthetic-only and org cases belong in the same private place as

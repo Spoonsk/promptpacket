@@ -83,20 +83,41 @@ func Load(repoRoot, commonGitDir string) Loaded {
 		}
 	}
 
-	// Layer 3: local debugging-only env override.
-	if envPath := os.Getenv(EnvRulesFile); envPath != "" {
-		envSet, err := redaction.LoadRulesFile(envPath)
-		if err != nil {
-			out.Warnings = append(out.Warnings, fmt.Sprintf("LOCAL REDACTION RULES ARE NOT IN FORCE: %s could not be loaded: %v (local debugging override only)", EnvRulesFile, err))
-		} else if envSet != nil {
+	// Layer 3: local debugging-only env override (independent of any repo).
+	if envSet, envWarnings := LoadLocalOverride(); envSet != nil || len(envWarnings) > 0 {
+		if envSet != nil {
 			out.RuleSets = append(out.RuleSets, envSet)
-			for _, w := range envSet.Warnings {
-				out.Warnings = append(out.Warnings, "LOCAL REDACTION RULES ADVISORY: "+w)
-			}
 		}
+		out.Warnings = append(out.Warnings, envWarnings...)
 	}
 
 	return out
+}
+
+// LoadLocalOverride loads the local debugging-only PROMPTPACKET_RULES_FILE
+// override (layer 3) independently of any git repository. Unset env is a
+// silent no-op; a configured-but-invalid/unreadable path returns a loud
+// value-free LOCAL REDACTION RULES ARE NOT IN FORCE warning and no rule set.
+// A valid file returns its rule set plus any value-free match-nothing
+// advisories. Callers inside a repository use Load/LoadForRepo which include
+// this layer in order after repo and org rules; callers outside a repository
+// can apply this layer additively over built-ins.
+func LoadLocalOverride() (set *redaction.RuleSet, warnings []string) {
+	envPath := os.Getenv(EnvRulesFile)
+	if envPath == "" {
+		return nil, nil
+	}
+	envSet, err := redaction.LoadRulesFile(envPath)
+	if err != nil {
+		return nil, []string{fmt.Sprintf("LOCAL REDACTION RULES ARE NOT IN FORCE: %s could not be loaded: %v (local debugging override only)", EnvRulesFile, err)}
+	}
+	if envSet == nil {
+		return nil, nil
+	}
+	for _, w := range envSet.Warnings {
+		warnings = append(warnings, "LOCAL REDACTION RULES ADVISORY: "+w)
+	}
+	return envSet, warnings
 }
 
 // LoadRepoRules loads and validates the committed repository rules file.

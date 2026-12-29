@@ -169,18 +169,24 @@ mechanics live in [redaction-rules.md](../redaction-rules.md),
 - `promptpacket rules test --corpus <dir-or-file> [--json]` adds a
   regression-test surface for org- and repo-supplied synthetic corpus cases in
   the existing built-in corpus format (`corpus.Case`, strict decode/validation,
-  synthetic marker and acceptable-loss rules). It evaluates every case against
-  the effective redaction stack loaded for the current repository: always-on
-  built-in rules plus committed repo rules, the pinned per-clone `orgRules`
-  cache and a valid local debugging override. The command reads caches only and
-  never fetches the network; the existing single-file
-  `rules test <rules-file> <samples-file>` mode stays isolated.
+  synthetic marker and acceptable-loss rules). Each case file is bounded at
+  4 MiB and directory inputs are non-recursive `*.json` sets with source-file
+  plus case attribution in validation errors. It evaluates every case against
+  the effective redaction stack: always-on built-in rules; inside a git work
+  tree, committed repo rules, the pinned per-clone `orgRules` cache and the
+  local debugging override; outside any work tree, built-in rules plus the
+  local override (the override is loaded and validated independently of git
+  discovery, not repo-scoped). The command reads caches only and never fetches
+  the network; the existing single-file `rules test <rules-file>
+  <samples-file>` mode stays isolated.
 - Effective-stack requirement: a declared or configured custom layer that is
   not actually in force (invalid repo rules, missing/stale/digest-mismatched/
   invalid org-rules cache or malformed `orgRules` pointer/config, or
   invalid/unreadable local override) fails the corpus command loudly (non-zero,
   naming the `REPO`/`ORG`/`LOCAL REDACTION RULES ARE NOT IN FORCE` condition and
-  reason) instead of silently testing a weaker built-in stack.
+  reason) instead of silently testing a weaker built-in stack. If a git work
+  tree is detected but repository discovery fails, the command likewise fails
+  loud value-free rather than silently dropping repo/org layers.
 - Gate semantics: any secret-bearing case that misses its declared
   `expectedPlaceholders` minima or leaves a `syntheticSecrets` literal surviving
   is a loud failure (non-zero exit) so CI can gate on it, reported by case
@@ -197,8 +203,11 @@ mechanics live in [redaction-rules.md](../redaction-rules.md),
   case ids, categories, placeholder types and counts, miss/survival counts and
   over-redaction observations only — never prompt text, secret values, rule
   patterns or untrusted field values. Malformed corpus input fails loud naming
-  the file/case. No new committed config or pointer setting is introduced: the
-  corpus path is supplied locally with `--corpus`.
+  the source file and case. No new committed config or pointer setting is
+  introduced: the corpus path is supplied locally with `--corpus` (a
+  leading-dash path uses `--corpus=<path>`); corpus-mode usage errors, including
+  a nonexistent `--corpus` path, exit 2 while single-file mode keeps its
+  existing exit-1 mapping for unreadable rules/samples input.
 - Evidence: issue #61; [redaction-rules.md](../redaction-rules.md);
   [org-redaction-corpus-example.json](../examples/org-redaction-corpus-example.json);
   `internal/redaction/corpus`, `internal/cli` e2e tests.

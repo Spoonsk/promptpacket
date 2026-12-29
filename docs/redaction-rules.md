@@ -283,24 +283,37 @@ promptpacket rules test --corpus .promptpacket-corpus/acme.json   # one case fil
 promptpacket rules test --corpus .promptpacket-corpus/ --json     # value-free JSON report
 ```
 
-- **Case format:** same `{"cases":[...]}` structure, strict decoding and
-  validation as the built-in corpus: required `id`/`category`/`description`/
-  `prompt`, synthetic marker word in `prompt`, `expectedPlaceholders` minimum
-  counts and optional `syntheticSecrets` for secret-bearing cases, and
-  `acceptableLoss: true` under a `near-misses/` category for acceptable-loss
-  cases. Duplicate JSON object keys (including case-fold variants), unknown
-  fields, trailing data, non-object roots, duplicate ids, bad slugs, unknown
-  placeholder types and other validation problems fail loud naming the file
-  and case — never silently skipping a case.
+- **Case format and input bounds:** same `{"cases":[...]}` structure, strict
+  decoding and validation as the built-in corpus: required `id`/`category`/
+  `description`/`prompt`, synthetic marker word in `prompt`,
+  `expectedPlaceholders` minimum counts and optional `syntheticSecrets` for
+  secret-bearing cases, and `acceptableLoss: true` under a `near-misses/`
+  category for acceptable-loss cases. Duplicate JSON object keys (including
+  case-fold variants), unknown fields, trailing data, non-object roots,
+  duplicate ids, bad slugs, unknown placeholder types and other validation
+  problems fail loud naming the source file and case (for directory inputs the
+  offending file and case id/number are named) — never silently skipping a
+  case. Each case file is bounded at 4 MiB (`MaxCaseFileBytes`). Directory mode
+  reads every direct `*.json` entry in sorted order, is non-recursive (nested
+  subdirectories and non-`.json` entries are ignored), rejects a `.json` entry
+  that resolves to a directory (including a symlink to a directory) and reads
+  a `.json` symlink that resolves to a regular file.
 - **Effective stack:** each case runs against the redaction stack loaded for
   the current repository inside its git work tree: always-on built-in rules,
   committed repo rules (`.promptpacket-rules.json`), the pinned per-clone
   `orgRules` cache, and a valid local `PROMPTPACKET_RULES_FILE` override. Org
   rules are read from the cache only; the command never fetches the network
-  (refresh stays in `promptpacket init`, exactly like hooks). Run it from the
-  repository work tree; outside a git work tree only built-in rules run.
-  Single-file `promptpacket rules test <rules-file> <samples-file>` remains an
-  isolated mode that does not auto-load repo, org or local layers.
+  (refresh stays in `promptpacket init`, exactly like hooks). If a git work
+  tree is detected (`.git` marker or `GIT_DIR`/`GIT_WORK_TREE`) but repository
+  discovery fails (for example git is unavailable or ownership is refused),
+  the command fails loud value-free rather than silently dropping repo/org
+  layers. Outside any git work tree, built-in rules plus the valid local debug
+  override (which is loaded and validated independently of git discovery) run;
+  an invalid/unreadable local override fails loud everywhere. Single-file
+  `promptpacket rules test <rules-file> <samples-file>` remains an isolated
+  mode that does not auto-load repo, org or local layers. Use
+  `--corpus=<path>` for a path beginning with `-`; the space-separated form
+  treats a leading-dash token as a missing path (usage exit `2`).
 - **Layer-in-force gate:** if a configured layer is not actually in force —
   invalid committed repo rules, a missing/stale/digest-mismatched/invalid
   `orgRules` cache (or malformed pointer/config) when `.promptpacket.json`
@@ -329,8 +342,14 @@ promptpacket rules test --corpus .promptpacket-corpus/ --json     # value-free J
   | code | meaning |
   | --- | --- |
   | 0 | corpus valid and evaluated with no secret-bearing misses (near-miss over-redaction allowed) |
-  | 1 | any secret-bearing miss, malformed/unreadable corpus (malformed JSON, unknown/duplicate fields, trailing data, invalid case), redaction engine error, or a configured redaction layer not in force |
+  | 1 | any secret-bearing miss, malformed/unreadable corpus (malformed JSON, unknown/duplicate fields, trailing data, invalid case), redaction engine error, a configured redaction layer not in force, or a detected git work tree whose repository discovery failed |
   | 2 | usage errors: missing/invalid flags or arguments, `--corpus` without a path, a `--corpus` path that does not exist, or `--corpus` combined with positional arguments |
+
+  **Exit-code asymmetry (intentional):** single-file `rules test <rules-file>
+  <samples-file>` keeps its existing mapping (missing/unreadable rules or
+  samples input is exit `1`). Corpus mode treats a missing `--corpus` path or
+  a path that does not exist as a usage error (exit `2`), while an
+  inaccessible/malformed corpus is exit `1`.
 
 **Synthetic-only and private-place sensitivity:** the corpus is synthetic-only
 by the same absolute rule as the built-in corpus — never commit a real secret,

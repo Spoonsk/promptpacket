@@ -657,8 +657,8 @@ func TestLoadPathStrictDecodeErrorsNameFileAndStayValueFree(t *testing.T) {
 		{name: "duplicate-case-key", body: `{"cases":[{"id":"credentials/password/one","ID":"MARKER_CASE_ID_VALUE","category":"credentials/password","description":"example","prompt":"Example synthetic MARKER_PROMPT_VALUE"},{"id":"x","category":"x","description":"example","prompt":"Example synthetic","expectedPlaceholders":{"password":1}}]}`, want: "duplicate JSON object key", forbid: []string{"MARKER_CASE_ID_VALUE", "MARKER_PROMPT_VALUE"}, wantFile: true},
 		{name: "non-object-root", body: `[]`, want: "JSON root must be a JSON object", wantFile: true},
 		{name: "empty-cases", body: `{"cases":[]}`, want: "has no cases", wantFile: true},
-		{name: "validation-bad-id-value-free", body: `{"cases":[{"id":"MARKER_BAD_ID_VALUE!","category":"x","description":"example","prompt":"Example synthetic","expectedPlaceholders":{"password":1}}]}`, want: "id must be a lowercase slug", forbid: []string{"MARKER_BAD_ID_VALUE"}},
-		{name: "validation-bad-type-value-free", body: `{"cases":[{"id":"credentials/password/one","category":"credentials/password","description":"example","prompt":"Example synthetic MARKER_PROMPT_VALUE","expectedPlaceholders":{"MARKER_TYPE_VALUE":1}}]}`, want: "not in the redaction vocabulary", forbid: []string{"MARKER_TYPE_VALUE", "MARKER_PROMPT_VALUE"}},
+		{name: "validation-bad-id-value-free", body: `{"cases":[{"id":"MARKER_BAD_ID_VALUE!","category":"x","description":"example","prompt":"Example synthetic","expectedPlaceholders":{"password":1}}]}`, want: "id must be a lowercase slug", forbid: []string{"MARKER_BAD_ID_VALUE"}, wantFile: true},
+		{name: "validation-bad-type-value-free", body: `{"cases":[{"id":"credentials/password/one","category":"credentials/password","description":"example","prompt":"Example synthetic MARKER_PROMPT_VALUE","expectedPlaceholders":{"MARKER_TYPE_VALUE":1}}]}`, want: "not in the redaction vocabulary", forbid: []string{"MARKER_TYPE_VALUE", "MARKER_PROMPT_VALUE"}, wantFile: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -701,5 +701,81 @@ func TestLoadPathDuplicateIDAcrossFilesFails(t *testing.T) {
 	_, err := LoadPath(dir)
 	if err == nil || !strings.Contains(err.Error(), "duplicate id") {
 		t.Fatalf("LoadPath duplicate ids err = %v, want duplicate id", err)
+	}
+	if !strings.Contains(err.Error(), "b.json") || !strings.Contains(err.Error(), "credentials/password/dup") {
+		t.Errorf("duplicate id error = %q, want source file b.json and case id named", err.Error())
+	}
+	if strings.Contains(err.Error(), dir) {
+		t.Errorf("duplicate id error leaked raw directory path: %q", err.Error())
+	}
+}
+
+func TestLoadPathDirectoryValidationNamesSourceFileAndCase(t *testing.T) {
+	tests := []struct {
+		name   string
+		files  map[string]string
+		want   []string
+		forbid []string
+	}{
+		{
+			name: "duplicate-id",
+			files: map[string]string{
+				"a.json": `{"cases":[` + testCaseJSON("credentials/password/dup", "credentials/password", "SYNTH-ONE") + `]}`,
+				"b.json": `{"cases":[` + testCaseJSON("credentials/password/dup", "credentials/password", "SYNTH-TWO") + `]}`,
+			},
+			want:   []string{"b.json", "credentials/password/dup", "duplicate id"},
+			forbid: []string{"SYNTH-ONE", "SYNTH-TWO"},
+		},
+		{
+			name: "unknown-placeholder-type",
+			files: map[string]string{
+				"bad-type.json": `{"cases":[{"id":"credentials/password/bad-type","category":"credentials/password","description":"synthetic example","prompt":"Example synthetic MARKER_PROMPT_VALUE","expectedPlaceholders":{"MARKER_TYPE_VALUE":1}}]}`,
+			},
+			want:   []string{"bad-type.json", "credentials/password/bad-type", "not in the redaction vocabulary"},
+			forbid: []string{"MARKER_TYPE_VALUE", "MARKER_PROMPT_VALUE"},
+		},
+		{
+			name: "invalid-id",
+			files: map[string]string{
+				"bad-id.json": `{"cases":[{"id":"MARKER_BAD_ID_VALUE!","category":"x","description":"synthetic example","prompt":"Example synthetic MARKER_PROMPT_VALUE","expectedPlaceholders":{"password":1}}]}`,
+			},
+			want:   []string{"bad-id.json", "case #1", "id must be a lowercase slug"},
+			forbid: []string{"MARKER_BAD_ID_VALUE", "MARKER_PROMPT_VALUE"},
+		},
+		{
+			name: "missing-synthetic-marker",
+			files: map[string]string{
+				"bad-prompt.json": `{"cases":[{"id":"credentials/password/bad-prompt","category":"credentials/password","description":"synthetic example","prompt":"MARKER_PROMPT_VALUE only","expectedPlaceholders":{"password":1}}]}`,
+			},
+			want:   []string{"bad-prompt.json", "credentials/password/bad-prompt", "synthetic marker"},
+			forbid: []string{"MARKER_PROMPT_VALUE"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, body := range tt.files {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := LoadPath(dir)
+			if err == nil {
+				t.Fatalf("LoadPath = nil, want validation error")
+			}
+			for _, want := range tt.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("LoadPath error = %q, want substring %q", err.Error(), want)
+				}
+			}
+			for _, marker := range tt.forbid {
+				if strings.Contains(err.Error(), marker) {
+					t.Errorf("LoadPath error leaked untrusted/prompt marker %q: %v", marker, err)
+				}
+			}
+			if strings.Contains(err.Error(), dir) {
+				t.Errorf("LoadPath error leaked raw directory path: %q", err.Error())
+			}
+		})
 	}
 }

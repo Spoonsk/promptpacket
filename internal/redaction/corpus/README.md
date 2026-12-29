@@ -19,9 +19,17 @@ so the corpus is the load-bearing safety test that keeps rules honest.
   public certificates, example keys and other near-misses; that is an accepted
   loss, never a false-positive failure. Near-misses are measured and reported
   as acceptable-loss metrics, not enforced as failures.
-- **No invented threshold.** The runner reports per-category catch rates; the
-  trusted threshold is the maintainer's call once the corpus exists. Do not add
-  a pass bar or percentage gate to CI or the runner.
+- **No invented threshold.** The embedded runner reports per-category catch
+  rates; the trusted threshold is the maintainer's call once the corpus exists.
+  Do not add a pass bar or percentage gate to CI or the embedded runner.
+- **Org/repo corpus gate (`rules test --corpus`).** Org- and repo-supplied
+  synthetic cases in the same format load through `corpus.LoadPath` and run
+  with `promptpacket rules test --corpus <dir-or-file> [--json]` against the
+  effective stack; unlike the embedded report-only runner, any secret-bearing
+  per-case miss fails that command non-zero (near-miss over-redaction remains
+  acceptable-loss, reported not failed). See
+  [`docs/redaction-rules.md`](../../../docs/redaction-rules.md) for stack,
+  layer-in-force, input bounds and exit-code details.
 
 ## Layout
 
@@ -57,11 +65,15 @@ Exit status:
 the report is visible in CI logs. CI fails only on a malformed corpus or a
 redaction engine error; it does **not** gate on a catch-rate percentage.
 `go test ./...` runs the corpus mechanics tests and the engine unit tests.
+This embedded report-only behavior is distinct from org/repo-supplied cases
+evaluated by `promptpacket rules test --corpus`, which is a per-case gate where
+any secret-bearing miss exits non-zero.
 
 ## Case format
 
 Every `cases/*.json` file is a JSON object with one key, `cases`, holding an
-array of case objects:
+array of case objects (each file bounded at 4 MiB for `rules test --corpus`;
+directory inputs read direct `*.json` files only, non-recursively):
 
 ```json
 {
