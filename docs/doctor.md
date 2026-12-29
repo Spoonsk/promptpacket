@@ -77,7 +77,7 @@ handler or stage names.
 | --- | --- | --- |
 | `hooks` | `commit-msg`, `post-commit` and `pre-push` are managed shims, respect `core.hooksPath`; preserved pre-existing hooks are intact and chained; the binary path stamped in each shim exists, runs and reports a version | missing hook, non-managed/foreign hook, sentinel-prefixed but non-structurally-managed hook (diagnosed as promptpacket-related/unrecognized, consistent with uninstall's warning), dead hook binary path, damaged chain loop, non-executable shim or preserved hook. Fix: reinstall managed hooks with `promptpacket doctor --fix` or `promptpacket init` (existing user hooks preserved and chained). In the uninstalled clean state, absent hooks or restored user hooks are reported `ok` with "not installed"/user-hook details, no fix and no auto-repair plan. |
 | `git-notes-config` | per-clone notes wiring: remote fetch refspec `+refs/notes/promptpacket:refs/notes/promptpacket`, `notes.rewriteRef` includes `refs/notes/promptpacket`, `notes.rewriteMode` is `concatenate` | missing/conflicting/duplicated fetch refspec (the fresh-clone failure mode), missing rewriteRef, wrong rewriteMode, no remote. Fix: `promptpacket doctor --fix` rewires the local config safely (preserving other refspecs) or `promptpacket init`; adding a remote is manual. In the uninstalled clean state, absent notes wiring is reported `ok` with "not wired"/uninstalled details (including no-remote), no fix and no auto-repair plan. |
-| `capture` | live hook-time capture diagnostics: normalized provider details for harness session locations (OpenCode SQLite path, VS Code `workspaceStorage` roots/overrides and the Copilot CLI session store `~/.copilot/session-store.db` with `promptpacket.copilotcliUserDataDir` overrides), recent sessions visible (24h window), per-clone capture watermark state sane / stale / ahead / invalid, configured overrides, effective `attachStaleWindowDays` and pending spool validity/count without prompt content | invalid/unreadable spool or invalid entries (broken; fix or remove the spool, doctor --fix never changes prompt data); all pending entries older than the stale window (warning with the configured N-day value, staleness cutoff excluding everything); invalid/stale/ahead/missing-timestamp capture watermark (warning; fix names the watermark file reset/repair or new commit); empty/malformed or UNC/device `promptpacket.copilotideUserDataDir` or `promptpacket.copilotcliUserDataDir` overrides, unsupported/unreadable Copilot CLI session-store schema, or missing override/no matched workspace in Remote-SSH/dev-container (warning, missing log; real fix names the config key); in-memory `OPENCODE_DB=:memory:` (warning with in-memory detail; real fix names OPENCODE_DB); unreadable/unsupported OpenCode database or missing configured `OPENCODE_DB` path (warning, missing log; fix names OpenCode 2.0.14+ / path). With no watermark yet and finite/absent/readable harness locations the check is `ok`; the healthy summary says no local harness session locations were found when both providers are absent rather than claiming locations are readable. |
+| `capture` | live hook-time capture diagnostics: normalized provider details for harness session locations (OpenCode SQLite path, VS Code `workspaceStorage` roots/overrides, the Copilot CLI session store `~/.copilot/session-store.db` with `promptpacket.copilotcliUserDataDir` overrides, and Claude Code `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR`) directories with `promptpacket.claudecodeUserDataDir` overrides and metadata-only visible/recent session counts), recent sessions visible (24h window), per-clone capture watermark state sane / stale / ahead / invalid, configured overrides, effective `attachStaleWindowDays` and pending spool validity/count without prompt content | invalid/unreadable spool or invalid entries (broken; fix or remove the spool, doctor --fix never changes prompt data); all pending entries older than the stale window (warning with the configured N-day value, staleness cutoff excluding everything); invalid/stale/ahead/missing-timestamp capture watermark (warning; fix names the watermark file reset/repair or new commit); empty/malformed or UNC/device `promptpacket.copilotideUserDataDir`, `promptpacket.copilotcliUserDataDir` or `promptpacket.claudecodeUserDataDir` overrides, unsupported/unreadable Copilot CLI session-store schema, or missing override/no matched workspace in Remote-SSH/dev-container (warning, missing log; real fix names the config key); Claude Code watermark cursor referencing a missing/shrunken session file (ahead reason); in-memory `OPENCODE_DB=:memory:` (warning with in-memory detail; real fix names OPENCODE_DB); unreadable/unsupported OpenCode database or missing configured `OPENCODE_DB` path (warning, missing log; fix names OpenCode 2.0.14+ / path). With no watermark yet and finite/absent/readable harness locations the check is `ok`; the healthy summary says no local harness session locations were found when all providers are absent rather than claiming locations are readable. |
 | `redaction` | built-in rules active (synthetic self-check); committed repo rules valid or loud `REPO REDACTION RULES ARE NOT IN FORCE`; org rules cache in force or loud `ORG REDACTION RULES ARE NOT IN FORCE` with value-free reason; local `PROMPTPACKET_RULES_FILE` debug override noted | invalid repo rules (broken; fix or remove `.promptpacket-rules.json`, validate with `rules test`), malformed orgRules pointer or unreadable committed config (broken), org rules configured but cache missing/stale/digest-mismatched/invalid (degraded with the loud banner; `promptpacket init` fetches/pins, doctor --fix does not use the network), invalid local debug override (degraded). Advisory match-nothing rules warn. |
 | `configuration` | effective settings from #28 with value and source layer (`default`, `repo`, `machine`, `org-policy`), config paths presence, org policy configured/in-force state and reason, problems naming the setting/key, warnings | unknown keys, wrong types, out-of-range values, out-of-policy explicit overrides/policy conflicts (broken naming the setting and policy constraint; fix the config file — doctor --fix never edits config); org policy cache missing/stale/invalid (degraded with `ORG POLICY IS NOT IN FORCE`; `promptpacket init` fetches/pins). |
 | `last-commit` | whether HEAD has a prompt log note, whether the `PromptPacket-*` trailer is present and its hash matches the note body, pending spool state; plain explanation of likely causes when no log is attached | note without trailer or trailer without note (broken; likely commit-msg/post-commit hook gap or rewrite/copy; fix hooks with `doctor --fix`/`init`), malformed note (broken), hash mismatch or empty note (warning), no note and no trailer with pending entries (broken), merge/cherry-pick/revert/rebase skip explained (warning, pending entries stay for next ordinary commit), no note/trailer with no pending entries and healthy hooks/config explained as no new visible human prompts / missing visibility (warning, points at the capture check and the Remote-SSH/dev-container override). In the uninstalled clean state, a HEAD with no note and no trailer (including unborn HEAD) is `ok` with an uninstalled/expected summary and no fix; existing consistent notes/trailers remain `ok`. Doctor never rewrites history or prints note content. |
@@ -175,16 +175,21 @@ Capture integration is implemented (issue #50), so the five original
 capture-dependent checks are live in the `capture` check instead of deferred:
 
 - **harness session locations:** OpenCode session database path
-  (`XDG_DATA_HOME`/`OPENCODE_DB`/default) and VS Code Copilot
+  (`XDG_DATA_HOME`/`OPENCODE_DB`/default), VS Code Copilot
   `workspaceStorage` root(s), including any configured
-  `promptpacket.copilotideUserDataDir` override;
+  `promptpacket.copilotideUserDataDir` override, the Copilot CLI session store
+  with `promptpacket.copilotcliUserDataDir`, and Claude Code
+  `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR`; optionally
+  `promptpacket.claudecodeUserDataDir`) directories;
 - **recent sessions visible:** counts top-level OpenCode sessions for this
-  repository and Copilot session files in matched workspaces updated in the
-  last 24 hours (counts only, no session content);
+  repository, Copilot session files in matched workspaces, Copilot CLI store
+  sessions, and Claude Code session files visible for this repository updated
+  in the last 24 hours (counts only, no session content);
 - **capture watermark state sane / not stuck / not ahead of reality:** reads
   `<common-git-dir>/promptpacket/capture-watermark.json` (invalid schema/JSON,
   future timestamp or missing/truncated session files, OpenCode cursor ahead of
-  session data, stale last-sync older than the stale window);
+  session data, Claude Code cursor file stamps ahead/missing/shrunken, stale
+  last-sync older than the stale window);
 - **staleness cutoff not excluding everything:** pending entries all older than
   the effective `attachStaleWindowDays` window warn with the configured N-day
   value, and the window is shown in details;
@@ -195,7 +200,12 @@ capture-dependent checks are live in the `capture` check instead of deferred:
 Missing configured visibility (a configured override that is missing or
 unreachable, an empty/malformed override, a Windows UNC/device override path,
 or a Remote-SSH/dev-container environment with no visible storage and no
-override) warns loudly as a missing log, never silently passing. Details are
+override) warns loudly as a missing log, never silently passing. Claude Code
+inspection reads only project directory entries, file metadata and leading
+header lines to extract `sessionId`/`cwd`; message content is never extracted
+into retained inspection data or printed. Live Claude Code
+transcript validation needs a volunteer tester (see
+[capture-evaluation.md](capture-evaluation.md) §16). Details are
 provider-generated value-free lines normalized into generic inspection results;
 warnings carry real value-free fixes (never a bare `"."`) and the healthy
 summary only claims locations are readable when at least one provider location
@@ -266,7 +276,8 @@ Tests use real temporary git repositories and `httptest` forge API servers only
   private/mismatch/malformed with injected visibility and `httptest` API
   (token header) and configured timeout bounding; no prompt/secret/sentinel
   leaks; live capture check states (stale/invalid/future/ahead watermark,
-  configured override missing, harness location/recent-session details);
+  configured override missing, harness location/recent-session details,
+  Claude Code projects/override details and cursor-ahead/shrink/missing checks);
   clean uninstalled state after `promptpacket uninstall` (private/public/unknown
   visibility, preserved notes, no repairs/auto-fix, still diagnoses partial
   installed fixtures for missing hooks, missing notes wiring, managed

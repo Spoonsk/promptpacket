@@ -1,10 +1,12 @@
 package capture
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 
@@ -16,7 +18,7 @@ import (
 // listing it here; shared Sync, watermark, doctor and CLI code loop generically
 // over the registry.
 func defaultCaptureProviders() []Provider {
-	return []Provider{openCodeProvider{}, copilotProvider{}}
+	return []Provider{openCodeProvider{}, copilotProvider{}, claudeCodeProvider{}}
 }
 
 // Sync performs one hook-time capture pass for opts.Repo: it reads persisted
@@ -65,10 +67,23 @@ func Sync(ctx context.Context, opts Options) (Result, error) {
 	}
 	newEntries = logschema.Dedupe(newEntries)
 	result.CapturedEntries = len(newEntries)
-	if len(newEntries) == 0 {
+	if opts.DryRun {
 		return result, nil
 	}
-	if opts.DryRun {
+	if len(newEntries) == 0 {
+		// No new redacted entries means nothing can attach, so a provider's
+		// identity/cursor state updates can be persisted without a pending
+		// spool write (there is no attach ordering hazard). Only write when
+		// the persisted state actually changed; an unchanged provider set
+		// leaves the watermark file byte-identical.
+		if captureStateChanged(wm, cursorStates, providerStates) {
+			mergeCursors(wm, cursorStates, providerStates, opts.Now)
+			if err := SaveWatermark(commonGitDir, wm); err != nil {
+				result.Warnings = append(result.Warnings, "capture watermark could not be saved; prompts may be captured again next commit (transport deduplicates)")
+			} else {
+				result.WatermarkUpdated = true
+			}
+		}
 		return result, nil
 	}
 	if opts.onBeforePendingWrite != nil {
@@ -102,6 +117,66 @@ func Sync(ctx context.Context, opts Options) (Result, error) {
 		result.WatermarkUpdated = true
 	}
 	return result, nil
+}
+
+func rawJSONEqual(a, b json.RawMessage) bool {
+	if len(bytes.TrimSpace(a)) == 0 && len(bytes.TrimSpace(b)) == 0 {
+		return true
+	}
+	if bytes.Equal(bytes.TrimSpace(a), bytes.TrimSpace(b)) {
+		return true
+	}
+	var av, bv any
+	if json.Unmarshal(a, &av) != nil || json.Unmarshal(b, &bv) != nil {
+		return false
+	}
+	return reflect.DeepEqual(av, bv)
+}
+
+// captureStateChanged reports whether provider cursor/identity state from this
+// run differs from what is already persisted in the watermark.
+func captureStateChanged(wm *Watermark, cursors []ConversationState, providers map[string]json.RawMessage) bool {
+	if wm == nil {
+		return false
+	}
+	for name, raw := range providers {
+		if strings.TrimSpace(name) == "" || len(raw) == 0 {
+			continue
+		}
+		existing, ok := wm.Providers[name]
+		if !ok || !rawJSONEqual(existing, raw) {
+			return true
+		}
+	}
+	for _, st := range cursors {
+		if st.Source == "" || st.ConversationID == "" {
+			continue
+		}
+		key := conversationKey(st.Source, st.ConversationID)
+		prev, ok := wm.Conversations[key]
+		if !ok {
+			if len(st.Cursor) > 0 || st.ParentID != "" || st.LastEntryID != "" || st.LastSequence != 0 || st.LastTimestamp != "" {
+				return true
+			}
+			continue
+		}
+		if st.ParentID != "" && st.ParentID != prev.ParentID {
+			return true
+		}
+		if len(st.Cursor) > 0 && !rawJSONEqual(st.Cursor, prev.Cursor) {
+			return true
+		}
+		if st.LastEntryID != "" && st.LastEntryID != prev.LastEntryID {
+			return true
+		}
+		if st.LastSequence != 0 && st.LastSequence != prev.LastSequence {
+			return true
+		}
+		if st.LastTimestamp != "" && st.LastTimestamp != prev.LastTimestamp {
+			return true
+		}
+	}
+	return false
 }
 
 // collectCaptureEntries runs the configured providers and maps their raw

@@ -1,6 +1,6 @@
 # ADR 0005: Git-notes transport and commit-path contract
 
-Status: Accepted (2026-12-28); amended (2026-12-28)
+Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-29)
 
 ## Context
 
@@ -193,10 +193,14 @@ settings. Issue #31 decided retention (ADR 0010).
   text). New redacted entries are validated and atomically merged into
   `<git-dir>/promptpacket/pending.json` (temp+fsync+rename, preserving existing
   entries, deduped by triple); the watermark advances only after that durable
-  pending write. A failed/invalid existing spool leaves the spool untouched and
+  pending write whenever new entries are written (see the 2026-12-29
+  state-only persistence amendment below for zero-entry provider state/cursor
+  updates). A failed/invalid existing spool leaves the spool untouched and
   the watermark unadvanced; an at-least-once crash window is absorbed by
-  transport triple dedupe. A commit with no new prompts leaves both spool and
-  watermark untouched and does not rescan session history.
+  transport triple dedupe. A commit with no new prompts leaves the pending
+  spool untouched and does not rescan session history; as amended 2026-12-29
+  it persists changed provider identity/cursor state only, without a pending
+  write, and otherwise leaves the watermark untouched.
 - **Multi-repo targeting:** prompts are attributed from affected-file evidence
   (path hints/write-edit/shell paths); in multi-root/ancestor workspaces a
   prompt with no in-repo evidence is skipped, never leaked across sibling repos;
@@ -222,3 +226,26 @@ settings. Issue #31 decided retention (ADR 0010).
   `internal/cli/capture_e2e_test.go`;
   [transport.md](../transport.md#commit-path-performance-budget-issue-27);
   [transport.md](../transport.md#hard-internal-commit-path-timeout).
+
+### 2026-12-29 — provider state-only watermark updates without pending writes
+
+- **No-new-entries persistence (issue #62 / PR #71 review finding):** when a capture sync
+  produces zero new redacted entries, provider identity and per-conversation
+  cursor state updates are now persisted to the per-clone watermark when they
+  actually changed from the loaded watermark; an unchanged provider set leaves
+  the watermark file byte-identical (and `DryRun` never writes). This partially
+  supersedes the 2026-12-28 statements above that "the watermark advances only
+  after that durable pending write" and "a commit with no new prompts leaves
+  both spool and watermark untouched": the pending-write-before-watermark
+  ordering still holds whenever new redacted entries are written (nothing
+  attaches without its entry), while a state-only cursor/file-identity update
+  has no entries to attach and therefore no pending-write ordering hazard.
+  Pending spool bytes are not read or written on the no-new-entries path.
+  Example: a Claude Code transcript appended with assistant/tool records only
+  persists its new file stamp/captured-id cursor so the next commit skips
+  parsing instead of rescanning up to the 64 MiB file until the next human
+  prompt. In dry-run and unchanged syncs the watermark still stays untouched.
+- Evidence: `internal/capture/capture.go` (`captureStateChanged`), Claude Code
+  append-only persistence tests; [transport.md](../transport.md#capture-time-obligations-implemented-in-issue-50);
+  [architecture.md](../architecture.md);
+  [configuration.md](../configuration.md#security-floor-and-fixed-constants).

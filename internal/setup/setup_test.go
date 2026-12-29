@@ -35,6 +35,7 @@ func newTempRepo(t *testing.T) gitutil.Repo {
 	t.Setenv("USERPROFILE", homeDir)
 	t.Setenv("XDG_DATA_HOME", filepath.Join(t.TempDir(), "userdata"))
 	t.Setenv("OPENCODE_DB", "")
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	t.Setenv("REMOTE_CONTAINERS", "")
 	t.Setenv("DEVCONTAINER", "")
 	t.Setenv("VSCODE_REMOTE_NAME", "")

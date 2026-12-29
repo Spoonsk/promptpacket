@@ -1417,7 +1417,7 @@ func doctorLastCommitCheck(r gitutil.Repo, base doctorBase, hooksStatus, notesSt
 		default:
 			chk.Status = DoctorStatusWarn
 			chk.Summary = "HEAD has no prompt log attached (no note and no trailer). Hooks and git-notes configuration are not the named cause here: capture found no new human prompts in the readable harness session locations for this repository (or no harness session data is visible here), and there is nothing in the pending spool."
-			chk.Fix = "No configuration repair is needed for this cause: make the next commit after an OpenCode or Copilot prompt for this repository; see the capture check above for session locations, and configure promptpacket.copilotideUserDataDir for a Remote-SSH/dev-container checkout if the VS Code user-data directory is not visible."
+			chk.Fix = "No configuration repair is needed for this cause: make the next commit after an OpenCode, Copilot or Claude Code prompt for this repository; see the capture check above for session locations, and configure promptpacket.copilotideUserDataDir or promptpacket.claudecodeUserDataDir for a Remote-SSH/dev-container checkout if the harness user-data directory is not visible."
 		}
 	}
 	return chk

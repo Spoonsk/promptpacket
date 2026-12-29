@@ -5,7 +5,7 @@
 // wiring, review skill and managed config fields; notes preserved by default),
 // config (effective settings/source layers), doctor (read-only diagnostics
 // with safe reversible --fix repairs), capture (manual hook-time
-// OpenCode/Copilot session capture into the redacted pending spool), redact
+// OpenCode/Copilot/Claude Code session capture into the redacted pending spool), redact
 // (apply the redaction engine to prompt text), extract, review-table, rules
 // and the internal hook entry point are implemented.
 package cli
@@ -249,7 +249,8 @@ Checks (each has a status and a plain-language fix):
     includes refs/notes/promptpacket, notes.rewriteMode concatenate.
   - Prompt capture: active hook-time capture (OpenCode 2.x SQLite read-only,
     VS Code/Copilot copilotide workspaceStorage and the Copilot CLI session
-    store ~/.copilot/session-store.db): reports harness session
+    store ~/.copilot/session-store.db, and Claude Code ~/.claude/projects JSONL
+    transcripts): reports harness session
     locations, recent sessions visible, the per-clone capture watermark state
     (sane / stale / ahead of reality / invalid), configured Remote-SSH or
     dev-container user-data overrides, pending spool validity/count without
@@ -303,7 +304,7 @@ Details: docs/doctor.md`,
 	},
 	{
 		name:        "capture",
-		summary:     "Capture local OpenCode/Copilot session prompts into the redacted pending spool",
+		summary:     "Capture local OpenCode/Copilot/Claude Code session prompts into the redacted pending spool",
 		docs:        "docs/architecture.md",
 		implemented: true,
 		help: `promptpacket capture — capture harness session prompts into the redacted prompt log
@@ -312,9 +313,10 @@ Usage:
   promptpacket capture [--dry-run] [--json]
 
 Runs one hook-time capture sync for the current repository: reads persisted
-local OpenCode (2.x SQLite, read-only) and VS Code/Copilot (legacy
+local OpenCode (2.x SQLite, read-only), VS Code/Copilot (legacy
 workspaceStorage chatSessions plus the Copilot CLI session store
-~/.copilot/session-store.db) session data, attributes human prompts to this
+~/.copilot/session-store.db) and Claude Code (~/.claude/projects JSONL
+session transcripts, read-only) session data, attributes human prompts to this
 repository from affected-file evidence in multi-repo workspaces, redacts
 prompt and reasoning text with the built-in + repo/org/local redaction layers
 before anything is stored, maps entries to promptpacket-log/0.2, and durably
@@ -347,7 +349,8 @@ Usage:
 
 Reads available local harness session data through the same capture providers
 and redaction layers as normal capture, including the Copilot CLI session store
-used by newer VS Code Copilot agent-host sessions, then attaches redacted
+used by newer VS Code Copilot agent-host sessions and Claude Code JSONL
+transcripts under ~/.claude/projects, then attaches redacted
 promptpacket-log/0.2 git notes to commits in the requested range whose notes
 are missing. Use it to repair commits made while hooks were not active or a
 session storage format was not yet readable.
@@ -2397,7 +2400,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintf(w, "\nFlags:\n")
 	fmt.Fprintf(w, "  -h, --help     Show this help\n")
 	fmt.Fprintf(w, "  -v, --version  Print the version\n")
-	fmt.Fprintf(w, "\ninit (git-notes wiring, hooks, public-repo lock, reviewSkill config, review skill, redaction layers, org policy pinning), uninstall (safe reversal of init-installed hooks, notes config, review skill and managed config fields; notes preserved by default), config (effective settings and source layers), doctor (read-only diagnostics with safe reversible --fix repairs), capture (hook-time OpenCode/Copilot capture into the redacted pending spool), redact (capture-time redaction engine on stdin), rules (rules-file validation/test), extract, review-table and hook are implemented. Wrapper/version-pin installation (init --ecosystem) remains planned per docs/init-design.md.\n")
+	fmt.Fprintf(w, "\ninit (git-notes wiring, hooks, public-repo lock, reviewSkill config, review skill, redaction layers, org policy pinning), uninstall (safe reversal of init-installed hooks, notes config, review skill and managed config fields; notes preserved by default), config (effective settings and source layers), doctor (read-only diagnostics with safe reversible --fix repairs), capture (hook-time OpenCode/Copilot/Claude Code capture into the redacted pending spool), redact (capture-time redaction engine on stdin), rules (rules-file validation/test), extract, review-table and hook are implemented. Wrapper/version-pin installation (init --ecosystem) remains planned per docs/init-design.md.\n")
 }
 
 func printCommandHelp(w io.Writer, cmd command) {

@@ -3,8 +3,9 @@
 *Evaluation for issue #3, evidence checked 2026-12-26. Decision recorded in
 [ADR 0002](adr/0002-capture-integration.md), **Accepted 2026-12-26**, amended
 2026-12-28 for image policy, dependency shape and the issue #50 implementation
-field check (§15). This document records the evaluation; the implemented
-capture slice and live field check are in §15.*
+field check (§15), and 2026-12-29 for the issue #62 Claude Code provider
+(§16). This document records the evaluation; the implemented capture slice,
+live field check and Claude Code provider assumptions are in §15–§16.*
 
 ## Recommendation in brief
 
@@ -628,10 +629,165 @@ SpecStory name not used in user-facing branding or to imply endorsement.
   so a live Azure DevOps workspace check on Windows remains for a separate
   verification pass on a machine with those credentials (no PAT/credentials
   used here).
-- **Remaining unverified / follow-up:** Claude Code provider, live
-  remote/container host, VS Code Insiders/VSCodium variants, and a real Azure
-  DevOps workspace remain follow-up/unverified; full-reasoning bounded suffix
-  is an implementation contract note for D4, including the documented residual
-  for an unusually long secret straddling the raw-suffix cut (see
+- **Remaining unverified / follow-up:** live Claude Code real-transcript
+  validation (the provider implementation and synthetic fixtures are in §16),
+  live remote/container host, VS Code Insiders/VSCodium variants, and a real
+  Azure DevOps workspace remain follow-up/unverified; full-reasoning bounded
+  suffix is an implementation contract note for D4, including the documented
+  residual for an unusually long secret straddling the raw-suffix cut (see
   [schema-proposal.md](schema-proposal.md) §8 and
   [configuration.md](configuration.md)).
+
+## 16. Issue #62 Claude Code provider implementation (2026-12-29)
+
+**Scope and posture:** the third built-in provider (`claudecode`, visible as
+`Claude Code`) sits behind the existing `capture.Provider` interface
+(`Name`/`Capture`/`Inspect`) in `internal/capture/claudecode.go`. It is a
+narrow own JSONL reader/mapper (ADR 0002's standing per-harness fallback), not
+vendored SpecStory code, because the Claude Code mapper only needs a subset of
+the format and the upstream provider carries analytics/cloud/debug surfaces.
+There is **no live real-world Claude Code transcript validation in this
+change**: the maintainer does not use Claude Code day-to-day, so format
+assumptions below are checked against public Claude Code JSONL format
+descriptions and the open SpecStory `claudecode` provider code; a volunteer
+Claude Code tester should run a live validation pass before treating the
+assumptions as settled.
+
+**Format assumptions (synthetic fixtures only; no real prompts in the repo):**
+
+- Session transcripts live at
+  `<config>/projects/<encoded-project>/<session-id>.jsonl`, where the default
+  config directory is `~/.claude` (or `$CLAUDE_CONFIG_DIR`) and the encoded
+  project folder replaces every character outside `[A-Za-z0-9-]` with `-`
+  (Unix `/Users/me/app` -> `-Users-me-app`; Windows `C:\Users\Me\app` ->
+  `C--Users-Me-app`). Sessions are direct `*.jsonl` children of a project
+  directory; nested `projects/<project>/<session>/subagents/` and
+  `tool-results/` are not session prompts and are not read; `*.orphaned-*`
+  backup transcripts are skipped to avoid duplicate history.
+- Each line is a JSON object with `type` (`user`, `assistant`, `system`,
+  `summary`, and bookkeeping types), `uuid`/`parentUuid`, `sessionId`,
+  `timestamp` (ISO 8601), `cwd`, `isSidechain`, `isMeta`, `isCompactSummary`,
+  `isApiErrorMessage`, optional `origin.kind`/`turnOrigin` and `message`.
+- Human prompts are `type:"user"` records with string content or text content
+  blocks, classified against D10/D11: tool-result envelopes (`tool_result`
+  blocks), sidechain/subagent records (`isSidechain`; orchestrator-classified
+  and excluded), meta/injected records (`isMeta`), compaction summaries
+  (`isCompactSummary` and the continuation marker), warmup sentinel phrases
+  (exact `warmup`/`warmup:`/`warmup message`/`warmup prompt`/etc., not every
+  text merely starting "Warmup" so near-miss human prompts are kept),
+  slash-command/local-command scaffolding tags, task notifications, hook
+  feedback, interrupt/peer markers, shell `!` commands (known `<bash-input>`/
+  `<bash-stdout>`/`<bash-stderr>` tags or shell-looking `!` commands such as
+  `!git …`/`!./script`/`!CMD=…`; near-miss `!important: …` human prompts are
+  kept) and attachment/image-only records are excluded. Injected
+  `<system-reminder>` blocks are stripped before classification. Non-human
+  origin/turnOrigin user records excluded after a human prompt close the open
+  turn (so following assistant model/usage/evidence cannot attach to the prior
+  prompt); task/peer notifications stay in-turn. `promptOrigin: "human"` is
+  emitted for captured prompts. Unknown record types and unknown content block
+  types are ignored forward-compatibly; images/binary blocks are never decoded
+  or stored.
+- Assistant records provide per-message `message.model` (primary model is the
+  first responding model; distinct models in a response populate
+  `messageModels`), decoded `type:"thinking"` blocks for the optional
+  reasoning tail (empty/signed-only/`redacted_thinking` opaque blocks are
+  omitted; duplicate thinking text is deduped; redaction then truncation still
+  happens in the shared mapper), and `message.usage`'s four token fields
+  (`input_tokens`, `output_tokens`, `cache_creation_input_tokens`,
+  `cache_read_input_tokens` -> normalized `inputTokens`/`outputTokens`/
+  `cacheWriteTokens`/`cacheReadTokens`; repeated assistant records with the
+  same `message.id` are not double counted). `message.content[].tool_use`
+  inputs give path hints (read/search/shell) and changed paths (write/edit/
+  notebook tools); relative paths resolve against the record `cwd`.
+- Timestamps are parsed once per record as RFC 3339 into chronological
+  `time.Time` values and emitted UTC (millisecond precision retained); ordering
+  is a total order ranking parseable records before unparseable records, then
+  chronological time for parseable records (mixed precision and non-Z offsets
+  sort correctly), then file/append-line tiebreak for equal times and for
+  unparseable records; a malformed/missing prompt timestamp is skipped with a
+  value-free count warning.
+- **Strict parse-change posture:** malformed JSONL lines, malformed record
+  metadata/flag fields (JSON decode failures such as wrong-typed top-level
+  fields), or malformed required structure on prompt-bearing/attributable
+  `user`/`assistant` records (missing/non-object `message`, wrong-typed required
+  fields, bad content block shape, wrong-typed thinking/text/tool_use name,
+  invalid usage shape) produce a loud value-free warning naming `claudecode`,
+  the safe identifier-charset session label (rune-truncated, else
+  `(unnamed session)`) and a count, and skip that session's prompts rather than
+  silently dropping them. Exclusion-flagged records
+  (meta/sidechain/compact/API-error/non-human-origin/synthetic) skip strict
+  message/content validation only (their message may be absent or malformed);
+  malformed JSON lines or invalid record metadata/flag fields still fail loud.
+  Unknown unrelated record/block types remain tolerated. Diagnostics never echo
+  prompt text, tool output, secrets or arbitrary field values.
+- **Read-only bounds and safety:** only direct `*.jsonl` files under the
+  projects roots are read; each file is capped at 64 MiB and the scan at 2,000
+  files (oversized/capped/scan-limit warnings value-free; no aggregate
+  total-byte cap across the scan is applied — recorded residual, bounded per
+  file and count); symlinks are not followed; Windows UNC/device paths are
+  rejected before filesystem access.
+  No network calls and no writes outside the shared capture pending
+  spool/watermark.
+- **Incremental capture:** provider-level file-identity state caches parsed
+  file size/mtime/session id/relevance; recent per-conversation cursors hold
+  file stamps plus the native prompt `uuid` set already emitted, so a resumed
+  or rewritten transcript deduplicates already-captured prompts and an
+  unchanged session file set skips parsing (`CachedSkip`); a zero-entry sync
+  also persists changed file/cursor state (no pending write; ADR 0005
+  2026-12-29 amendment) so an assistant/tool-only append does not re-parse the
+  file until the next human prompt. File truncation,
+  rotation or reset warns value-free and reprocesses safely at-least-once
+  (transport triple dedupe absorbs duplicates). Stable `entryId` is the native
+  record `uuid` (fallback `session#sequence`); sequence is the deterministic
+  1-based human-prompt ordinal over records ordered by parsed chronological
+  time (parseable records before unparseable, then file/append-line tiebreak);
+  duplicate `uuid` records keep the earliest position.
+- **Multi-repo attribution and branch:** file evidence from write/edit tool
+  uses plus path/shell hints, record `cwd`, and direct/multi-root rules decide
+  repository targeting as for Copilot; session-wide evidence is accumulated
+  from all parsed attributable assistant tool paths (including already-captured
+  prompts/orphan tool records) so incremental scans and full/backfill scans
+  compute the same directness; prompts with no in-repo evidence in a
+  multi-root/ancestor workspace are skipped, never leaked across sibling
+  repos. The provider never stamps `branch`/`branchBasis`; attach-time reflog
+  attribution applies downstream and ambiguous branch attribution remains
+  explicit `unknown`.
+- **Override:** local per-clone git config key
+  `promptpacket.claudecodeUserDataDir` (multivalue, optional `claudecode:`
+  prefix) names a Claude config directory (containing `projects/`) or a
+  `projects` directory; `$CLAUDE_CONFIG_DIR` is honoured as the
+  harness-native location when neither explicit locations nor the local
+  override is configured. Missing/unreadable/empty/UNC overrides warn loudly
+  as a missing log and name the key. The override is machine topology config,
+  not a layered behavior setting.
+- **Doctor:** `Inspect` reports the Claude Code projects location(s),
+  override state, metadata-only visible/recent session counts, and watermark
+  file-cursor ahead/missing/shrunk checks; it never prints prompt/session
+  content and writes nothing. Doctor visible counts use session metadata
+  (`cwd` inside or ancestor of the repo); an unrelated-cwd session visible
+  only through in-repo tool evidence is a known residual (capture still
+  attributes it on capture; doctor counts it only when its cwd is relevant).
+- **Backfill:** works automatically through the existing provider full scan
+  (`promptpacket backfill`); no Claude Code special-case is needed. Backfill
+  caveats (timestamps are prompt record time, no trailers, reflog branch at
+  backfill time, current rule layers) match the generic provider caveats in
+  [backfill.md](backfill.md).
+
+**Known unknowns / follow-ups (flag for a volunteer tester):** aggregate scan
+budget is per-file (64 MiB) × count (2,000) with no total-byte cap; structural
+session/file identifiers are stored unredacted in local cursor/state metadata
+per the existing provider contract (no prompt text). Real Claude
+Code versions may add/mutate record types, fields, block shapes, slash-command
+tags or subagent storage; live field checks needed for session file naming
+across Windows/macOS/Linux, real reasoning blocks (signature/duplicate shapes),
+usage double-counting across assistant content-block records, sidechain
+interleaving, and whether `isCompactSummary`/warmup/slash-command classifications
+match current releases. Observed newer-format `type:"attachment"` records with
+`attachment.type:"queued_command"` (prompts typed while the agent is working)
+and slash-command `<command-message>` prompts are excluded/not captured in this
+first implementation; a live field pass should decide whether they belong in
+the human-prompt set. No real Claude Code transcript or live agent run was
+used here; all tests use synthetic fixtures. A future `weekly`/release-time
+field pass should replace these assumptions with observed values and refresh
+this section; the ADR 0002 amendment records the durable source/read-bounds/
+override/fail-loud posture.

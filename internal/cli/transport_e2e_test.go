@@ -103,6 +103,7 @@ func newE2EEnv(t testing.TB) []string {
 		if strings.HasPrefix(upper, "GIT_") ||
 			strings.HasPrefix(upper, "PROMPTPACKET_") ||
 			upper == "OPENCODE_DB" ||
+			upper == "CLAUDE_CONFIG_DIR" ||
 			upper == "APPDATA" ||
 			upper == "HOME" ||
 			upper == "USERPROFILE" ||
