@@ -802,8 +802,24 @@ func TestUninstallRespectsCoreHooksPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if filepath.Clean(defaultHooksDir) != filepath.Clean(customDir) {
-		t.Fatalf("HooksDir = %s, want core.hooksPath %s", defaultHooksDir, customDir)
+	if !filepath.IsAbs(defaultHooksDir) {
+		t.Fatalf("HooksDir = %s, want an absolute resolved path", defaultHooksDir)
+	}
+	// Compare directory identity rather than raw path strings: Windows CI temp
+	// directories can be returned by t.TempDir as an 8.3 short path (for
+	// example RUNNER~1) while Git resolves core.hooksPath to the long path;
+	// symlinks and case-only differences are also path aliases of the same
+	// directory. os.SameFile matches the resolved directory identity.
+	defaultInfo, err := os.Stat(filepath.Clean(defaultHooksDir))
+	if err != nil {
+		t.Fatalf("stat HooksDir %s: %v", defaultHooksDir, err)
+	}
+	customInfo, err := os.Stat(filepath.Clean(customDir))
+	if err != nil {
+		t.Fatalf("stat core.hooksPath %s: %v", customDir, err)
+	}
+	if !os.SameFile(defaultInfo, customInfo) {
+		t.Fatalf("HooksDir = %s resolves to a different directory than core.hooksPath %s", defaultHooksDir, customDir)
 	}
 	res, err := Uninstall(repo, UninstallOptions{})
 	if err != nil {
