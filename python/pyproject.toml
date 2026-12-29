@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "promptpacket"
+version = "0.0.0.dev0"
+description = "Thin pip wrapper that downloads, verifies and runs the matching PromptPacket release binary."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.9"
+dependencies = []
+
+[project.scripts]
+promptpacket = "promptpacket.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/Spoonsk/promptpacket"
+Repository = "https://github.com/Spoonsk/promptpacket"
+Issues = "https://github.com/Spoonsk/promptpacket/issues"
+
+[tool.setuptools]
+packages = ["promptpacket"]
+include-package-data = false

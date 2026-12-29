@@ -86,15 +86,18 @@ The wrapper packages themselves (binary selection/download, checksum
 verification, CLI forwarding) are implementation work in their own follow-up
 issues; `init` only pins them. The npm thin wrapper package and npm publish
 automation shipped in issue #44 (package/bin `promptpacket`, single pure-JS
-package with checksum-verified first-run download into a per-user cache; see
+package with checksum-verified first-run download into a per-user cache), and
+the pip thin wrapper package and PyPI publish automation shipped in issue #45
+(package/console script `promptpacket`, pure-Python stdlib-only runtime with
+the same first-run download/cache layout); see
 [ADR 0001](adr/0001-single-binary-core-thin-ecosystem-wrappers.md) 2026-12-29
-amendment and [release-process.md](release-process.md#npm-thin-wrapper)); the
-pip package remains issue #45. `init` ecosystem detection and automatic
-wrapper/pin installation remain follow-up work still, so the table above
-describes the planned `init` pin targets rather than something `init` writes
-today. For Node and Python repos the wrapper manifest would be the
-authoritative pin; `.promptpacket.json` mirrors the same version so all repos
-have one inspectable declaration (see open question about drift).
+amendments and [release-process.md](release-process.md#npm-thin-wrapper) /
+[release-process.md](release-process.md#pip-thin-wrapper). `init` ecosystem
+detection and automatic wrapper/pin installation remain follow-up work still,
+so the table above describes the planned `init` pin targets rather than
+something `init` writes today. For Node and Python repos the wrapper manifest
+would be the authoritative pin; `.promptpacket.json` mirrors the same version
+so all repos have one inspectable declaration (see open question about drift).
 
 ## 2. Repository config (committed)
 
@@ -640,8 +643,8 @@ and installed-but-broken setups are still diagnosed. See
 - Which Python dependency manifest to pin when a repo has `pyproject.toml`
   only; whether `init` runs the install or only writes the pin.
 - `init` ecosystem detection and automatic npm/pip wrapper pin installation
-  (npm wrapper package and publish automation shipped in #44; `init` pin
-  execution still pending; pip package #45).
+  (npm and pip wrapper packages and publish automation shipped in #44/#45;
+  `init` pin execution still pending).
 - Reconfirm harness skill paths and whether installed skills should always be
   committed or may be user-local for some harnesses. *(Initial implementation
   uses the OpenCode/Claude/Copilot paths above and writes them to be committed;

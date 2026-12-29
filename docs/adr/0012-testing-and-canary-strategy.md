@@ -159,3 +159,24 @@ fixture) remain tracked on #27/#29.
 - Evidence: issue #44; `npm/`; `.github/workflows/ci.yml`; `.github/workflows/release.yml`;
   [integration-testing.md](../integration-testing.md);
   [release-process.md](../release-process.md#npm-publish-automation-issue-44).
+
+### 2026-12-29 — pip thin wrapper tests and dry-run packaging in PR CI (issue #45)
+
+- `.github/workflows/ci.yml` adds a `pypi-wrapper` job on Ubuntu and Windows
+  running the pip thin-wrapper stdlib `unittest` suite in `python/`
+  (`python -m unittest discover -s tests`), installing `build`/`twine`, and
+  running `python scripts/publish.py --tag v0.2.0 --check-only` (stage, build
+  sdist/wheel, verify contents and `twine check`, no PyPI call or credentials).
+  Tests are offline and use synthetic fake binaries/checksums and injected
+  HTTP/process seams; the synthetic fake Go binary e2e forwarding tests skip if
+  the Go toolchain is absent. No real tokens/secrets are referenced in PR CI
+  and no live PyPI publish runs on PRs, forks or CI pushes.
+- The PyPI publish path itself runs only in the release workflow (`publish-pypi`
+  job, tag push/manual dispatch, same-repo guard, environment `pypi`); its
+  credential boundary (`PYPI_API_TOKEN` env-only/redacted, OIDC trusted
+  publishing preferred, clean skip without credentials, existing-version guard)
+  is recorded in the ADR 0009 2026-12-29 PyPI amendment. Layer 4 live canary
+  credential policy is unchanged.
+- Evidence: issue #45; `python/`; `.github/workflows/ci.yml`;
+  `.github/workflows/release.yml`; [integration-testing.md](../integration-testing.md);
+  [release-process.md](../release-process.md#pypi-publish-automation-issue-45).

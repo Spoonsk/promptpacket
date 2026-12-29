@@ -119,6 +119,9 @@ first live release were implemented in #47/#48/#49 with `v0.1.0` published
 - Amendment (2026-12-29, issue #44): npm thin wrapper publish automation and
   secret boundary recorded below; see [release-process.md](../release-process.md)
   npm sections.
+- Amendment (2026-12-29, issue #45): pip thin wrapper publish automation and
+  PyPI credential boundary recorded below; see
+  [release-process.md](../release-process.md) PyPI sections.
 - Related: [ADR 0001](0001-single-binary-core-thin-ecosystem-wrappers.md),
   [ADR 0004](0004-prompt-log-schema-and-versioning.md),
   [ADR 0006](0006-advisory-review-model-and-skill-pipeline-split.md),
@@ -185,3 +188,64 @@ first live release were implemented in #47/#48/#49 with `v0.1.0` published
   rotation are maintainer-only and are not run by issue #44 automation tests;
   documentation and verification checklist live in
   [release-process.md](../release-process.md).
+
+### 2026-12-29 — pip thin wrapper publish automation and PyPI credential boundary (issue #45)
+
+- **Publish trigger and location:** the pip package lives under `python/`
+  (package and console script `promptpacket`, pure-Python runtime, no install
+  scripts) and is published at the exact distribution version (release tag
+  minus leading `v`, with PEP 440 canonicalisation on PyPI for prerelease
+  spellings such as `0.2.0-rc.1` -> `0.2.0rc1`) by a `publish-pypi` job in
+  `.github/workflows/release.yml` with `needs: release`, so the GitHub Release
+  exists before upload. The workflow remains tag-triggered (`push` of `v*`
+  tags) plus `workflow_dispatch` with the strict `tag` input; both validate
+  the tag with the shared Go guardrail (`cmd/release-tag` / `internal/version`).
+  The job never runs on pull requests or forks (same-repo guard
+  `github.repository == 'Spoonsk/promptpacket'`); CI
+  (`.github/workflows/ci.yml`) runs offline tests and `--check-only` packaging
+  with no secrets or publish.
+- **Trusted publishing (OIDC) preferred:** the `publish-pypi` job uses GitHub
+  environment `pypi`, `permissions: contents: read` + `id-token: write`, and
+  repository variable `PYPI_TRUSTED_PUBLISHING=true`.
+  `python/scripts/publish.py` exchanges the GitHub Actions OIDC token (audience
+  `pypi`) for a short-lived PyPI token via PyPI's documented mint-token
+  endpoint and passes it to `twine upload` via child env only (never argv, never
+  printed; all tokens redacted from captured output/errors). The PyPI
+  pending/trusted publisher is configured for owner `Spoonsk`, repository
+  `promptpacket`, workflow filename `release.yml`, environment `pypi`. This
+  follows PyPI's documented manual OIDC exchange; PyPI notes that the manual
+  exchange endpoint is implementation-specific rather than a compatibility
+  guarantee (the official PyPA action wraps the same exchange), so a future
+  endpoint change may switch to that action or update the endpoint.
+- **Narrow fallback secret:** before trusted publishing is verified, the
+  maintainer may store a narrow account/project-scoped `PYPI_API_TOKEN`
+  repository secret (if PyPI trusted publishing cannot cover the first publish,
+  use an account-scoped API token, then narrow/scope it to the project and
+  rotate as needed). The workflow passes it only as an env value to the publish
+  script; the script supplies it to `twine upload` through child env
+  (`TWINE_USERNAME=__token__`, `TWINE_PASSWORD`) and redacts it from output.
+  With neither `PYPI_API_TOKEN` nor `PYPI_TRUSTED_PUBLISHING=true`, the job
+  **skips cleanly and loudly** (`PYPI PUBLISH SKIPPED: ...`, exit 0) and
+  publishes nothing. When `PYPI_TRUSTED_PUBLISHING=true`, the OIDC path takes
+  precedence over any token env.
+- **Version stamped at publish time:** consistent with "tag is the source of
+  truth; no version-bump commit", checked-in `python/pyproject.toml` and
+  `python/promptpacket/_version.py` carry the development placeholder
+  `0.0.0.dev0`. `python/scripts/publish.py` stages a copy of `python/`, stamps
+  the exact distribution version into both, builds sdist + wheel with
+  `python -m build`, verifies archive metadata/content (LICENSE, README,
+  console entry point, stamped wrapper version, no tests/publish scripts),
+  runs `twine check`, and rejects name/license/dependency/entry-point drift or
+  a mismatched non-placeholder source version.
+- **Existing version guard / immutability:** before staging, the script queries
+  PyPI (`/pypi/promptpacket/<version>/json`, PEP 440 canonical version). If the
+  exact version already exists it verifies reported version parity and skips
+  without overwriting (keeping idempotent tag reruns green); a parity mismatch,
+  malformed response or query failure fails closed. Versions are never
+  overwritten. Upload never happens for PRs, forks, `--check-only`, or missing
+  credentials.
+- **Live steps remain maintainer-only:** the first live PyPI publish, pending
+  trusted-publisher configuration (including environment `pypi`), OIDC
+  verification release and any `PYPI_API_TOKEN` issuance/rotation are
+  maintainer-only and are not run by issue #45 automation tests; documentation
+  and verification checklist live in [release-process.md](../release-process.md).

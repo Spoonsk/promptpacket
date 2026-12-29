@@ -117,7 +117,15 @@ hooks capture automatically at `commit-msg` time.
   cleanly without credentials). The first live npm publish and
   trusted-publisher migration are maintainer-only steps pending; see
   [docs/release-process.md](docs/release-process.md#npm-thin-wrapper).
-- The thin **pip wrapper package** is follow-up issue #45.
+- The thin **pip wrapper package** (`promptpacket`, `python/`, issue #45) and
+  its `publish-pypi` release-workflow job are implemented: the package is pure
+  Python (standard library only, no install scripts), resolves the matching
+  verified release binary, and the job publishes it at the tag-minus-`v`
+  version (PyPI PEP 440 canonical form for prerelease tags, via
+  `PYPI_API_TOKEN` or PyPI trusted publishing with environment `pypi`, skipped
+  cleanly without credentials). The first live PyPI publish and pending
+  trusted-publisher configuration are maintainer-only steps pending; see
+  [docs/release-process.md](docs/release-process.md#pip-thin-wrapper).
 
 ### Documentation map
 
@@ -151,8 +159,8 @@ usage, prompt or machine data is collected or sent to the project or any
 analytics service, and there is no server component or account.
 
 The binary's only network traffic is the git/forge traffic your configured
-workflow requires; the npm thin wrapper additionally downloads its verified
-release binary from GitHub Releases on first run (see below).
+workflow requires; the npm and pip thin wrappers additionally download their
+verified release binary from GitHub Releases on first run (see below).
 
 ### Network call sites
 
@@ -164,14 +172,14 @@ release binary from GitHub Releases on first run (see below).
 | **Pre-push notes push** | Pushes `refs/notes/promptpacket` to the remote you are pushing to. | Warn-only; skip one push with `PROMPTPACKET_PRE_PUSH_ACTIVE=1`. |
 | **Explicit `backfill --push`** | Pushes `refs/notes/promptpacket` to the selected remote. | Only when `promptpacket backfill --push` is explicitly requested (not with `--dry-run`); non-force `git push` using existing git credentials. Never sends prompt data outside the git notes ref. |
 | **Example pipelines and canary** | Forge APIs when you run them. | Copy-and-own CI examples and test tooling, not part of the binary's runtime. |
-| **npm thin wrapper first-run download** | Public release asset path (`SHA256SUMS` and the matching platform binary) fetched from the GitHub Release of the pinned tag over HTTPS (`github.com` redirecting to `objects.githubusercontent.com`). No prompt, repository, credential or telemetry data. | Only when the verified binary is not already in the per-user cache (first run for a version/target, or after cache corruption). The download is verified against `SHA256SUMS` before caching or execution; cache hits and offline-with-cache are local-only; offline without a valid cache fails closed. The wrapper itself never calls the npm registry (the npm CLI fetches the package on install). See [npm and pip wrappers](#npm-and-pip-wrappers). |
+| **npm/pip thin wrapper first-run download** | Public release asset path (`SHA256SUMS` and the matching platform binary) fetched from the GitHub Release of the pinned tag over HTTPS (`github.com` redirecting to `objects.githubusercontent.com`). No prompt, repository, credential or telemetry data. | Only when the verified binary is not already in the per-user cache (first run for a version/target, or after cache corruption). The download is verified against `SHA256SUMS` before caching or execution; cache hits and offline-with-cache are local-only; offline without a valid cache fails closed. The wrappers never contact the npm registry or PyPI (the npm/pip CLI fetches the package on install). See [npm and pip wrappers](#npm-and-pip-wrappers). |
 
 The `commit-msg` and `post-commit` hooks, hook-time `capture`, `backfill`
 (without `--push`), `redact`, `config`, `uninstall` (including
 `--delete-notes`, which deletes only the local notes ref), extraction,
 `review-table` and `rules` run locally without network access (org rules and
 org policy are served from per-clone caches; refresh stays in `init`). After
-its verified binary is cached, running the npm wrapper is local-only.
+its verified binary is cached, running the npm or pip wrapper is local-only.
 
 ### Local-only operations and limits
 
@@ -210,10 +218,10 @@ its verified binary is cached, running the npm wrapper is local-only.
   files and local git config, never uses the network, and never deletes notes or
   `refs/notes/promptpacket` unless `--delete-notes` is explicitly passed (local
   ref deletion only; remote notes deletion stays manual).
-- **npm thin wrapper is local after first download:** once the verified binary
-  is cached per user, wrapper runs are local; the only network use is the
-  first-run/repair release-asset download verified against `SHA256SUMS` (see
-  [npm and pip wrappers](#npm-and-pip-wrappers)).
+- **npm and pip thin wrappers are local after first download:** once the
+  verified binary is cached per user, wrapper runs are local; the only network
+  use is the first-run/repair release-asset download verified against
+  `SHA256SUMS` (see [npm and pip wrappers](#npm-and-pip-wrappers)).
 
 ## Building from source
 
@@ -389,9 +397,11 @@ the installed executable.
 ### npm and pip wrappers
 
 The thin npm wrapper package (`npm/`, package and bin `promptpacket`, issue
-#44) is implemented. In Node repositories, pin it as an **exact** dev
-dependency and invoke it through `npx`/`node_modules/.bin`; upgrade by changing
-the pin in a reviewed pull request (never a global install or floating range):
+#44) and the thin pip wrapper package (`python/`, package and console script
+`promptpacket`, issue #45) are implemented. In Node repositories, pin the npm
+wrapper as an **exact** dev dependency and invoke it through
+`npx`/`node_modules/.bin`; upgrade by changing the pin in a reviewed pull
+request (never a global install or floating range):
 
 ```bash
 npm install --save-dev --save-exact promptpacket@0.2.0
@@ -400,39 +410,61 @@ npx promptpacket --help
 npx promptpacket init
 ```
 
+In Python repositories, pin the pip package as an **exact** requirement and
+upgrade through a reviewed pull request (never a global install or floating
+range):
+
+```bash
+pip install promptpacket==0.2.0
+promptpacket --version        # promptpacket v0.2.0
+promptpacket --help
+promptpacket init
+```
+
 - **Version parity:** the package version is the release tag without the
-  leading `v` (package `0.2.0` for tag `v0.2.0`, `0.2.0-rc.1` for
-  `v0.2.0-rc.1`) and must match the binary version. The first-run binary is
-  verified against the release `SHA256SUMS` and its `--version` output before
-  it is cached or executed; mismatches fail closed.
-- **No install scripts, thin pass-through:** the package is pure JavaScript
-  with no `postinstall` download. On first use for a version and target
-  (linux/darwin/windows x amd64/arm64) it downloads the matching release asset
-  from the GitHub Release, verifies it against `SHA256SUMS`, caches it and
-  execs it with your arguments, stdin/stdout/stderr, signals and exit code. It
-  never reimplements capture or redaction.
+  leading `v` (package `0.2.0` for tag `v0.2.0`; `0.2.0-rc.1` for
+  `v0.2.0-rc.1` on npm) and must match the binary version. PyPI requires PEP
+  440 versions, so the pip package for tag `v0.2.0-rc.1` is published as
+  `0.2.0rc1` (`pip install promptpacket==0.2.0rc1`), while the wrapper still
+  requests the exact `v0.2.0-rc.1` release asset and reports
+  `promptpacket v0.2.0-rc.1`; prerelease spellings PEP 440 cannot represent
+  fail before PyPI build/upload. The first-run binary is verified against the
+  release `SHA256SUMS` and its `--version` output before it is cached or
+  executed; mismatches fail closed.
+- **No install scripts, thin pass-through:** the npm package is pure
+  JavaScript and the pip package is pure Python with only the standard library
+  at runtime; neither has install scripts or a `postinstall` download. On
+  first use for a version and target (linux/darwin/windows x amd64/arm64) each
+  downloads the matching release asset from the GitHub Release, verifies it
+  against `SHA256SUMS`, caches it and execs it with your arguments,
+  stdin/stdout/stderr, signals and exit code. Neither reimplements capture or
+  redaction.
 - **Per-user cache outside the working tree:** verified binaries are cached
   keyed by tag and target under `$XDG_CACHE_HOME/promptpacket/bin-cache` (or
   `~/.cache/promptpacket/bin-cache`) on Linux/other POSIX,
   `~/Library/Caches/promptpacket/bin-cache` on macOS, and
-  `%LOCALAPPDATA%\promptpacket\bin-cache` on Windows. Set
-  `PROMPTPACKET_BIN_CACHE_DIR` to an absolute path to override it (for example
-  in CI). Every run re-verifies the cached binary; offline runs use the
-  verified cache and fail clearly when the cache is empty or corrupt.
+  `%LOCALAPPDATA%\promptpacket\bin-cache` on Windows; the npm and pip wrappers
+  share this layout. Set `PROMPTPACKET_BIN_CACHE_DIR` to an absolute path to
+  override it (for example in CI). Every run re-verifies the cached binary;
+  offline runs use the verified cache and fail clearly when the cache is empty
+  or corrupt.
 - **Publish automation:** the release workflow's `publish-npm` job publishes
-  `promptpacket` at the matching version with `README.md` and `LICENSE` using
-  the `NPM_TOKEN` secret or npm trusted publishing (OIDC), skips
-  cleanly/loudly without credentials, and never runs on PRs/forks. The first
-  live publish and trusted-publisher migration are maintainer-only steps
-  documented in
-  [docs/release-process.md](docs/release-process.md#npm-publish-automation-issue-44);
-  package-facing notes are in [`npm/README.md`](npm/README.md).
-- **`init` wiring:** the wrapper works standalone before `init`; `init`
+  the npm package at the matching version with `README.md` and `LICENSE` using
+  the `NPM_TOKEN` secret or npm trusted publishing (OIDC), and the
+  `publish-pypi` job publishes the pip package's sdist and wheel at the
+  matching version (PEP 440 canonical spelling for prerelease tags) with
+  `README.md` and `LICENSE` using the `PYPI_API_TOKEN` secret or PyPI trusted
+  publishing (OIDC, environment `pypi`). Both skip cleanly/loudly without
+  credentials and never run on PRs/forks. The first live publishes and
+  trusted-publisher migrations are maintainer-only steps documented in
+  [docs/release-process.md](docs/release-process.md#npm-publish-automation-issue-44)
+  and
+  [docs/release-process.md](docs/release-process.md#pypi-publish-automation-issue-45);
+  package-facing notes are in [`npm/README.md`](npm/README.md) and
+  [`python/README.md`](python/README.md).
+- **`init` wiring:** both wrappers work standalone before `init`; `init`
   ecosystem detection and automatic wrapper pin installation remain follow-up
   work (see [docs/init-design.md](docs/init-design.md)).
-- **pip wrapper:** the thin pip package (`promptpacket`, issue #45) is a
-  follow-up; its version mapping is the same tag minus leading `v`. Until it
-  lands, use the raw release binary instructions above.
 
 ### Next steps
 
@@ -1102,9 +1134,9 @@ DevOps**. They are examples, never installed or managed by `init`.
   binaries on GitHub Releases (see
   [Installing a release binary](#installing-a-release-binary)).
 - Thin per-ecosystem wrappers are **pinned per repo** (npm dev dependency, pip
-  package, or config pin; the npm and pip wrapper packages are follow-up issues
-  #44 and #45), so every developer and CI pipeline runs the exact same redaction
-  rules, upgraded through reviewed pull requests.
+  package, or config pin; the npm and pip wrapper packages and publish
+  automation shipped in issues #44 and #45), so every developer and CI pipeline
+  runs the exact same redaction rules, upgraded through reviewed pull requests.
 - `init` is partially implemented: implemented and planned parts are listed
   below, while `--ecosystem` remains rejected as not implemented yet.
 
@@ -1171,7 +1203,8 @@ Unimplemented parts are reported by `init` itself:
   (`npm install --save-dev --save-exact promptpacket@<version>`); Python repos
   pin `promptpacket==<version>` in their dependency manifest; other repos
   record the version in `.promptpacket.json` and fetch the verified binary.
-  `--ecosystem` remains rejected as not implemented yet.
+  The npm and pip wrapper packages themselves shipped in issues #44 and #45;
+  `--ecosystem` and automatic pin installation remain not implemented yet.
 - **Repository config pin fields:** `version`, `ecosystem` and `harnesses` in
   `.promptpacket.json` (currently `init` manages `reviewSkill` and
   `publicRepoAcknowledgment`, validates the optional `orgRules` and `orgPolicy`

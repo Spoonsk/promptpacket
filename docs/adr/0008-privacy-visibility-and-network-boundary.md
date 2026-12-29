@@ -171,3 +171,27 @@ consideration, ADR 0010).
 - Evidence: issue #44; `npm/`; [release-process.md](../release-process.md);
   [ADR 0001](0001-single-binary-core-thin-ecosystem-wrappers.md) 2026-12-29
   amendment.
+
+### 2026-12-29 — pip thin wrapper first-run binary download (issue #45)
+
+- The pip thin wrapper adds the same bounded, user-invoked network call site as
+  the npm wrapper: on first use for a package version and target (or when the
+  per-user cache entry is missing/corrupt) it downloads `SHA256SUMS` and the
+  matching release binary from the GitHub Release of the matching tag over
+  HTTPS (`github.com` redirecting to `objects.githubusercontent.com`), verifies
+  the SHA-256 checksum before caching or executing, and caches the verified
+  binary per user outside the working tree (shared layout with npm; ADR 0001
+  2026-12-29 pip amendment).
+- Requests send no prompt, repository, credential or telemetry data; only the
+  public release asset path is requested, which reveals the pinned version,
+  platform and architecture to GitHub as the download host. `pip install`
+  itself contacts PyPI (or the configured package index) to download the
+  package; the wrapper never contacts PyPI. Cache hits and offline-with-cache
+  runs use the verified cache without network; offline without a valid cache
+  fails closed. `python/README.md` and the README network call-site table
+  record this behaviour. The PyPI publish automation runs only in the release
+  workflow and is not part of wrapper runtime networking.
+- Evidence: issue #45; `python/`; [release-process.md](../release-process.md);
+  [ADR 0001](0001-single-binary-core-thin-ecosystem-wrappers.md) 2026-12-29
+  pip amendment; [ADR 0009](0009-product-versioning-and-release-process.md)
+  2026-12-29 PyPI amendment.

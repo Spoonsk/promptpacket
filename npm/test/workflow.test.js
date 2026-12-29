@@ -23,10 +23,20 @@ test('release workflow publishes npm from the release tag and manual dispatch on
     1,
     'NPM_TOKEN is referenced exactly once, via env',
   );
+  assert.equal(
+    (releaseWorkflow.match(/secrets\.PYPI_API_TOKEN/g) ?? []).length,
+    1,
+    'PYPI_API_TOKEN is referenced exactly once, via env',
+  );
   assert.match(releaseWorkflow, /NPM_TOKEN: \$\{\{ secrets\.NPM_TOKEN \}\}/);
+  assert.match(releaseWorkflow, /PYPI_API_TOKEN: \$\{\{ secrets\.PYPI_API_TOKEN \}\}/);
   assert.match(
     releaseWorkflow,
     /NPM_TRUSTED_PUBLISHING: \$\{\{ vars\.NPM_TRUSTED_PUBLISHING \}\}/,
+  );
+  assert.match(
+    releaseWorkflow,
+    /PYPI_TRUSTED_PUBLISHING: \$\{\{ vars\.PYPI_TRUSTED_PUBLISHING \}\}/,
   );
   assert.ok(!releaseWorkflow.includes('pull_request'), 'release workflow must never run on PRs');
   const secretLines = releaseWorkflow
@@ -36,7 +46,7 @@ test('release workflow publishes npm from the release tag and manual dispatch on
   for (const line of secretLines) {
     assert.match(
       line.trim(),
-      /^NPM_TOKEN: \$\{\{ secrets\.NPM_TOKEN \}\}$/,
+      /^(NPM_TOKEN: \$\{\{ secrets\.NPM_TOKEN \}\}|PYPI_API_TOKEN: \$\{\{ secrets\.PYPI_API_TOKEN \}\})$/,
       'secrets may only appear as an env value, never in run commands',
     );
   }
