@@ -141,6 +141,17 @@ setup in that job builds the synthetic fake test binary used by the wrapper
 forwarding e2e tests (if Go is absent locally, those tests skip and the unit
 tests still run).
 
+The `pypi-wrapper` CI job runs the pip thin-wrapper stdlib `unittest` suite
+(`python -m unittest discover -s tests` in `python/`, synthetic fake
+binaries/checksums plus injected HTTP/process seams, no network, no real
+secrets) on Ubuntu and Windows, installs `build`/`twine`, and runs
+`python scripts/publish.py --tag v0.2.0 --check-only` (stages, builds the
+sdist/wheel, verifies archive contents and metadata, and runs `twine check`
+with no PyPI call or credentials; issue #45). CI never references PyPI
+credentials and never publishes; the Go setup in that job builds the synthetic
+fake test binary used by the wrapper forwarding e2e tests (if Go is absent
+locally, those tests skip and the unit tests still run).
+
 **Live canary — not a required PR check.**
 
 - Fork PRs do not receive secrets, so a secret-using canary cannot run there;
@@ -176,11 +187,18 @@ gofmt -l .
 (cd npm && node --test)
 (cd npm && npm pack --dry-run)
 node npm/scripts/publish.mjs --tag v0.2.0 --check-only
+(cd python && python -m unittest discover -s tests -v)
+python -m pip install build twine   # for the local build/twine check (CI installs them)
+python python/scripts/publish.py --tag v0.2.0 --check-only
 ```
 
 The npm wrapper tests are offline and use synthetic fake binaries/checksums;
 the publish script's `--check-only` mode stages and packs the package locally
-without credentials or a registry call.
+without credentials or a registry call. The pip wrapper tests are likewise
+offline and stdlib-only, with synthetic fake binaries/checksums and injected
+HTTP/process seams; its publish script's `--check-only` mode stages, builds
+and `twine check`s sdist/wheel locally without credentials or a PyPI call
+(publish tooling needs Python >= 3.11 for `tomllib`).
 
 Python 3 is optional for local Go tests (`examples/` and `canary/` Python
 tests skip when no Python 3 is found); CI runners include Python 3 and run

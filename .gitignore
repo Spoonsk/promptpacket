@@ -7,3 +7,11 @@
 /dist/
 /promptpacket
 /promptpacket.exe
+
+# Python wrapper build/cache outputs.
+__pycache__/
+*.py[cod]
+.pytest_cache/
+/python/build/
+/python/dist/
+*.egg-info/

@@ -94,3 +94,56 @@ repo, including Python, Go, and .NET repos. That defeats the purpose.
 - Delivered in issue #44; details in [release-process.md](../release-process.md)
   and [`npm/README.md`](../../npm/README.md); network call site in the ADR 0008
   amendment.
+
+### 2026-12-29 — pip thin wrapper resolution strategy (issue #45)
+
+- The pip wrapper is a **single pure-Python package** (`python/`, package and
+  console script `promptpacket`) using only the Python standard library at
+  runtime (no third-party install dependencies, no install scripts or
+  post-install hooks). Per-platform wheels bundling one binary each and
+  install-time downloads were considered and rejected: a stdlib-only runtime
+  download mirrors the npm wrapper, keeps one package with one version/tag
+  source of truth and one auditable resolution path, and avoids publishing six
+  OS-specific wheels per release. The runtime requires Python >= 3.9; the
+  publish tooling (stdlib `tomllib`) runs on Python >= 3.11 (CI uses 3.14).
+- **Version parity and PEP 440:** the package version is the tag minus its
+  leading `v`. The checked-in `python/pyproject.toml` and
+  `python/promptpacket/_version.py` carry the development placeholder
+  `0.0.0.dev0`; the PyPI publish automation stamps the exact release
+  distribution version into a staging copy (no version-bump commit). PyPI
+  requires PEP 440 versions: a prerelease tag such as `v0.2.0-rc.1` publishes
+  under its PEP 440 canonical spelling (`0.2.0rc1`; install with
+  `pip install promptpacket==0.2.0rc1`), while the stamped wrapper still
+  requests the exact `v0.2.0-rc.1` release asset and verifies
+  `promptpacket v0.2.0-rc.1`. Pre-release spellings PEP 440 cannot represent
+  (for example `v0.2.0-foo.1`, `v0.2.0--rc.1`, numeric-only `v0.2.0-1`) fail
+  closed before build/upload. Stable versions are exact in both metadata and
+  tag.
+- **Resolution and verification:** on first use for a version and target
+  (linux/darwin/windows x amd64/arm64) the wrapper downloads the matching
+  `promptpacket_<tag>_<goos>_<goarch>[.exe]` asset and `SHA256SUMS` from the
+  GitHub Release of the matching tag, verifies the SHA-256 checksum before
+  caching or executing, and checks the binary's `--version` output. Malformed
+  or missing `SHA256SUMS`, checksum mismatch, version mismatch, unsupported
+  platform/architecture, download errors and offline-without-cache all fail
+  closed; a checksum-valid cache entry that fails version verification is
+  removed and fails closed (never executed). Downloads are bounded and atomic.
+- **Cache outside the working tree:** same per-user OS cache layout as the npm
+  wrapper (`$XDG_CACHE_HOME/promptpacket/bin-cache` or
+  `~/.cache/promptpacket/bin-cache`, `~/Library/Caches/promptpacket/bin-cache`,
+  `%LOCALAPPDATA%\promptpacket\bin-cache`), keyed by release tag and target,
+  with `PROMPTPACKET_BIN_CACHE_DIR` absolute override. Every run re-verifies
+  the cached binary against its cached checksum and `--version`; offline runs
+  use the verified cache and fail clearly when empty/corrupt. The shared layout
+  lets npm and pip wrappers reuse verified binaries per user.
+- **Thin pass-through:** forwards argv unchanged, inherits stdin/stdout/stderr,
+  forwards terminal signals (POSIX SIGINT/SIGTERM/SIGHUP/SIGQUIT; SIGINT/
+  SIGTERM on Windows) and returns the child exit code/signal status. It never
+  reimplements capture, redaction or any PromptPacket logic.
+- **`init` follow-up:** the wrapper works standalone and with manual exact pins
+  (`pip install promptpacket==<version>`); `init` ecosystem detection and
+  automatic wrapper/pin installation remain follow-up work (not in issue #45).
+- Delivered in issue #45; details in [release-process.md](../release-process.md)
+  and [`python/README.md`](../../python/README.md); network call site in the
+  ADR 0008 amendment; publish boundary in the ADR 0009 amendment; tests/CI in
+  the ADR 0012 amendment.
