@@ -37,6 +37,7 @@ model. PromptPacket keeps the prompts.
   - [Running the corpus report](#running-the-corpus-report)
   - [Custom redaction layers](#custom-redaction-layers)
   - [Testing a rules file](#testing-a-rules-file)
+  - [Regression-testing org/repo corpus cases](#regression-testing-orgrepo-corpus-cases)
 - [Git-notes transport](#git-notes-transport)
   - [Hooks](#hooks)
   - [Capture at hook time](#capture-at-hook-time)
@@ -97,7 +98,7 @@ hooks capture automatically at `commit-msg` time.
 | `redact` | Applies the capture-time redaction engine to stdin. |
 | `extract` | Reads the prompt log for a commit range. |
 | `review-table` | Renders the prompt/model table and explicit review states. |
-| `rules` | Validates and tests custom redaction rules files. |
+| `rules` | Validates and tests custom redaction rules files, and regression-tests org/repo-supplied synthetic corpus cases against the effective redaction stack. |
 | `hook` | Internal hook entry point the installed shims call. |
 
 ### Distribution status
@@ -226,7 +227,8 @@ diagnostics with safe reversible `--fix` repairs and live capture checks;
 `capture` reads hook-time OpenCode/Copilot sessions into the redacted pending
 spool; `backfill` reconstructs missing prompt-log notes for existing commits
 from local sessions; `redact` redacts stdin; `rules` validates/tests rules
-files; and `extract`, `review-table` and `hook` are implemented.
+files and runs synthetic corpus regression cases; and `extract`, `review-table`
+and `hook` are implemented.
 
 ### CI and release workflow
 
@@ -628,6 +630,30 @@ promptpacket rules test <rules-file> <samples-file> [--json]
   committed repo rules as sensitive in public repositories.
 - Format, org pin/fetch/credential behavior, fail-loud warnings and the
   sensitivity caution are documented in
+  [docs/redaction-rules.md](docs/redaction-rules.md).
+
+### Regression-testing org/repo corpus cases
+
+Use `promptpacket rules test --corpus` to run org/repo-supplied synthetic cases
+in the built-in corpus format against the effective redaction stack (built-in
+rules + repo rules + pinned org-rules cache + valid local debug override):
+
+```bash
+promptpacket rules test --corpus <dir-or-file> [--json]
+```
+
+- Exits `0` when the valid corpus has no secret-bearing misses; `1` on any
+  must-redact miss, malformed/unreadable corpus, or a configured redaction
+  layer not in force (`REPO`/`ORG`/`LOCAL REDACTION RULES ARE NOT IN FORCE`);
+  `2` on usage errors (including a missing or nonexistent corpus path). A
+  detected git work tree whose repository discovery fails also exits `1`.
+- Run inside a git work tree for repo/org layers; outside a work tree built-in
+  rules plus the valid `PROMPTPACKET_RULES_FILE` override run. Use
+  `--corpus=<path>` for paths starting with `-`.
+- Near-miss `acceptableLoss` over-redaction is reported but never fails.
+- Output is value-free (case ids, categories, placeholder types/counts only);
+  cases are synthetic-only and org cases belong in the same private place as
+  org rules. Details, format, example case file and exit codes:
   [docs/redaction-rules.md](docs/redaction-rules.md).
 
 ## Git-notes transport

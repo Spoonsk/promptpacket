@@ -965,3 +965,40 @@ func TestFetchOrgRulesViaLocalGitFixture(t *testing.T) {
 		t.Errorf("credential pointer error = %v, want value-free validation error", err)
 	}
 }
+
+func TestLoadLocalOverrideIndependentOfRepo(t *testing.T) {
+	validRule := `{"schemaVersion":"` + redaction.RulesSchemaVersion + `","rules":[{"id":"local-probe","pattern":"local-probe-[a-z]+","type":"credential"}]}`
+
+	t.Setenv(EnvRulesFile, "")
+	if set, warnings := LoadLocalOverride(); set != nil || len(warnings) != 0 {
+		t.Errorf("unset %s = set %v warnings %v, want silent nil", EnvRulesFile, set, warnings)
+	}
+
+	validPath := writeRepoFile(t, t.TempDir(), "local-rules.json", validRule)
+	t.Setenv(EnvRulesFile, validPath)
+	set, warnings := LoadLocalOverride()
+	if set == nil || len(warnings) != 1 || !strings.Contains(warnings[0], "LOCAL REDACTION RULES ADVISORY") || !strings.Contains(warnings[0], "local-probe") {
+		t.Fatalf("valid local override = set %v warnings %v, want rule set with advisory warning", set, warnings)
+	}
+	res, err := redaction.RedactWithRules("synthetic local-probe-aaaa", set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(res.Text, "local-probe-aaaa") || !strings.Contains(res.Text, "[REDACTED:credential]") {
+		t.Errorf("local override did not redact: %q", res.Text)
+	}
+
+	marker := "MARKER_MISSING_LOCAL_OVERRIDE_PATH"
+	t.Setenv(EnvRulesFile, filepath.Join(t.TempDir(), marker+".json"))
+	set, warnings = LoadLocalOverride()
+	if set != nil || len(warnings) == 0 {
+		t.Fatalf("missing local override = set %v warnings %v, want loud warning and nil set", set, warnings)
+	}
+	joined := strings.Join(warnings, "\n")
+	if !strings.Contains(joined, "LOCAL REDACTION RULES ARE NOT IN FORCE") || !strings.Contains(joined, EnvRulesFile) {
+		t.Errorf("missing local override warning missing banner: %v", warnings)
+	}
+	if strings.Contains(joined, marker) {
+		t.Errorf("missing local override warning leaked path marker: %v", warnings)
+	}
+}

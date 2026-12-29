@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -25,6 +26,7 @@ import (
 	"github.com/Spoonsk/promptpacket/internal/gitutil"
 	"github.com/Spoonsk/promptpacket/internal/logschema"
 	"github.com/Spoonsk/promptpacket/internal/redaction"
+	"github.com/Spoonsk/promptpacket/internal/redaction/corpus"
 	"github.com/Spoonsk/promptpacket/internal/reviewtable"
 	"github.com/Spoonsk/promptpacket/internal/rulelayers"
 	"github.com/Spoonsk/promptpacket/internal/setup"
@@ -400,13 +402,14 @@ Review details: docs/review.md`,
 	},
 	{
 		name:        "rules",
-		summary:     "Validate and test custom redaction rules files against sample prompts",
+		summary:     "Validate and test custom redaction rules files and regression-test synthetic corpus cases",
 		docs:        "docs/redaction-rules.md",
 		implemented: true,
-		help: `promptpacket rules — validate and test custom redaction rules files
+		help: `promptpacket rules — validate, test and regression-test custom redaction rules
 
 Usage:
   promptpacket rules test <rules-file> <samples-file> [--json]
+  promptpacket rules test --corpus <dir-or-file> [--json]
 
 Custom redaction layers are additive on top of the always-on built-in rules
 (docs/redaction-rules.md). A rules file is strict JSON with schemaVersion
@@ -414,13 +417,42 @@ Custom redaction layers are additive on top of the always-on built-in rules
 (JSON only, declarative regexps, no code execution). Rule ids are diagnostic
 only and never rendered into placeholders.
 
-"rules test" parses and validates the supplied rules file, then applies the
-built-in rules plus only that file (repo/org layers and the local
-PROMPTPACKET_RULES_FILE override are not auto-loaded) to each sample prompt.
-The samples file is one prompt per line (CR stripped, blank lines skipped).
-Output is value-free: per-sample placeholder type counts and per-rule matched
-ids/counts, plus flags for rules that matched every sample or no sample. Raw
-sample prompt text is never echoed.
+Single-file mode: "rules test <rules-file> <samples-file>" parses and validates
+the supplied rules file, then applies the built-in rules plus only that file
+(repo/org layers and the local PROMPTPACKET_RULES_FILE override are not
+auto-loaded) to each sample prompt. The samples file is one prompt per line
+(CR stripped, blank lines skipped). Output is value-free: per-sample placeholder
+type counts and per-rule matched ids/counts, plus flags for rules that matched
+every sample or no sample. Raw sample prompt text is never echoed.
+
+Corpus regression mode: "rules test --corpus <dir-or-file>" loads synthetic
+corpus case file(s) in the built-in corpus format (one JSON file or every
+direct *.json file in a directory, non-recursive; strict decoding,
+duplicate/unknown/rejected fields, trailing data and validation errors fail
+loud naming the file and case). Every case runs against the effective redaction
+stack: always-on built-in rules; inside a git work tree, committed
+.promptpacket-rules.json, the pinned orgRules cache, and a valid local
+PROMPTPACKET_RULES_FILE override (caches read only; no network fetch). If a git
+work tree is detected but repository discovery fails, the command fails loud
+value-free instead of silently testing built-ins; outside any work tree,
+built-in rules plus the valid local PROMPTPACKET_RULES_FILE override (not
+repo-scoped) run; an invalid/unreadable local override fails loud everywhere.
+Use --corpus=<path> for a path starting with '-'; the space-separated form
+treats a leading-dash token as a missing path (exit 2).
+
+The corpus exits non-zero on any secret-bearing must-redact miss (case id,
+category, placeholder types/counts and synthetic-value survival counts only).
+Near-miss acceptable-loss over-redaction is reported but is not a failure; a
+passing corpus exits 0. A configured layer that is not in force (invalid repo
+rules, missing/stale/digest-mismatched/invalid org rules cache when orgRules is
+declared, or an invalid/unreadable local override) fails loud non-zero naming
+the layer-not-in-force condition (REPO REDACTION RULES ARE NOT IN FORCE,
+ORG REDACTION RULES ARE NOT IN FORCE, or LOCAL REDACTION RULES ARE NOT IN
+FORCE) instead of testing a weaker stack. Corpus
+mode output is value-free in human, JSON and error form: case ids, categories,
+placeholder types and counts only — never prompt text, secret values, rule
+patterns or untrusted field values. Cases are synthetic-only; never commit a
+real secret, even a dead one.
 
 Validation rejects unknown fields, duplicate JSON object keys at any nesting
 level, wrong/missing schemaVersion, missing/null rules array,
@@ -430,11 +462,19 @@ files/rules and patterns that match every fixed validation probe
 (match-everything error). Patterns that match no probe are accepted with a
 match-nothing advisory warning.
 
-Exit codes: 0 valid rules and samples evaluated (including match-nothing
-advisory flags), 1 invalid rules file or unreadable/empty sample input, 2
-usage errors.
+Exit codes: 0 valid rules and samples evaluated (single-file mode, including
+match-nothing advisory flags), or corpus evaluated with no secret-bearing
+misses; 1 invalid rules file, unreadable/empty sample input, malformed or
+unreadable corpus, redaction engine error, any secret-bearing corpus miss, or a
+configured redaction layer not in force (or work tree detected with failed git
+discovery); 2 usage errors (missing/invalid flags or arguments, --corpus
+without a path, --corpus path that does not exist, or --corpus combined with
+positional arguments). Single-file mode keeps its existing mapping (missing
+rules or samples input is exit 1); in corpus mode a missing or nonexistent
+--corpus path is a usage error (exit 2) while an inaccessible/malformed corpus
+is exit 1.
 
-Rules file format and layering: docs/redaction-rules.md`,
+Rules file format, layering and corpus regression cases: docs/redaction-rules.md`,
 	},
 	{
 		name:        "hook",
@@ -1545,6 +1585,11 @@ type rulesTestReport struct {
 func runRulesTest(args []string, stdout, stderr io.Writer) int {
 	var positional []string
 	jsonOutput := false
+	corpusMode := false
+	corpusPath := ""
+	usageHint := func() {
+		fmt.Fprintf(stderr, "Run %q for usage.\n", binaryName+" rules --help")
+	}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch {
@@ -1554,6 +1599,31 @@ func runRulesTest(args []string, stdout, stderr io.Writer) int {
 			return 0
 		case arg == "--json":
 			jsonOutput = true
+		case arg == "--corpus":
+			if corpusMode {
+				fmt.Fprintf(stderr, "%s rules test: --corpus may be specified only once\n", binaryName)
+				return 2
+			}
+			if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" || strings.HasPrefix(args[i+1], "-") {
+				fmt.Fprintf(stderr, "%s rules test: --corpus requires a <dir-or-file> path\n", binaryName)
+				usageHint()
+				return 2
+			}
+			corpusPath = args[i+1]
+			i++
+			corpusMode = true
+		case strings.HasPrefix(arg, "--corpus="):
+			if corpusMode {
+				fmt.Fprintf(stderr, "%s rules test: --corpus may be specified only once\n", binaryName)
+				return 2
+			}
+			corpusPath = strings.TrimPrefix(arg, "--corpus=")
+			if strings.TrimSpace(corpusPath) == "" {
+				fmt.Fprintf(stderr, "%s rules test: --corpus requires a <dir-or-file> path\n", binaryName)
+				usageHint()
+				return 2
+			}
+			corpusMode = true
 		case arg == "--":
 			positional = append(positional, args[i+1:]...)
 			i = len(args)
@@ -1563,6 +1633,9 @@ func runRulesTest(args []string, stdout, stderr io.Writer) int {
 		default:
 			positional = append(positional, arg)
 		}
+	}
+	if corpusMode {
+		return runRulesTestCorpus(corpusPath, jsonOutput, positional, stdout, stderr)
 	}
 	if len(positional) < 2 {
 		fmt.Fprintf(stderr, "%s rules test: requires <rules-file> and <samples-file>\nRun %q for usage.\n", binaryName, binaryName+" rules --help")
@@ -1694,6 +1767,361 @@ func runRulesTest(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	return 0
+}
+
+type rulesTestCorpusCategory struct {
+	Category string `json:"category"`
+	Total    int    `json:"total"`
+	Caught   int    `json:"caught"`
+}
+
+type rulesTestCorpusNearCategory struct {
+	Category     string `json:"category"`
+	Total        int    `json:"total"`
+	OverRedacted int    `json:"overRedacted"`
+}
+
+type rulesTestCorpusMiss struct {
+	CaseID                   string         `json:"caseId"`
+	Category                 string         `json:"category"`
+	Expected                 map[string]int `json:"expected"`
+	Actual                   map[string]int `json:"actual"`
+	Missing                  map[string]int `json:"missing"`
+	Extra                    map[string]int `json:"extra"`
+	SurvivedSyntheticSecrets int            `json:"survivedSyntheticSecrets"`
+}
+
+type rulesTestCorpusNearDetail struct {
+	CaseID       string         `json:"caseId"`
+	Category     string         `json:"category"`
+	OverRedacted bool           `json:"overRedacted"`
+	Placeholders map[string]int `json:"placeholders"`
+}
+
+type rulesTestCorpusReport struct {
+	SchemaVersion      string                        `json:"schemaVersion"`
+	Passed             bool                          `json:"passed"`
+	SecretCases        int                           `json:"secretCases"`
+	NearMissCases      int                           `json:"nearMissCases"`
+	Categories         []rulesTestCorpusCategory     `json:"categories"`
+	NearMissCategories []rulesTestCorpusNearCategory `json:"nearMissCategories"`
+	Misses             []rulesTestCorpusMiss         `json:"misses"`
+	NearMissDetails    []rulesTestCorpusNearDetail   `json:"nearMissDetails"`
+	Warnings           []string                      `json:"warnings,omitempty"`
+}
+
+func isRedactionLayerNotInForceWarning(warning string) bool {
+	return strings.HasPrefix(warning, "REPO REDACTION RULES ARE NOT IN FORCE:") ||
+		strings.HasPrefix(warning, "ORG REDACTION RULES ARE NOT IN FORCE:") ||
+		strings.HasPrefix(warning, "LOCAL REDACTION RULES ARE NOT IN FORCE:")
+}
+
+// insideRepoWorkTree reports whether the current directory is inside a git
+// work tree (or explicitly pointed at a repository via GIT_DIR/GIT_WORK_TREE)
+// without depending on the git executable. It walks parent directories for a
+// .git directory or file (the marker used by normal clones and linked
+// worktrees) so a failed git discovery inside a repository cannot be mistaken
+// for "not a repository" and silently drop repo/org layers.
+func insideRepoWorkTree() bool {
+	if strings.TrimSpace(os.Getenv("GIT_DIR")) != "" || strings.TrimSpace(os.Getenv("GIT_WORK_TREE")) != "" {
+		return true
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return false
+	}
+	return insideRepoWorkTreeAt(cwd)
+}
+
+func insideRepoWorkTreeAt(dir string) bool {
+	dir = filepath.Clean(dir)
+	for {
+		if hasGitWorkTreeMarker(dir) {
+			return true
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false
+		}
+		dir = parent
+	}
+}
+
+// hasGitWorkTreeMarker reports whether dir carries a real .git work tree
+// marker: a .git directory containing at least one standard git-dir entry
+// (HEAD/config/objects/refs/...), or a .git file holding a gitdir: pointer
+// (linked worktree/submodule). It ignores an unrelated empty/odd directory
+// named .git while staying conservative (treating an unreadable .git dir as a
+// marker) so a failed discovery inside a real repository still fails loud.
+func hasGitWorkTreeMarker(dir string) bool {
+	marker := filepath.Join(dir, ".git")
+	info, err := os.Stat(marker)
+	if err != nil {
+		return false
+	}
+	if !info.IsDir() {
+		data, err := os.ReadFile(marker)
+		if err != nil {
+			return false
+		}
+		return strings.HasPrefix(strings.TrimSpace(string(data)), "gitdir:")
+	}
+	entries, err := os.ReadDir(marker)
+	if err != nil {
+		return true
+	}
+	for _, entry := range entries {
+		switch strings.ToUpper(entry.Name()) {
+		case "HEAD", "CONFIG", "OBJECTS", "REFS", "HOOKS", "INDEX", "PACKED-REFS", "LOGS", "COMMONDIR":
+			return true
+		}
+	}
+	return false
+}
+
+func rulesCorpusCountsText(counts map[string]int) string {
+	if len(counts) == 0 {
+		return "none"
+	}
+	keys := make([]string, 0, len(counts))
+	for k := range counts {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, k+"="+fmt.Sprintf("%d", counts[k]))
+	}
+	return strings.Join(parts, ", ")
+}
+
+func rulesCorpusPercent(part, total int) string {
+	if total == 0 {
+		return "n/a"
+	}
+	return fmt.Sprintf("%.1f%%", float64(part)/float64(total)*100)
+}
+
+func runRulesTestCorpus(corpusPath string, jsonOutput bool, positional []string, stdout, stderr io.Writer) int {
+	if len(positional) > 0 {
+		fmt.Fprintf(stderr, "%s rules test: --corpus cannot be combined with positional arguments\n", binaryName)
+		return 2
+	}
+	if _, err := os.Stat(corpusPath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			// A path that does not exist is a usage error (missing corpus path).
+			fmt.Fprintf(stderr, "%s rules test: corpus path does not exist\n", binaryName)
+			return 2
+		}
+		fmt.Fprintf(stderr, "%s rules test: corpus path could not be read (inaccessible)\n", binaryName)
+		return 1
+	}
+
+	// Effective stack: built-in rules always run. Inside a git work tree,
+	// rulelayers.LoadForRepo adds committed repo rules, the pinned org cache
+	// (cache only, never a network fetch) and the local debug override. If a
+	// work tree is detected but git discovery fails, fail loud rather than
+	// silently testing built-ins without the repo/org layers. Outside any work
+	// tree, built-ins plus the valid local debug override run (the override is
+	// not repo-scoped).
+	var ruleSets []*redaction.RuleSet
+	var layerWarnings []string
+	repo, discoverErr := gitutil.Discover("")
+	if discoverErr != nil {
+		if insideRepoWorkTree() {
+			fmt.Fprintf(stderr, "%s rules test: corpus regression test cannot run: a git work tree was detected but repository discovery failed, so committed repo rules and org rules cannot be verified in force (ensure git is available and the repository is accessible)\n", binaryName)
+			return 1
+		}
+		if envSet, envWarnings := rulelayers.LoadLocalOverride(); envSet != nil || len(envWarnings) > 0 {
+			if envSet != nil {
+				ruleSets = append(ruleSets, envSet)
+			}
+			layerWarnings = append(layerWarnings, envWarnings...)
+		}
+	} else {
+		loaded := rulelayers.LoadForRepo(repo)
+		ruleSets = loaded.RuleSets
+		layerWarnings = loaded.Warnings
+	}
+
+	// A configured layer that is not in force must never silently weaken the
+	// stack this regression gate claims to test.
+	notInForce := make([]string, 0)
+	for _, w := range layerWarnings {
+		if isRedactionLayerNotInForceWarning(w) {
+			notInForce = append(notInForce, w)
+		}
+	}
+	if len(notInForce) > 0 {
+		fmt.Fprintf(stderr, "%s rules test: corpus regression test cannot run because a required redaction layer is not in force:\n", binaryName)
+		for _, w := range notInForce {
+			fmt.Fprintf(stderr, "  - %s\n", w)
+		}
+		return 1
+	}
+
+	cases, err := corpus.LoadPath(corpusPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "%s rules test: corpus could not be loaded: %v\n", binaryName, err)
+		return 1
+	}
+	redact := func(in string) (redaction.Result, error) {
+		if len(ruleSets) == 0 {
+			return redaction.Redact(in)
+		}
+		return redaction.RedactWithRules(in, ruleSets...)
+	}
+	report, err := corpus.Evaluate(cases, redact)
+	if err != nil {
+		fmt.Fprintf(stderr, "%s rules test: %v\n", binaryName, err)
+		return 1
+	}
+
+	rep := rulesTestCorpusReport{
+		SchemaVersion:      "promptpacket-rules-test-corpus/0.1",
+		Passed:             len(report.Misses) == 0,
+		SecretCases:        report.SecretCases,
+		NearMissCases:      report.NearMissCases,
+		Categories:         make([]rulesTestCorpusCategory, 0, len(report.Categories)),
+		NearMissCategories: make([]rulesTestCorpusNearCategory, 0, len(report.NearMissCategories)),
+		Misses:             make([]rulesTestCorpusMiss, 0, len(report.Misses)),
+		NearMissDetails:    make([]rulesTestCorpusNearDetail, 0, len(report.NearMissDetails)),
+		Warnings:           layerWarnings,
+	}
+	for _, c := range report.Categories {
+		rep.Categories = append(rep.Categories, rulesTestCorpusCategory{Category: c.Category, Total: c.Total, Caught: c.Caught})
+	}
+	for _, c := range report.NearMissCategories {
+		rep.NearMissCategories = append(rep.NearMissCategories, rulesTestCorpusNearCategory{Category: c.Category, Total: c.Total, OverRedacted: c.OverRedacted})
+	}
+	for _, m := range report.Misses {
+		rep.Misses = append(rep.Misses, rulesTestCorpusMiss{
+			CaseID:                   m.CaseID,
+			Category:                 m.Category,
+			Expected:                 m.Expected,
+			Actual:                   m.Actual,
+			Missing:                  m.Missing,
+			Extra:                    m.Extra,
+			SurvivedSyntheticSecrets: m.SurvivedSyntheticSecrets,
+		})
+	}
+	for _, d := range report.NearMissDetails {
+		rep.NearMissDetails = append(rep.NearMissDetails, rulesTestCorpusNearDetail{
+			CaseID:       d.CaseID,
+			Category:     d.Category,
+			OverRedacted: d.OverRedacted,
+			Placeholders: d.Types,
+		})
+	}
+
+	exitCode := 0
+	if !rep.Passed {
+		exitCode = 1
+	}
+
+	if jsonOutput {
+		enc := json.NewEncoder(stdout)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(rep); err != nil {
+			fmt.Fprintf(stderr, "%s rules test: failed to write output: %v\n", binaryName, err)
+			return 1
+		}
+		return exitCode
+	}
+
+	if err := writeRulesTestCorpusText(stdout, rep); err != nil {
+		fmt.Fprintf(stderr, "%s rules test: failed to write output: %v\n", binaryName, err)
+		return 1
+	}
+	return exitCode
+}
+
+func writeRulesTestCorpusText(w io.Writer, rep rulesTestCorpusReport) error {
+	var b strings.Builder
+	result := "PASS"
+	if !rep.Passed {
+		result = "FAIL"
+	}
+	fmt.Fprintln(&b, "promptpacket rules test (corpus regression)")
+	fmt.Fprintln(&b, "")
+	fmt.Fprintf(&b, "Result: %s — %d secret-bearing case(s) in %d categories, %d near-miss case(s), %d must-redact miss(es)\n",
+		result, rep.SecretCases, len(rep.Categories), rep.NearMissCases, len(rep.Misses))
+	fmt.Fprintln(&b, "")
+
+	catWidth := len("CATEGORY")
+	for _, c := range rep.Categories {
+		if len(c.Category) > catWidth {
+			catWidth = len(c.Category)
+		}
+	}
+	for _, c := range rep.NearMissCategories {
+		if len(c.Category) > catWidth {
+			catWidth = len(c.Category)
+		}
+	}
+
+	fmt.Fprintln(&b, "Secret-bearing categories:")
+	fmt.Fprintf(&b, "  %-*s  %8s  %6s  %10s\n", catWidth, "CATEGORY", "CAUGHT", "CASES", "CATCH RATE")
+	caughtTotal, secretTotal := 0, 0
+	for _, c := range rep.Categories {
+		fmt.Fprintf(&b, "  %-*s  %8d  %6d  %10s\n", catWidth, c.Category, c.Caught, c.Total, rulesCorpusPercent(c.Caught, c.Total))
+		caughtTotal += c.Caught
+		secretTotal += c.Total
+	}
+	fmt.Fprintf(&b, "  %-*s  %8d  %6d  %10s\n", catWidth, "TOTAL", caughtTotal, secretTotal, rulesCorpusPercent(caughtTotal, secretTotal))
+	fmt.Fprintln(&b, "")
+
+	fmt.Fprintln(&b, "Near-miss acceptable-loss cases (over-redaction is reported, not a failure):")
+	fmt.Fprintf(&b, "  %-*s  %14s  %6s  %9s\n", catWidth, "CATEGORY", "OVER-REDACTED", "CASES", "OVER-RATE")
+	overTotal, nmTotal := 0, 0
+	for _, c := range rep.NearMissCategories {
+		fmt.Fprintf(&b, "  %-*s  %14d  %6d  %9s\n", catWidth, c.Category, c.OverRedacted, c.Total, rulesCorpusPercent(c.OverRedacted, c.Total))
+		overTotal += c.OverRedacted
+		nmTotal += c.Total
+	}
+	fmt.Fprintf(&b, "  %-*s  %14d  %6d  %9s\n", catWidth, "TOTAL", overTotal, nmTotal, rulesCorpusPercent(overTotal, nmTotal))
+	fmt.Fprintln(&b, "")
+
+	fmt.Fprintf(&b, "Misses (must-redact failures): %d\n", len(rep.Misses))
+	if len(rep.Misses) == 0 {
+		fmt.Fprintln(&b, "  (none)")
+	}
+	for _, m := range rep.Misses {
+		fmt.Fprintf(&b, "  [MISS] %s [%s] expected {%s}; actual {%s}; missing {%s}; extra {%s}; survived synthetic values=%d\n",
+			m.CaseID, m.Category, rulesCorpusCountsText(m.Expected), rulesCorpusCountsText(m.Actual),
+			rulesCorpusCountsText(m.Missing), rulesCorpusCountsText(m.Extra), m.SurvivedSyntheticSecrets)
+	}
+	fmt.Fprintln(&b, "")
+
+	fmt.Fprintln(&b, "Near-miss detail:")
+	if len(rep.NearMissDetails) == 0 {
+		fmt.Fprintln(&b, "  (none)")
+	}
+	for _, d := range rep.NearMissDetails {
+		if d.OverRedacted {
+			fmt.Fprintf(&b, "  [OVER] %s [%s] over-redacted (%s) — acceptable loss\n", d.CaseID, d.Category, rulesCorpusCountsText(d.Placeholders))
+		} else {
+			fmt.Fprintf(&b, "  [OK]   %s [%s] untouched\n", d.CaseID, d.Category)
+		}
+	}
+
+	if len(rep.Warnings) > 0 {
+		fmt.Fprintln(&b, "")
+		fmt.Fprintln(&b, "Layer warnings:")
+		for _, warning := range rep.Warnings {
+			fmt.Fprintf(&b, "  - %s\n", warning)
+		}
+	}
+
+	fmt.Fprintln(&b, "")
+	fmt.Fprintln(&b, "Notes:")
+	fmt.Fprintln(&b, "  - This report lists case ids, categories and placeholder types/counts only; it never prints prompt text, secret values or rule patterns.")
+	fmt.Fprintln(&b, "  - Any secret-bearing must-redact miss exits non-zero so CI can gate on this corpus.")
+	fmt.Fprintln(&b, "  - Near-miss over-redaction is acceptable loss and never fails the command.")
+
+	_, err := io.WriteString(w, b.String())
+	return err
 }
 
 func parseRuleSamples(data []byte) []string {

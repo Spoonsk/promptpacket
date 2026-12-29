@@ -1,0 +1,27 @@
+{
+  "cases": [
+    {
+      "id": "org/acme-token/example-case",
+      "category": "org/acme-token",
+      "description": "Synthetic shape that only an org or repo rule (for example ACME_[A-Za-z0-9]{16,} as token) redacts.",
+      "prompt": "Synthetic example: use ACME_FAKEFAKEFAKEFAKEFAKE for the internal call.",
+      "expectedPlaceholders": { "token": 1 },
+      "syntheticSecrets": ["ACME_FAKEFAKEFAKEFAKEFAKE"]
+    },
+    {
+      "id": "api-keys/example-case",
+      "category": "api-keys/example",
+      "description": "Built-in provider api-key shape included so the corpus exercises the full effective stack.",
+      "prompt": "Synthetic example API call using sk-CORPUSfakekey000000000000000000000000 for the demo.",
+      "expectedPlaceholders": { "api-key": 1 },
+      "syntheticSecrets": ["sk-CORPUSfakekey000000000000000000000000"]
+    },
+    {
+      "id": "near-misses/uuid/example-case",
+      "category": "near-misses/uuid",
+      "description": "Synthetic near-miss; over-redaction is acceptable loss and never fails this corpus.",
+      "prompt": "Example request id 3f2a9c4e-7b1d-4e8a-9c2f-6a0d1e3b5c7f is public synthetic data.",
+      "acceptableLoss": true
+    }
+  ]
+}
