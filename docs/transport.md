@@ -1262,7 +1262,9 @@ PR description.
 
 `promptpacket extract` output feeds `promptpacket review-table <range>`,
 which renders the prompt/model table and explicit log/criteria/verdict states
-deterministically from the same extractor data; see [review.md](review.md).
+deterministically from the same extractor data (`--table-only` renders the
+table/log state without criteria/findings/verdict sections for the PR pipeline
+comments); see [review.md](review.md).
 
 ## Hook entry point
 

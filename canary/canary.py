@@ -1038,12 +1038,13 @@ def verify_pr_comment(body, org_expected):
         "Log state: **present**",
         CONVERSATION_LABEL,
         MODEL_LABEL,
-        "Acceptance criteria: **missing**",
-        "No verdict",
     ]
     for want in required:
         if want not in body:
             raise CanaryError("PR comment assertion failed: missing required content %r" % want)
+    for unwanted in ("Acceptance criteria", "## Findings", "## Verdict", "No verdict"):
+        if unwanted in body:
+            raise CanaryError("PR comment assertion failed: table-only comment contains %r" % unwanted)
     if org_expected:
         # Markdown rendering escapes table-cell brackets, so accept the raw
         # placeholder or its escaped rendered form (\[REDACTED:token\]).

@@ -101,6 +101,11 @@ type Input struct {
 	Criteria       string // externally supplied; never read from the log
 	CriteriaSource string
 	Verdict        string // canonical verdict, optional; requires criteria + present log
+	// TableOnly renders only the log state and prompt/model table (plus
+	// warnings). Acceptance criteria, findings and verdict sections are left
+	// out so a PR pipeline comment is table-only; the interactive review adds
+	// those separately.
+	TableOnly bool
 }
 
 // Result is the structured report plus its markdown rendering.
@@ -117,6 +122,9 @@ func Render(in Input) (Result, error) {
 	}
 	criteria := strings.TrimSpace(in.Criteria)
 	hasCriteria := criteria != ""
+	if in.TableOnly && (hasCriteria || strings.TrimSpace(in.Verdict) != "") {
+		return Result{}, errors.New("table-only output cannot be combined with acceptance criteria or a verdict")
+	}
 
 	verdict := ""
 	if in.Verdict != "" {
@@ -223,7 +231,7 @@ func Render(in Input) (Result, error) {
 		report.VerdictState = VerdictPending
 	}
 
-	md := renderMarkdown(report, criteria, hasCriteria)
+	md := renderMarkdown(report, criteria, hasCriteria, in.TableOnly)
 	return Result{Report: report, Markdown: md}, nil
 }
 
@@ -397,7 +405,7 @@ func shortSHAs(shas []string) string {
 	return strings.Join(out, ", ")
 }
 
-func renderMarkdown(report Report, criteria string, hasCriteria bool) string {
+func renderMarkdown(report Report, criteria string, hasCriteria bool, tableOnly bool) string {
 	var b strings.Builder
 	b.WriteString("# promptpacket review table\n\n")
 	fmt.Fprintf(&b, "Range: %s\n", quoteData(report.Range))
@@ -467,6 +475,9 @@ func renderMarkdown(report Report, criteria string, hasCriteria bool) string {
 		for _, w := range report.Warnings {
 			b.WriteString("- " + escapeCell(w) + "\n")
 		}
+	}
+	if tableOnly {
+		return b.String()
 	}
 
 	b.WriteString("\n## Acceptance criteria\n\n")

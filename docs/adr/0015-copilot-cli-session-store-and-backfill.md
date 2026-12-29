@@ -1,6 +1,6 @@
 # ADR 0015: Copilot CLI session-store capture and git-notes backfill
 
-Status: Accepted (2026-12-28)
+Status: Accepted (2026-12-28); amended (2026-12-28)
 
 ## Context
 
@@ -29,7 +29,9 @@ cannot attach to the already-created commits).
   storage), `entryId` `turn-<turnIndex>`, sequence `turnIndex + 1`, turn
   timestamp, model and `reasoningEffort` from `assistant_usage_events`, and
   per-turn file evidence from `session_files`. It never reads assistant
-  response text and keeps per-conversation cursors in the existing opaque
+  response text (`turns.assistant_response`); optional `reasoningTail` comes
+  from the sibling `session-state/<session-id>/events.jsonl` as amended
+  below. It keeps per-conversation cursors in the existing opaque
   `capture-watermark.json` (`cursor.store = "copilotcli"`,
   `lastTurnIndex`). A local per-clone git config key
   `promptpacket.copilotcliUserDataDir` (optional `copilotcli:` prefix,
@@ -59,9 +61,10 @@ cannot attach to the already-created commits).
 - **Backfill is honest about fidelity.** It uses current redaction rules,
   turn-record timestamps (Copilot CLI `turns.timestamp` is turn completion
   time), reflog-at-backfill-time branch attribution, and the subset of
-  optional fields available in the session store (no reasoning tail/token
-  usage/outcomes). It is a repair path, not a substitute for live hook-time
-  capture; the full matrix lives in [backfill.md](../backfill.md).
+  optional fields available in the session store plus the sibling session
+  events (reasoning tail when available; no token usage/outcomes). It is a
+  repair path, not a substitute for live hook-time capture; the full matrix
+  lives in [backfill.md](../backfill.md).
 - **No schema or redaction-floor change.** Entries remain
   `promptpacket-log/0.2`; built-in redaction remains immutable and
   redaction-before-storage remains mandatory for both capture and backfill.
@@ -83,6 +86,28 @@ cannot attach to the already-created commits).
 - Backfill can recover proactively from future capture gaps only when the
   harness storage format is readable by the installed provider; a new format
   still requires provider support first.
+
+## Amendments
+
+### 2026-12-28 — Copilot CLI reasoning tail from session-state events
+
+- The Copilot CLI source also reads `<store-dir>/session-state/<session-id>/events.jsonl`
+  read-only when present (local paths only, 64 MiB cap, session id must be a
+  single safe path segment), extracting only decoded
+  `assistant.message.reasoningText`. `user.message` events delimit turns in
+  session-store turn order; the per-assistant-step `turnId` resets for each
+  user message and is not the store `turn_index`. Only turns after the capture
+  cursor are read; raw text is passed in memory to the existing capture mapper,
+  which redacts it and truncates to `reasoningTailLength` (redact-then-truncate;
+  raw/full reasoning is never stored).
+- Encrypted/opaque reasoning (`reasoningOpaque`) is ignored. Session-store
+  `turns.assistant_response` is the final assistant answer, not reasoning, and
+  is never substituted as a reasoning tail. A missing events file simply omits
+  the optional tail; unreadable/oversized files warn value-free. Backfill uses
+  the same capture scan, so rebuilt notes include the redacted tail when the
+  local session-state events exist. Evidence: `internal/capture/copilot_events.go`,
+  `internal/capture/copilot_store.go`, `internal/capture/copilot_store_test.go`;
+  details in [backfill.md](../backfill.md) and [configuration.md](../configuration.md).
 
 ## Decision record
 

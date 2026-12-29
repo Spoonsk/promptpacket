@@ -1,6 +1,6 @@
 # ADR 0006: Advisory review model, prompt-injection safety and skill/pipeline split
 
-Status: Accepted (2026-12-28)
+Status: Accepted (2026-12-28); amended (2026-12-28)
 
 ## Context
 
@@ -105,6 +105,24 @@ states, exit codes, skill behavior and example helper behavior live in
   binary and document prerequisites/limitations (including fork PR tokens).
 - The skill is advisory and deterministic-inputs-only; a specialized
   orchestration-aware skill is future work.
+
+### Pipeline comment is table-only (amended 2026-12-28)
+
+- The deterministic PR pipeline comment is **table-only**:
+  `promptpacket review-table --table-only <range>` renders only the log state
+  and prompt/model table (plus warnings and the existing missing/empty-log
+  notices from the helper). It omits the `Acceptance criteria`, `Findings` and
+  `Verdict` sections so the pipeline comment does not read as an incomplete
+  review when criteria/verdict are simply the next interactive step.
+- Acceptance criteria, findings (including prompt-injection and
+  sensitive-information checks) and the advisory triage verdict remain part of
+  the interactive review skill output (default full `review-table` output with
+  external criteria/verdict only). A human or agent posts that review
+  separately; no forge write-back mechanism is added now. Pipelines still never
+  invent criteria or verdicts, and no criteria = no verdict still holds for the
+  interactive review. `--table-only` cannot be combined with criteria, verdict
+  or `--json` (usage error exit 2). Detail in [review.md](../review.md) and
+  [examples/README.md](../../examples/README.md).
 
 ## Consequences
 

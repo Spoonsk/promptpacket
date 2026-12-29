@@ -106,10 +106,10 @@ jobs:
 
           # extract reports log state (present | empty | missing) as deterministic JSON.
           "$bin" extract "$PR_RANGE" > "$work/extract.json"
-          # review-table reads the same log. No acceptance criteria or verdict
-          # flags are passed: pipelines never invent criteria and the review is
-          # advisory only. Findings identify type/location and never quote secrets.
-          "$bin" review-table "$PR_RANGE" > "$work/body.md"
+          # --table-only keeps the pipeline comment to the log state and
+          # prompt/model table: pipelines never invent criteria or verdicts, and
+          # the interactive review adds criteria/findings/verdict separately.
+          "$bin" review-table --table-only "$PR_RANGE" > "$work/body.md"
         env:
           PR_RANGE: $(PROMPTPACKET_PR_RANGE)
           WORK_DIR: $(Agent.TempDirectory)/promptpacket-pr-comment

@@ -28,16 +28,16 @@ PR build from a Build validation branch policy):
    `System.PullRequest.SourceCommitId`.
 3. **Call the deterministic CLI**: `promptpacket extract <range>` produces
    JSON with `state` = `present`, `empty` or `missing`; `promptpacket
-   review-table <range>` renders the prompt/model table and explicit states.
-   The examples never supply acceptance criteria or a verdict: pipelines never
-   invent criteria, and the table/review is advisory only. Findings identify
-   entry type/location only and never quote prompt text or suspected secrets.
+   review-table --table-only <range>` renders only the log state and
+   prompt/model table. The pipeline comment has no acceptance criteria,
+   findings or verdict sections: those belong to the interactive review that
+   follows, and pipelines never invent criteria or verdicts.
 4. **Create or update exactly one PR comment** identified by the hidden marker
    `<!-- promptpacket-pr-comment -->`: the helper lists existing comments,
    matches the marker, and updates that comment in place on new commits; it
    creates a comment only when none exists. A missing or empty log renders a
    visible **No prompt log attached** (or empty-log) notice alongside the
-   review table's own explicit state — missing is never silent and never a
+   review table's own explicit log state — missing is never silent and never a
    merge blocker.
 
 No server, webhook or cross-platform auth: the GitHub workflow uses the
@@ -62,7 +62,8 @@ upsert helpers use the Python 3 standard library only.
 - **Advisory only:** keep prompt review non-blocking; do not turn the table or
   verdict into a required merge gate, and never supply criteria from the prompt
   log or PR description. If you add external criteria, supply them from a
-  trusted external source.
+  trusted external source. The pipeline comment stays table-only; have a human
+  or agent post the interactive review (criteria, findings, verdict) separately.
 - **Adapt freely:** runner/pool, branch filters, copy paths, binary provisioning
   and permissions are yours to change. Keep the explicit notes fetch,
   deterministic range, extractor/review-table calls, marker and upsert logic.
@@ -133,16 +134,17 @@ This repository's tests validate the example files structurally (including YAML
 parsing when Python's YAML module is available), shell syntax of the inline
 steps, the comment upsert helpers against local mock HTTP servers (marker
 matching, create-then-update idempotency, missing/empty-log notices), and
-rendering from a real local git fixture with the built CLI. They do **not** run
-a live GitHub Actions or Azure DevOps pipeline.
+rendering from a real local git fixture with the built CLI (including
+`review-table --table-only`). They do **not** run a live GitHub Actions or
+Azure DevOps pipeline.
 
 ### GitHub Actions manual test
 
 1. In a test repository or fork with the `promptpacket` binary provisioned
    (build from source if needed), copy the two files as above. Push a commit
    with a `refs/notes/promptpacket` note and open a PR.
-2. Verify one comment appears with the prompt/model table (criteria marked
-   missing, no verdict).
+2. Verify one comment appears with the prompt/model table (table only; no
+   acceptance criteria, findings or verdict sections).
 3. Push another commit (with or without notes) and verify the **same** comment
    is updated in place — no duplicate marker comments appear.
 4. Remove the notes ref/note in a test PR and verify the comment shows the
@@ -159,7 +161,7 @@ a live GitHub Actions or Azure DevOps pipeline.
    policy on the target branch, grant the project Build Service identity
    permission to contribute to pull requests, and provision the binary.
 2. Open a PR containing a note-carrying commit; verify the single table comment
-   (criteria marked missing, no verdict).
+   (table only; no acceptance criteria, findings or verdict sections).
 3. Update the source branch and verify the same comment updates in place
    without duplicates; check a PR with no notes ref/note shows the visible
    **No prompt log attached** notice.
@@ -167,9 +169,9 @@ a live GitHub Actions or Azure DevOps pipeline.
    organization/project/repo with a Build validation branch policy and the
    project Build Service granted contribute-to-pull-requests permission (using
    a self-hosted agent because the test project had no Microsoft-hosted parallel
-   job): the marked table comment, in-place update on a new commit (same thread,
-   no duplicate marker), and the explicit **No prompt log attached** notice were
-   verified. If your project has no hosted parallel job, adapt `pool` and
+   job): the marked table-only comment, in-place update on a new commit (same
+   thread, no duplicate marker), and the explicit **No prompt log attached**
+   notice were verified. If your project has no hosted parallel job, adapt `pool` and
    provision a binary for that agent's OS; otherwise provision `promptpacket`
    on the hosted Ubuntu agent or set the `PROMPTPACKET_BIN` pipeline variable.
    Confirm the workflow on your test PR before relying on it.

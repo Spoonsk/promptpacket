@@ -362,7 +362,7 @@ Transport details: docs/transport.md`,
 		help: `promptpacket review-table — render the prompt/model review table for a commit range
 
 Usage:
-  promptpacket review-table <range> [--criteria <text> | --criteria-file <path>] [--verdict <value>] [--json]
+  promptpacket review-table <range> [--table-only] [--criteria <text> | --criteria-file <path>] [--verdict <value>] [--json]
 
 <range> is either a Git range containing ".." or a single commit-ish such as
 HEAD. Notes are read through the deterministic extractor (never by scraping a
@@ -372,7 +372,14 @@ conversation identifiers, safely quoted redacted prompts, model display labels
 column when at least one entry carries a known branch or explicit unknown
 attribution, and an optional reasoning tail.
 
-States are explicit:
+--table-only renders only the log state and prompt/model table (plus
+warnings), with no acceptance criteria, findings or verdict sections. PR
+pipeline comments use this mode so the deterministic comment stays a prompt
+table; the interactive review adds criteria, findings and verdict separately.
+--table-only cannot be combined with --criteria, --criteria-file, --verdict
+or --json.
+
+In the default full output, states are explicit:
   Log state: present | empty | missing (missing log is an advisory finding)
   Acceptance criteria: present (only from --criteria/--criteria-file) | missing
   Verdict: withheld without external criteria or a present log; pending with
@@ -1346,6 +1353,7 @@ func runReviewTable(args []string, stdout, stderr io.Writer) int {
 		verdictRaw    string
 		criteriaGiven bool
 		jsonOutput    bool
+		tableOnly     bool
 	)
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -1356,6 +1364,8 @@ func runReviewTable(args []string, stdout, stderr io.Writer) int {
 			return 0
 		case arg == "--json":
 			jsonOutput = true
+		case arg == "--table-only":
+			tableOnly = true
 		case arg == "--criteria":
 			if i+1 >= len(args) {
 				fmt.Fprintf(stderr, "%s review-table: --criteria requires text\n", binaryName)
@@ -1406,6 +1416,10 @@ func runReviewTable(args []string, stdout, stderr io.Writer) int {
 	}
 	if spec == "" {
 		fmt.Fprintf(stderr, "%s review-table: missing commit range\nRun %q for usage.\n", binaryName, binaryName+" review-table --help")
+		return 2
+	}
+	if tableOnly && (criteriaGiven || criteriaFile != "" || verdictRaw != "" || jsonOutput) {
+		fmt.Fprintf(stderr, "%s review-table: --table-only cannot be combined with --criteria, --criteria-file, --verdict or --json\n", binaryName)
 		return 2
 	}
 	if criteriaGiven && criteriaFile != "" {
@@ -1462,6 +1476,7 @@ func runReviewTable(args []string, stdout, stderr io.Writer) int {
 		Criteria:       criteria,
 		CriteriaSource: criteriaSource,
 		Verdict:        verdict,
+		TableOnly:      tableOnly,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "%s review-table: %v\n", binaryName, err)

@@ -3,6 +3,7 @@ package capture
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -66,6 +67,37 @@ func insertCopilotStoreFile(t *testing.T, db *sql.DB, sessionID string, idx int,
 	if _, err := db.Exec(`INSERT INTO session_files (session_id, file_path, tool_name, turn_index, first_seen_at)
 		VALUES (?, ?, ?, ?, ?)`, sessionID, path, tool, idx, "2026-12-29T01:00:00Z"); err != nil {
 		t.Fatalf("insert file: %v", err)
+	}
+}
+
+func writeCopilotStoreEvents(t *testing.T, storeDir, sessionID string, events []map[string]any) {
+	t.Helper()
+	dir := filepath.Join(storeDir, copilotSessionStateDirName, sessionID)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, copilotEventsFilename)
+	var b strings.Builder
+	for _, ev := range events {
+		line, err := json.Marshal(ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.Write(line)
+		b.WriteByte('\n')
+	}
+	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func copilotReasoningEvent(eventType, reasoning string) map[string]any {
+	return map[string]any{
+		"type": eventType,
+		"data": map[string]any{
+			"turnId":        "0",
+			"reasoningText": reasoning,
+		},
 	}
 }
 
@@ -186,6 +218,117 @@ func TestCopilotStoreCapturesRedactsAndIsIncremental(t *testing.T) {
 	}
 	if !strings.Contains(joined, "Copilot CLI session store:") {
 		t.Errorf("doctor details missing store line: %s", joined)
+	}
+}
+
+func TestCopilotStoreCapturesReasoningFromSessionStateEvents(t *testing.T) {
+	repo, common, pending := newCaptureRepo(t)
+	storeDir := t.TempDir()
+	dbPath := filepath.Join(storeDir, copilotStoreFilename)
+	db := openCopilotStoreFixture(t, dbPath)
+	defer db.Close()
+	secret := "sk-CORPUSfakeSTOREsynthetic"
+	insertCopilotStoreSession(t, db, "store-reason", repo.Root, "2026-12-29T01:40:00Z")
+	insertCopilotStoreTurn(t, db, "store-reason", 0, "First prompt", "2026-12-29T01:34:19Z", "gpt-6-luna", "medium")
+	insertCopilotStoreTurn(t, db, "store-reason", 1, "Second prompt", "2026-12-29T01:36:42Z", "gpt-6-luna", "medium")
+	if _, err := db.Exec(`UPDATE turns SET assistant_response = ? WHERE session_id = ? AND turn_index = 0`,
+		"Final assistant answer is not reasoning", "store-reason"); err != nil {
+		t.Fatal(err)
+	}
+	writeCopilotStoreEvents(t, storeDir, "store-reason", []map[string]any{
+		{"type": "user.message", "data": map[string]any{"turnId": "0"}},
+		copilotReasoningEvent("assistant.message", "first step reasoning"),
+		copilotReasoningEvent("assistant.message", "second step reasoning with "+secret+" and final tail marker"),
+		{"type": "assistant.turn_end", "data": map[string]any{"turnId": "0"}},
+		{"type": "user.message", "data": map[string]any{"turnId": "0"}},
+		copilotReasoningEvent("assistant.message", "second user turn reasoning tail"),
+	})
+
+	opts := testOptions(t, repo, common, pending)
+	opts.ReasoningTailLength = 80
+	setTestProviderLocations(&opts, filepath.Join(t.TempDir(), "no-opencode.db"), []string{emptyCopilotUserDataDir(t), copilotCLIExplicitPrefix + storeDir})
+	res, err := Sync(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("Sync store reasoning: %v (warnings %v)", err, res.Warnings)
+	}
+	if res.CapturedEntries != 2 {
+		t.Fatalf("captured = %d, want 2; warnings=%v", res.CapturedEntries, res.Warnings)
+	}
+	entries := readPendingEntries(t, pending)
+	byEntry := map[string]int{}
+	for i, e := range entries {
+		byEntry[e.EntryID] = i
+	}
+	turn0, ok0 := byEntry["turn-0"]
+	turn1, ok1 := byEntry["turn-1"]
+	if !ok0 || !ok1 {
+		t.Fatalf("entry ids = %v", byEntry)
+	}
+	tail0 := entries[turn0].ReasoningTail
+	if tail0 == "" || len([]rune(tail0)) > 80 {
+		t.Errorf("turn-0 reasoningTail len = %d, want non-empty <= 80: %q", len([]rune(tail0)), tail0)
+	}
+	if strings.Contains(tail0, secret) || !strings.Contains(tail0, "[REDACTED:") || !strings.Contains(tail0, "final tail marker") {
+		t.Errorf("turn-0 reasoningTail not redacted/tail-preserving: %q", tail0)
+	}
+	if strings.Contains(tail0, "second user turn reasoning") {
+		t.Errorf("turn-0 reasoning leaked from the next user turn: %q", tail0)
+	}
+	if strings.Contains(tail0, "Final assistant answer") {
+		t.Errorf("assistant_response was substituted for reasoning: %q", tail0)
+	}
+	if got := entries[turn1].ReasoningTail; got != "second user turn reasoning tail" {
+		t.Errorf("turn-1 reasoningTail = %q", got)
+	}
+	assertFileLacks(t, pending, secret)
+
+	// Incremental: a new turn reads only its own reasoning from the appended
+	// events; earlier turns are skipped by the cursor.
+	insertCopilotStoreTurn(t, db, "store-reason", 2, "Third prompt", "2026-12-29T01:38:00Z", "gpt-6-luna", "low")
+	eventsPath := filepath.Join(storeDir, copilotSessionStateDirName, "store-reason", copilotEventsFilename)
+	f, ferr := os.OpenFile(eventsPath, os.O_APPEND|os.O_WRONLY, 0o644)
+	if ferr != nil {
+		t.Fatal(ferr)
+	}
+	appendLines := []map[string]any{
+		{"type": "user.message", "data": map[string]any{"turnId": "0"}},
+		copilotReasoningEvent("assistant.message", "third user turn reasoning tail"),
+	}
+	for _, ev := range appendLines {
+		line, merr := json.Marshal(ev)
+		if merr != nil {
+			t.Fatal(merr)
+		}
+		if _, werr := f.Write(append(line, '\n')); werr != nil {
+			t.Fatal(werr)
+		}
+	}
+	if cerr := f.Close(); cerr != nil {
+		t.Fatal(cerr)
+	}
+	opts.PendingPath = filepath.Join(t.TempDir(), "pending-incremental.json")
+	if res2, err := Sync(context.Background(), opts); err != nil || res2.CapturedEntries != 1 {
+		t.Fatalf("incremental sync captured=%d err=%v warnings=%v", res2.CapturedEntries, err, res2.Warnings)
+	}
+	incEntries := readPendingEntries(t, opts.PendingPath)
+	if len(incEntries) != 1 || incEntries[0].EntryID != "turn-2" || incEntries[0].ReasoningTail != "third user turn reasoning tail" {
+		t.Errorf("incremental entries = %+v", incEntries)
+	}
+}
+
+func TestCopilotSessionEventsPathRejectsUnsafeSessionIDs(t *testing.T) {
+	store := filepath.Join(t.TempDir(), copilotStoreFilename)
+	for _, id := range []string{"", ".", "..", "../escape", "a/b", `a\b`, "c:stream", "session-ok"} {
+		got, ok := copilotSessionEventsPath(store, id)
+		if id == "session-ok" {
+			if !ok || !strings.HasSuffix(filepath.ToSlash(got), "session-state/session-ok/events.jsonl") {
+				t.Errorf("safe session id path = %q ok=%v", got, ok)
+			}
+			continue
+		}
+		if ok || got != "" {
+			t.Errorf("unsafe session id %q accepted: %q", id, got)
+		}
 	}
 }
 

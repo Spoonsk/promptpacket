@@ -62,8 +62,10 @@ Capture runs at `commit-msg` hook time before the pending spool is read:
 `workspaceStorage/<id>/chatSessions` JSON/JSONL (with a documented local
 `promptpacket.copilotideUserDataDir` override for Remote-SSH/dev-container
 mounts) and the Copilot CLI SQLite session store
-`~/.copilot/session-store.db` used by newer VS Code agent-host sessions
-(`promptpacket.copilotcliUserDataDir` override; see
+`~/.copilot/session-store.db` used by newer VS Code agent-host sessions, plus
+the sibling `session-state/<session-id>/events.jsonl` for decoded
+`assistant.message.reasoningText` (optional reasoning tail; never
+`turns.assistant_response`; `promptpacket.copilotcliUserDataDir` override; see
 [backfill.md](backfill.md) and [ADR 0015](adr/0015-copilot-cli-session-store-and-backfill.md)).
 For commits that missed capture, `promptpacket backfill` reconstructs redacted
 notes from local sessions without rewriting history (notes only; see
@@ -78,10 +80,10 @@ analytics/cloud/telemetry, CLI markdown output and debug/raw paths are not
 vendored. Providers are registered behind an internal `Provider` interface
 (`Name`/`Capture`/`Inspect`) with opaque JSON cursor/identity state in the
 watermark, so adding or replacing a provider does not change shared
-sync/watermark/doctor/CLI logic; Copilot session/workspace reads are
-byte-bounded, OpenCode SQLite queries are bounded by query context/busy
-timeout/incremental cursors, and Windows UNC/device paths are rejected before
-filesystem access.
+sync/watermark/doctor/CLI logic; Copilot session/workspace reads and Copilot
+CLI events reads are byte-bounded, OpenCode SQLite queries are bounded by query
+context/busy timeout/incremental cursors, and Windows UNC/device paths are
+rejected before filesystem access.
 
 **What counts as a prompt:** anything a human types in — initial requests, follow-ups, corrections, retries. Prompts from the same conversation stay grouped together, because the conversational chain is the context: a follow-up like "you used the wrong database" only makes sense after the prompt that pointed at a server and asked the agent to find the database.
 
@@ -196,6 +198,11 @@ Rendering into the PR is optional presentation, provided as genericized **exampl
 - **Azure DevOps:** a pipeline YAML template (kept in its own generally-available repo, attachable to any repository) that runs on PR creation/update, reads the log for the PR's commit range via the deterministic script, and creates or updates a PR comment with the prompt/model table.
 - **GitHub:** the equivalent example as a GitHub Actions workflow that posts/updates the same table as a PR comment.
 
+The pipeline comment is **table-only** (`promptpacket review-table
+--table-only`): log state and prompt/model table (plus missing/empty-log
+notices). It has no acceptance criteria, findings or verdict sections; the
+interactive review adds those separately (amended ADR 0006, 2026-12-28).
+
 No server-side install or webhook service to authenticate across hosting providers — the pipeline runs inside each platform's own CI, with that platform's own credentials. And because the review skill can read the log straight from git, the whole presentation layer can be skipped without losing the review.
 
 ### 5. Review — prompt + model first, human in the loop
@@ -205,7 +212,7 @@ Recorded in [ADR 0006](adr/0006-advisory-review-model-and-skill-pipeline-split.m
 A review skill reads the log for a PR (via the deterministic extractor script, not by scraping the PR description) and produces:
 
 - An **easily reviewable table**: prompt (redacted), model + version, conversation grouping — the human-scannable summary.
-- Evaluation against **acceptance criteria**: the skill resolves criteria from the PR's linked user story (Azure DevOps at work) using other skills/context available to it, and **asks the human directly** if it cannot resolve them. **No criteria = render the table, mark criteria missing, no verdict** (2026-12-25) — a verdict without criteria is noise; pipeline use never invents criteria.
+- Evaluation against **acceptance criteria**: the skill resolves criteria from the PR's linked user story (Azure DevOps at work) using other skills/context available to it, and **asks the human directly** if it cannot resolve them. **No criteria = render the table, mark criteria missing, no verdict** (2026-12-25) - a verdict without criteria is noise; pipeline use never invents criteria. The pipeline comment itself is table-only; the review (criteria, findings, verdict) is delivered separately by a human or agent.
 - **Sensitive-information detection as a criterion:** if something slipped through redaction, the reviewing agent flags it — type and location only, never quoting the secret into a finding (that would copy it somewhere more visible) — triggering the rotate-and-scrub workflow, and the shape becomes a new redaction test case.
 - A **triage verdict**: no action / follow-up code review / suggest rework. Code review still happens regardless; prompt review decides where extra scrutiny pays off.
 - In the agent-orchestrated case, the same review produces follow-up findings for the human owner when prompts need enhancing, with a specialized orchestration-aware skill later.

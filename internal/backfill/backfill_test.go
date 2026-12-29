@@ -157,6 +157,41 @@ func TestRunBackfillsNotesRedactsAndUpdatesWatermark(t *testing.T) {
 	}
 }
 
+func TestRunBackfillsRedactedReasoningTail(t *testing.T) {
+	repo, shaA, _, base := newBackfillRepo(t)
+	secret := "sk-REASONINGsyntheticSecret123456"
+	provider := fixedProvider{sessions: []capture.CapturedSession{{
+		Source: capture.SourceCopilot, ConversationID: "session-reason", Direct: true,
+		Prompts: []capture.PromptRecord{{
+			Source: capture.SourceCopilot, ConversationID: "session-reason", EntryID: "turn-0", Sequence: 1,
+			Timestamp: base.Add(10 * time.Second), Prompt: "Prompt with reasoning", Model: "gpt-6-luna",
+			Reasoning: "lead reasoning " + secret + " final reasoning tail marker", PromptOrigin: capture.PromptOriginHuman,
+		}},
+	}}}
+	res, err := Run(context.Background(), Options{
+		Repo: repo, CommonGitDir: repo.GitDir, Range: "main..HEAD", StaleWindowDays: 30,
+		ReasoningTailLength: 80, Now: time.Now().UTC(), Providers: []capture.Provider{provider},
+	})
+	if err != nil {
+		t.Fatalf("backfill reasoning: %v", err)
+	}
+	if res.EntriesAttached != 1 {
+		t.Fatalf("result = %+v", res)
+	}
+	body, exists, err := repo.ReadNote(logschema.NoteRef, shaA)
+	if err != nil || !exists {
+		t.Fatalf("note exists=%v err=%v", exists, err)
+	}
+	entries, perr := logschema.ParseStream(body)
+	if perr != nil || len(entries) != 1 {
+		t.Fatalf("note entries = %+v err=%v", entries, perr)
+	}
+	tail := entries[0].ReasoningTail
+	if tail == "" || len([]rune(tail)) > 80 || strings.Contains(tail, secret) || !strings.Contains(tail, "[REDACTED:") || !strings.Contains(tail, "final reasoning tail marker") {
+		t.Errorf("reasoningTail = %q", tail)
+	}
+}
+
 func TestRunSkipsExistingNoteAndRespectsExclusions(t *testing.T) {
 	repo, shaA, shaB, base := newBackfillRepo(t)
 	testGit(t, repo.Root, nil, "config", "--local", "--add", "promptpacket.excludeConversation", "copilot/excluded-session")

@@ -194,10 +194,11 @@ func copilotStoreHasTable(ctx context.Context, db *sql.DB, name string) (bool, e
 }
 
 // captureCopilotStore reads VS Code 1.151+ agent-host / Copilot CLI sessions
-// from the read-only Copilot CLI session-store SQLite database. It reads only
-// prompt turns and their file/model/effort metadata (never assistant response
-// text) and emits the same CapturedSession/PromptRecord contract as the
-// legacy workspaceStorage provider.
+// from the read-only Copilot CLI session-store SQLite database. It reads prompt
+// turns and their file/model/effort metadata (never assistant response text),
+// plus decoded assistant reasoningText from the sibling session-state
+// events.jsonl when available, and emits the same CapturedSession/PromptRecord
+// contract as the legacy workspaceStorage provider.
 func captureCopilotStore(ctx context.Context, pOpts ProviderOptions) (ProviderResult, error) {
 	var res ProviderResult
 	res.Info.Source = SourceCopilot
@@ -456,6 +457,19 @@ func captureCopilotStore(ctx context.Context, pOpts ProviderOptions) (ProviderRe
 				continue
 			}
 
+			var turnReasoning map[int]string
+			if eventsPath, ok := copilotSessionEventsPath(dbPath, sess.id); ok {
+				reasoning, rwarn, rerr := loadCopilotTurnReasoning(ctx, eventsPath, prevLast, turnCount)
+				if rerr != nil {
+					_ = db.Close()
+					return res, rerr
+				}
+				if rwarn != "" {
+					res.Warnings = append(res.Warnings, rwarn)
+				}
+				turnReasoning = reasoning
+			}
+
 			models := map[int]string{}
 			efforts := map[int]string{}
 			if hasUsage {
@@ -537,6 +551,7 @@ func captureCopilotStore(ctx context.Context, pOpts ProviderOptions) (ProviderRe
 					Timestamp:       ts.UTC(),
 					Prompt:          t.text,
 					Model:           model,
+					Reasoning:       turnReasoning[t.index],
 					ReasoningEffort: efforts[t.index],
 					FilesChanged:    changed,
 					PathHints:       hints,
