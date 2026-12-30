@@ -23,6 +23,9 @@ const DecisionMinerName = "promptpacket-decision-miner"
 // FrictionMapName is the installed Friction Map skill name.
 const FrictionMapName = "promptpacket-friction-map"
 
+// OnboardingTourName is the installed Onboarding Tour skill name.
+const OnboardingTourName = "promptpacket-onboarding-tour"
+
 // Embedded management lines. The body hash covers the skill content without
 // these stamp lines, so local edits (including frontmatter edits) are detected.
 const (
@@ -39,7 +42,7 @@ const (
 	sharedPlaceholderNeedle = "<!-- promptpacket-shared"
 )
 
-//go:embed promptpacket-review/SKILL.md promptpacket-skill-miner/SKILL.md promptpacket-decision-miner/SKILL.md promptpacket-friction-map/SKILL.md
+//go:embed promptpacket-review/SKILL.md promptpacket-skill-miner/SKILL.md promptpacket-decision-miner/SKILL.md promptpacket-friction-map/SKILL.md promptpacket-onboarding-tour/SKILL.md
 var skillFS embed.FS
 
 //go:embed shared/mining-conventions.md
@@ -59,6 +62,7 @@ var Skills = []Skill{
 	{Name: SkillMinerName, TemplatePath: "promptpacket-skill-miner/SKILL.md"},
 	{Name: DecisionMinerName, TemplatePath: "promptpacket-decision-miner/SKILL.md"},
 	{Name: FrictionMapName, TemplatePath: "promptpacket-friction-map/SKILL.md"},
+	{Name: OnboardingTourName, TemplatePath: "promptpacket-onboarding-tour/SKILL.md"},
 }
 
 // sharedFragments maps include placeholder names to embedded fragment paths.
@@ -100,7 +104,7 @@ type Target struct {
 // Targets returns every embedded skill × supported harness target in
 // deterministic skill-major order (all harnesses for promptpacket-review, then
 // all harnesses for promptpacket-skill-miner, then promptpacket-decision-miner,
-// then promptpacket-friction-map, and so on).
+// then promptpacket-friction-map, then promptpacket-onboarding-tour, and so on).
 func Targets() []Target {
 	out := make([]Target, 0, len(Skills)*len(Harnesses))
 	for _, s := range Skills {
