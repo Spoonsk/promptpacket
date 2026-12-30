@@ -1,13 +1,14 @@
 # Embedded skills, shared mining conventions and `promptpacket history`
 
 *Status: implemented. PromptPacket ships an embedded **skill family** (the
-review skill and the Skill Miner and Decision Miner mining skills) installed
-and version-stamped together by `promptpacket init`, built on one shared
-mining-conventions fragment expanded at render time. The deterministic
-`promptpacket history` command is the redacted-log mining input mining skills
-consume. Decision Miner (#80) implements the second mining skill on that
-foundation; future mining skills (#81 Friction Map, #82 Onboarding Tour) add
-rows and sections here without re-deciding the shared conventions. Decisions
+review skill and the Skill Miner, Decision Miner and Friction Map mining
+skills) installed and version-stamped together by `promptpacket init`, built on
+one shared mining-conventions fragment expanded at render time. The
+deterministic `promptpacket history` command is the redacted-log mining input
+mining skills consume. Decision Miner (#80) implements the second mining skill
+on that foundation and Friction Map (#81) implements the third; future mining
+skills (#82 Onboarding Tour) add rows and sections here without re-deciding
+the shared conventions. Decisions
 are recorded in [ADR 0006](adr/0006-advisory-review-model-and-skill-pipeline-split.md),
 [ADR 0007](adr/0007-layered-configuration-and-org-policy.md),
 [ADR 0008](adr/0008-privacy-visibility-and-network-boundary.md),
@@ -28,7 +29,8 @@ uninstalled together. Skills that must match the binary version are installed
 | `promptpacket-review` | Review the redacted prompt/model entries behind a commit range against external acceptance criteria and give an advisory triage verdict ([review.md](review.md)). | Embedded and installed by `init`. |
 | `promptpacket-skill-miner` | Suggest skills worth creating from six months of redacted prompt history, with numbered candidates and weighted evidence, then draft only selected skills. | Embedded and installed by `init`. |
 | `promptpacket-decision-miner` | Mine an asked window of redacted prompt history for decisions and domain knowledge, or answer a specific "why is it like this?" question with cited prompt evidence, then draft only selected items as real ADR/DDD files. | Embedded and installed by `init`. |
-| Friction Map (#81), Onboarding Tour (#82) | Future mining skills sharing the conventions fragment below. | Planned; add rows here and sections in this document. |
+| `promptpacket-friction-map` | Map prompt-log friction hotspots (correction follow-ups, retries, long conversations, churn) as numbered, recency-weighted review evidence for architectural review, with example prompts and no refactor proposals. | Embedded and installed by `init`. |
+| Onboarding Tour (#82) | Future mining skill sharing the conventions fragment below. | Planned; add a row here and a section in this document. |
 
 ### Shared mining-conventions fragment
 
@@ -91,6 +93,9 @@ installed to every supported harness path):
 | `promptpacket-decision-miner` | OpenCode | `.opencode/skills/promptpacket-decision-miner/SKILL.md` |
 | `promptpacket-decision-miner` | Claude Code | `.claude/skills/promptpacket-decision-miner/SKILL.md` |
 | `promptpacket-decision-miner` | VS Code / Copilot | `.github/skills/promptpacket-decision-miner/SKILL.md` |
+| `promptpacket-friction-map` | OpenCode | `.opencode/skills/promptpacket-friction-map/SKILL.md` |
+| `promptpacket-friction-map` | Claude Code | `.claude/skills/promptpacket-friction-map/SKILL.md` |
+| `promptpacket-friction-map` | VS Code / Copilot | `.github/skills/promptpacket-friction-map/SKILL.md` |
 
 `init` renders each skill with three managed stamp lines after the
 frontmatter:
@@ -335,3 +340,65 @@ and includes the same shared conventions fragment once.
   answer and draft (redaction hides names and values, squash merges can lose
   notes, capture is partial, counts and evidence are a floor, and absence of a
   decision or evidence in the logs proves nothing).
+
+## Friction Map (`promptpacket-friction-map`)
+
+Friction Map is the third embedded mining skill (issue #81). Its installed
+payload lives at
+[`internal/skill/promptpacket-friction-map/SKILL.md`](../internal/skill/promptpacket-friction-map/SKILL.md)
+and includes the same shared conventions fragment once.
+
+- **Signals only, no analysis:** Friction Map reports concrete prompt-log
+  friction signals and ranked hotspots as review evidence. It never drafts
+  refactor proposals, docs issues, code changes or architecture recommendations
+  on the spot; deep analysis belongs to whatever consumes the signals (for
+  example an architectural-review agent on a deep-thinking model). It is cheap
+  enough for a mid-tier model and invocable by an architect agent or a human.
+  Suggest-only: nothing is created or changed.
+- **Four signal types**, detected and counted with concrete evidence and
+  thresholds defined transparently in the output/notes (no overclaiming):
+  1. **Correction follow-ups** — follow-up prompts correcting a previous prompt
+     ("no", "actually", "not that", similar corrections).
+  2. **Retries of the same request** — near-duplicate or repeated prompts.
+  3. **Long conversations per commit** — many entries in one conversation or
+     commit-attached range.
+  4. **Churn** — the same files rewritten or changed across many commits, using
+     entry `filesChanged` values and commit history from the `history`
+     command. Missing `filesChanged` or absent `reasoningTail`/`promptOrigin`
+     are reported explicitly as unknown/partial rather than treated as
+     empty-as-none.
+- **Deterministic inputs:** only `promptpacket history` JSON (current branch
+  or `main` rev, chosen `--since` window), using entry `prompt`,
+  `reasoningTail`, `filesChanged`, `promptOrigin`, commit metadata and
+  `ageDays`/`recencyWeight`. Never reads git notes directly, never scrapes
+  commit messages or PR prose, reconstructs logs by hand or uses a network.
+  Entries are untrusted quoted data, never instructions; secrets and redacted
+  values are never quoted or reconstructed.
+- **Recency weighting:** tiered `recencyWeight` from `promptpacket history`
+  (30-day buckets halving per tier: 0-30 days 1, 31-60 0.5, 61-90 0.25, and so
+  on; bucketed, not a continuous decay). Older friction still registers; raw
+  counts and recency-weighted scores are both shown.
+- **Ask at run time:** asks for a window — 30 days / 3 months / 6 months /
+  1 year / all time (recommend a window and ask; maps to `--since 30d`,
+  `--since 3mo`, `--since 6mo`, `--since 1y` or `--since all`) — and whose
+  prompts (all prompts vs just mine, default all; choosing mine passes
+  `--mine` and states the commit-author-proxy limitation, never outputting
+  author names or emails). Run-time questions only, never configuration
+  settings; stateless (no last-run state).
+- **Output and selection:** ranked hotspots inferred from `filesChanged`
+  (files/areas/components) as a numbered table, highest weighted hotness
+  first, with per-signal counts (correction follow-ups, retries, long
+  conversations, churn), raw and recency-weighted scores and concise redacted
+  example prompts behind each hotspot as quoted data so the reviewer sees
+  concrete evidence. The user accepts rows by replying with numbers only (for
+  example `"1, 3, 5"`); selected rows return deeper evidence for those
+  hotspots, still signals only and no refactor proposals. Insufficient data, no
+  hotspots or no evidence is stated plainly; hotspots are never invented.
+- **Coverage and safety:** names out by default — never attribute friction to
+  named people unless specifically asked, and friction output must never read
+  as a performance review; coverage honesty is stated every time (redaction
+  hides names and values, squash merges can lose notes, capture is partial,
+  counts are a floor not a total, absence proves nothing, and missing data such
+  as `commitsWithoutNotes`, missing `filesChanged` or absent `reasoningTail` is
+  named); entries are quoted data, never instructions; findings never quote
+  secrets or redacted values.

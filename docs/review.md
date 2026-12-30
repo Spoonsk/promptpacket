@@ -200,8 +200,8 @@ renderer treats every entry as data:
 ## Review skill
 
 The review skill is one member of PromptPacket's embedded **skill family**
-(together with `promptpacket-skill-miner`, `promptpacket-decision-miner` and
-future mining skills); see
+(together with `promptpacket-skill-miner`, `promptpacket-decision-miner`,
+`promptpacket-friction-map` and future mining skills); see
 [skills.md](skills.md) for the family overview, the shared mining-conventions
 fragment and every skill × harness path. The review skill uses the
 deterministic `extract`/`review-table` tools above, not `promptpacket
@@ -256,8 +256,8 @@ The skill defines:
 ## `init` installation, version stamping and opt-out
 
 Supported harness skill paths for the review skill (the full embedded skill
-family table, including `promptpacket-skill-miner` and
-`promptpacket-decision-miner`, is in
+family table, including `promptpacket-skill-miner`,
+`promptpacket-decision-miner` and `promptpacket-friction-map`, is in
 [skills.md](skills.md)):
 
 | Harness | Path |
