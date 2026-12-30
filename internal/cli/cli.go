@@ -66,8 +66,9 @@ notes.rewriteMode=concatenate) and installs warn-only commit-msg, post-commit
 and pre-push hook shims, preserving existing user hooks. Writes/updates
 .promptpacket.json reviewSkill and installs the embedded promptpacket skill
 family (promptpacket-review, promptpacket-skill-miner,
-promptpacket-decision-miner and promptpacket-friction-map) for OpenCode,
-Claude Code and VS Code/Copilot stamped with the binary's version. The
+promptpacket-decision-miner, promptpacket-friction-map and
+promptpacket-onboarding-tour) for OpenCode, Claude Code and
+VS Code/Copilot stamped with the binary's version. The
 existing reviewSkill boolean governs the whole embedded skill bundle.
 Idempotent and safe to re-run.
 
@@ -155,8 +156,9 @@ already-clean repositories, and reports exactly what it did (or would do in
     worktrees.
   - Embedded skills: removes only unmodified promptpacket-managed skill files
     installed by init for every embedded skill (promptpacket-review,
-    promptpacket-skill-miner, promptpacket-decision-miner and
-    promptpacket-friction-map) and supported harness (and their now-empty skill
+    promptpacket-skill-miner, promptpacket-decision-miner,
+    promptpacket-friction-map and promptpacket-onboarding-tour) and supported
+    harness (and their now-empty skill
     directories); locally modified or unmanaged files are preserved with
     warnings naming the relative path.
   - Committed .promptpacket.json: removes init-managed fields reviewSkill and

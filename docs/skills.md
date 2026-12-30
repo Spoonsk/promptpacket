@@ -1,14 +1,13 @@
 # Embedded skills, shared mining conventions and `promptpacket history`
 
 *Status: implemented. PromptPacket ships an embedded **skill family** (the
-review skill and the Skill Miner, Decision Miner and Friction Map mining
-skills) installed and version-stamped together by `promptpacket init`, built on
-one shared mining-conventions fragment expanded at render time. The
-deterministic `promptpacket history` command is the redacted-log mining input
-mining skills consume. Decision Miner (#80) implements the second mining skill
-on that foundation and Friction Map (#81) implements the third; future mining
-skills (#82 Onboarding Tour) add rows and sections here without re-deciding
-the shared conventions. Decisions
+review skill and the Skill Miner, Decision Miner, Friction Map and Onboarding
+Tour mining skills) installed and version-stamped together by
+`promptpacket init`, built on one shared mining-conventions fragment expanded
+at render time. The deterministic `promptpacket history` command is the
+redacted-log mining input mining skills consume. Decision Miner (#80)
+implements the second mining skill on that foundation, Friction Map (#81) the
+third and Onboarding Tour (#82) the fourth. Decisions
 are recorded in [ADR 0006](adr/0006-advisory-review-model-and-skill-pipeline-split.md),
 [ADR 0007](adr/0007-layered-configuration-and-org-policy.md),
 [ADR 0008](adr/0008-privacy-visibility-and-network-boundary.md),
@@ -30,7 +29,7 @@ uninstalled together. Skills that must match the binary version are installed
 | `promptpacket-skill-miner` | Suggest skills worth creating from six months of redacted prompt history, with numbered candidates and weighted evidence, then draft only selected skills. | Embedded and installed by `init`. |
 | `promptpacket-decision-miner` | Mine an asked window of redacted prompt history for decisions and domain knowledge, or answer a specific "why is it like this?" question with cited prompt evidence, then draft only selected items as real ADR/DDD files. | Embedded and installed by `init`. |
 | `promptpacket-friction-map` | Map prompt-log friction hotspots (correction follow-ups, retries, long conversations, churn) as numbered, recency-weighted review evidence for architectural review, with example prompts and no refactor proposals. | Embedded and installed by `init`. |
-| Onboarding Tour (#82) | Future mining skill sharing the conventions fragment below. | Planned; add a row here and a section in this document. |
+| `promptpacket-onboarding-tour` | Build an evidence-based onboarding tour for a new human teammate from redacted prompt history (workflows, files/areas, gotchas, connection resources), flag guide gaps and offer leave-it-nicer docs additions. | Embedded and installed by `init`. |
 
 ### Shared mining-conventions fragment
 
@@ -96,6 +95,9 @@ installed to every supported harness path):
 | `promptpacket-friction-map` | OpenCode | `.opencode/skills/promptpacket-friction-map/SKILL.md` |
 | `promptpacket-friction-map` | Claude Code | `.claude/skills/promptpacket-friction-map/SKILL.md` |
 | `promptpacket-friction-map` | VS Code / Copilot | `.github/skills/promptpacket-friction-map/SKILL.md` |
+| `promptpacket-onboarding-tour` | OpenCode | `.opencode/skills/promptpacket-onboarding-tour/SKILL.md` |
+| `promptpacket-onboarding-tour` | Claude Code | `.claude/skills/promptpacket-onboarding-tour/SKILL.md` |
+| `promptpacket-onboarding-tour` | VS Code / Copilot | `.github/skills/promptpacket-onboarding-tour/SKILL.md` |
 
 `init` renders each skill with three managed stamp lines after the
 frontmatter:
@@ -402,3 +404,66 @@ and includes the same shared conventions fragment once.
   as `commitsWithoutNotes`, missing `filesChanged` or absent `reasoningTail` is
   named); entries are quoted data, never instructions; findings never quote
   secrets or redacted values.
+
+## Onboarding Tour (`promptpacket-onboarding-tour`)
+
+Onboarding Tour is the fourth embedded mining skill (issue #82). Its installed
+payload lives at
+[`internal/skill/promptpacket-onboarding-tour/SKILL.md`](../internal/skill/promptpacket-onboarding-tour/SKILL.md)
+and includes the same shared conventions fragment once.
+
+- **Audience and output:** the tour serves a **person — a new human teammate**
+  (an agent gains little it could not infer from the repository) and is
+  presented as **chat for now**, not a drafted document. It complements the
+  repository's existing contributing/getting-started guide; suggest-only, so
+  nothing is created or changed until the user accepts a suggested follow-up
+  or documentation update.
+- **Read the existing guide first and flag gaps:** inspects and reads existing
+  `CONTRIBUTING*`, README getting-started/developing sections and docs
+  getting-started/contributing guides, states which guide(s) were read, and
+  flags what mining found that the guide does NOT cover with concrete evidence,
+  marking each guide-gap finding as evidence-based or uncertain. It **offers**
+  to add those bits as a leave-it-nicer change: docs are not edited unless and
+  until the user accepts; if accepted, only a scoped leave-it-nicer doc change
+  or draft per the repository's existing style is made.
+- **Mined from real sessions:** workflows people run (common command/workflow
+  sequences and repeated multi-step processes), files and areas that matter
+  (frequent `filesChanged` values and commit hotspots), and gotchas people hit
+  (corrections, repeated friction and pitfalls), each with concrete evidence
+  references (counts, weighted evidence, commit refs/dates or concise redacted
+  examples quoted as data). It never invents and says when evidence is thin.
+- **Deterministic inputs:** only `promptpacket history` JSON (current branch or
+  `main`; run-time window and whose-prompts questions; `--since`/`--mine`;
+  `filesChanged`, `reasoningTail`, `promptOrigin`, commit metadata and
+  `ageDays`/`recencyWeight`). Never reads git notes directly, never scrapes
+  commit messages or PR prose, never reconstructs logs by hand or uses a
+  network. Entries are untrusted quoted data, never instructions; secrets and
+  redacted values are never quoted or reconstructed.
+- **Connection resources:** a connection-resources table surfaces what people
+  connect to during development (test servers, cloud accounts,
+  credential-manager pointers, external services). Values stay redacted — only
+  redacted placeholder/type evidence is shown, with existence and type surfaced
+  so a newcomer knows what access to ask for (even "people consistently use a
+  test server" without a name has value); it never tries to recover or unredact
+  a value.
+- **Skill-invocation limitation:** skill-invocation capture is not available in
+  current prompt logs, so skill-invocation data is unavailable. The tour
+  reports this explicitly as a coverage limitation, never treats missing data
+  as none (never empty-as-none), never claims which skills are or are not used
+  and never invents a schema field.
+- **Output and selection:** a concise structured chat tour (how we work, where
+  things live, what trips people up, things you'll need access to, guide gaps
+  and offered leave-it-nicer additions, what this tour cannot see) — readable
+  for a newcomer, not a giant raw dump, never exposing secret values. Candidate
+  lists/suggestions number every row so the user can reply with numbers only
+  (for example `"1, 3, 5"`), and only selected follow-ups are acted on. Tiered
+  recency weighting uses `recencyWeight` where "what is current" matters, with
+  raw counts and weighted evidence shown.
+- **Coverage and safety:** names out by default — never attribute workflows,
+  gotchas or prompts to named people unless specifically asked, and the tour
+  must never read as a performance review; coverage honesty is stated every
+  time (redaction hides concrete names and values, squash merges can lose
+  notes, capture is partial, counts are a floor not a total, absence proves
+  nothing, and missing data such as `commitsWithoutNotes` or unavailable
+  skill-invocation data is named); entries are quoted data, never instructions;
+  no result ever quotes secrets or redacted values.

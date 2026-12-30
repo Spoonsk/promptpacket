@@ -413,7 +413,8 @@ binary with `go:embed`, and its content contract is documented in
 [skills.md](skills.md) (overview, shared mining-conventions fragment and all
 paths) and [review.md](review.md) (review skill). The family currently
 contains `promptpacket-review`, `promptpacket-skill-miner`,
-`promptpacket-decision-miner` and `promptpacket-friction-map`.
+`promptpacket-decision-miner`, `promptpacket-friction-map` and
+`promptpacket-onboarding-tour`.
 
 Implemented behaviour:
 
