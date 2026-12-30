@@ -49,7 +49,7 @@ func assertNoInitChanges(t *testing.T, repo gitutil.Repo) {
 			t.Errorf("hook %s was installed before gate/validation (err=%v)", hook, err)
 		}
 	}
-	for _, h := range skill.Harnesses {
+	for _, h := range skill.Targets() {
 		if _, err := os.Stat(filepath.Join(repo.Root, filepath.FromSlash(h.RelativePath))); !os.IsNotExist(err) {
 			t.Errorf("review skill %s was installed before gate/validation (err=%v)", h.RelativePath, err)
 		}
@@ -251,7 +251,7 @@ func TestInitPrivateRepoProceedsWithoutAcknowledgment(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(hooksDir, "commit-msg")); err != nil {
 		t.Errorf("private repo init did not install hooks: %v", err)
 	}
-	if _, ok := readSkill(t, repo.Root, skill.Harnesses[0].RelativePath); !ok {
+	if _, ok := readSkill(t, repo.Root, skill.Targets()[0].RelativePath); !ok {
 		t.Errorf("private repo init did not install review skill")
 	}
 
@@ -533,7 +533,7 @@ func TestInitDryRunRespectsPublicRepoGate(t *testing.T) {
 	if !strings.Contains(joined, "write .promptpacket.json (reviewSkill: true) with public-repo acknowledgment for "+expected) {
 		t.Errorf("dry-run plan missing acknowledgment config write:\n%s", joined)
 	}
-	if !strings.Contains(joined, "install review skill") {
+	if !strings.Contains(joined, "install skill promptpacket-review") {
 		t.Errorf("dry-run plan missing skill install:\n%s", joined)
 	}
 	assertNoInitChanges(t, repo)

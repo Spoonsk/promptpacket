@@ -142,7 +142,7 @@ func TestInitOrgPolicyBooleanLockControlsReviewSkillAndFlags(t *testing.T) {
 	if res.ReviewSkillEnabled {
 		t.Errorf("res.ReviewSkillEnabled = true, want effective false forced by org policy")
 	}
-	for _, h := range skill.Harnesses {
+	for _, h := range skill.Targets() {
 		if _, statErr := os.Stat(filepath.Join(repo.Root, filepath.FromSlash(h.RelativePath))); !os.IsNotExist(statErr) {
 			t.Errorf("review skill %s installed despite org policy forced false (err=%v)", h.RelativePath, statErr)
 		}
@@ -194,7 +194,7 @@ func TestInitOrgPolicyOutOfPolicyOverrideFailsLoudBeforeChanges(t *testing.T) {
 			t.Errorf("hook %s installed despite out-of-policy override", hook)
 		}
 	}
-	for _, h := range skill.Harnesses {
+	for _, h := range skill.Targets() {
 		if _, statErr := os.Stat(filepath.Join(repo.Root, filepath.FromSlash(h.RelativePath))); !os.IsNotExist(statErr) {
 			t.Errorf("skill %s installed despite out-of-policy override", h.RelativePath)
 		}

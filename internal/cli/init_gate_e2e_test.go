@@ -22,7 +22,7 @@ func assertNoE2EInitWrites(t *testing.T, r *testRepo) {
 			t.Errorf("hook %s was installed before gate accepted (err=%v)", hook, err)
 		}
 	}
-	for _, h := range skill.Harnesses {
+	for _, h := range skill.Targets() {
 		if _, err := os.Stat(filepath.Join(r.dir, filepath.FromSlash(h.RelativePath))); !os.IsNotExist(err) {
 			t.Errorf("review skill %s was installed before gate accepted (err=%v)", h.RelativePath, err)
 		}

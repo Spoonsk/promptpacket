@@ -77,10 +77,18 @@ func TestInitInstallsReviewSkillAndUpdatesVersion(t *testing.T) {
 	if !res.ReviewSkillEnabled || res.ReviewSkillVersion != "v0.1.0" {
 		t.Fatalf("result skill = enabled %v version %q", res.ReviewSkillEnabled, res.ReviewSkillVersion)
 	}
-	if len(res.ReviewSkillPaths) != len(skill.Harnesses) {
-		t.Errorf("ReviewSkillPaths = %v", res.ReviewSkillPaths)
+	if len(res.ReviewSkillPaths) != len(skill.Targets()) {
+		t.Errorf("ReviewSkillPaths = %v, want %d paths", res.ReviewSkillPaths, len(skill.Targets()))
 	}
-	for _, h := range skill.Harnesses {
+	if len(res.ReviewSkillPaths) != len(skill.TargetPaths()) {
+		t.Errorf("ReviewSkillPaths = %v, want all embedded skill target paths", res.ReviewSkillPaths)
+	}
+	for i, rel := range skill.TargetPaths() {
+		if i < len(res.ReviewSkillPaths) && res.ReviewSkillPaths[i] != rel {
+			t.Errorf("ReviewSkillPaths[%d] = %q, want %q", i, res.ReviewSkillPaths[i], rel)
+		}
+	}
+	for _, h := range skill.Targets() {
 		data, ok := readSkill(t, repo.Root, h.RelativePath)
 		if !ok {
 			t.Fatalf("skill not installed at %s", h.RelativePath)
@@ -89,8 +97,8 @@ func TestInitInstallsReviewSkillAndUpdatesVersion(t *testing.T) {
 		if !inst.Managed || !inst.ValidHeader || !inst.BodyMatches || inst.Version != "v0.1.0" {
 			t.Errorf("%s inspection = %+v, want unmodified v0.1.0", h.RelativePath, inst)
 		}
-		if !skill.ContentMatches(data, "v0.1.0") {
-			t.Errorf("%s content does not match rendered v0.1.0", h.RelativePath)
+		if !skill.ContentMatchesSkill(h.Skill, data, "v0.1.0") {
+			t.Errorf("%s content does not match rendered %s v0.1.0", h.RelativePath, h.Skill)
 		}
 	}
 	cfgPath := filepath.Join(repo.Root, repoConfigFile)
@@ -115,7 +123,7 @@ func TestInitInstallsReviewSkillAndUpdatesVersion(t *testing.T) {
 		t.Errorf("idempotent rerun actions = %v, want none", again.Actions)
 	}
 	for _, w := range again.Warnings {
-		if strings.Contains(w, "review skill") {
+		if strings.Contains(w, "skill") {
 			t.Errorf("idempotent rerun skill warning = %q, want none", w)
 		}
 	}
@@ -127,17 +135,17 @@ func TestInitInstallsReviewSkillAndUpdatesVersion(t *testing.T) {
 	}
 	updates := 0
 	for _, a := range up.Actions {
-		if strings.Contains(a, "update review skill (v0.1.0 -> v0.2.0)") {
+		if strings.Contains(a, "update skill ") && strings.Contains(a, "(v0.1.0 -> v0.2.0)") {
 			updates++
 		}
 	}
-	if updates != len(skill.Harnesses) {
-		t.Errorf("version update actions = %d, want %d (%v)", updates, len(skill.Harnesses), up.Actions)
+	if updates != len(skill.Targets()) {
+		t.Errorf("version update actions = %d, want %d (%v)", updates, len(skill.Targets()), up.Actions)
 	}
-	for _, h := range skill.Harnesses {
+	for _, h := range skill.Targets() {
 		data, _ := readSkill(t, repo.Root, h.RelativePath)
 		inst := skill.Inspect(data)
-		if inst.Version != "v0.2.0" || !inst.BodyMatches || !skill.ContentMatches(data, "v0.2.0") {
+		if inst.Version != "v0.2.0" || !inst.BodyMatches || !skill.ContentMatchesSkill(h.Skill, data, "v0.2.0") {
 			t.Errorf("%s after update = %+v", h.RelativePath, inst)
 		}
 	}
@@ -159,7 +167,7 @@ func TestInitReviewSkillOptOutAndReenable(t *testing.T) {
 		t.Fatal("default init did not enable review skill")
 	}
 	before := map[string][]byte{}
-	for _, h := range skill.Harnesses {
+	for _, h := range skill.Targets() {
 		data, _ := readSkill(t, repo.Root, h.RelativePath)
 		before[h.RelativePath] = data
 	}
@@ -178,7 +186,7 @@ func TestInitReviewSkillOptOutAndReenable(t *testing.T) {
 	if cfg["reviewSkill"] != false {
 		t.Errorf("opt-out config reviewSkill = %v, want false", cfg["reviewSkill"])
 	}
-	for _, h := range skill.Harnesses {
+	for _, h := range skill.Targets() {
 		after, _ := readSkill(t, repo.Root, h.RelativePath)
 		if string(after) != string(before[h.RelativePath]) {
 			t.Errorf("%s changed while opted out (must stay untouched)", h.RelativePath)
@@ -194,11 +202,11 @@ func TestInitReviewSkillOptOutAndReenable(t *testing.T) {
 		t.Errorf("committed reviewSkill=false was not respected")
 	}
 	for _, a := range respect.Actions {
-		if strings.Contains(a, "review skill") {
+		if strings.Contains(a, " skill ") {
 			t.Errorf("opt-out action unexpectedly touched skill: %q", a)
 		}
 	}
-	for _, h := range skill.Harnesses {
+	for _, h := range skill.Targets() {
 		after, _ := readSkill(t, repo.Root, h.RelativePath)
 		if string(after) != string(before[h.RelativePath]) {
 			t.Errorf("%s changed despite committed opt-out", h.RelativePath)
@@ -221,7 +229,7 @@ func TestInitReviewSkillOptOutAndReenable(t *testing.T) {
 	if cfg["reviewSkill"] != true {
 		t.Errorf("re-enabled config reviewSkill = %v, want true", cfg["reviewSkill"])
 	}
-	for _, h := range skill.Harnesses {
+	for _, h := range skill.Targets() {
 		data, _ := readSkill(t, repo.Root, h.RelativePath)
 		inst := skill.Inspect(data)
 		if inst.Version != "v0.3.0" || !inst.BodyMatches {
@@ -244,7 +252,7 @@ func TestInitPreservesModifiedAndUnmanagedSkills(t *testing.T) {
 	if _, err := Init(repo, Options{Executable: exe, Version: "v0.1.0", AcceptPublicRepo: acceptFor(repo)}); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
-	modifiedPath := filepath.Join(repo.Root, filepath.FromSlash(skill.Harnesses[0].RelativePath))
+	modifiedPath := filepath.Join(repo.Root, filepath.FromSlash(skill.Targets()[0].RelativePath))
 	original, _ := os.ReadFile(modifiedPath)
 	edited := strings.Replace(string(original), "## Prompt/model table", "## My local notes", 1)
 	if err := os.WriteFile(modifiedPath, []byte(edited), 0o644); err != nil {
@@ -262,7 +270,7 @@ func TestInitPreservesModifiedAndUnmanagedSkills(t *testing.T) {
 	if string(after) != edited {
 		t.Errorf("locally modified skill was overwritten")
 	}
-	for _, h := range skill.Harnesses[1:] {
+	for _, h := range skill.Targets()[1:] {
 		data, _ := readSkill(t, repo.Root, h.RelativePath)
 		inst := skill.Inspect(data)
 		if inst.Version != "v0.2.0" || !inst.BodyMatches {
@@ -272,7 +280,7 @@ func TestInitPreservesModifiedAndUnmanagedSkills(t *testing.T) {
 
 	// An unrelated pre-existing file at a target path is never overwritten.
 	repo2 := newTempRepo(t)
-	target := filepath.Join(repo2.Root, filepath.FromSlash(skill.Harnesses[1].RelativePath))
+	target := filepath.Join(repo2.Root, filepath.FromSlash(skill.Targets()[1].RelativePath))
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -283,12 +291,74 @@ func TestInitPreservesModifiedAndUnmanagedSkills(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Init with unmanaged file: %v", err)
 	}
-	if !strings.Contains(strings.Join(res2.Warnings, "\n"), "not a promptpacket-managed review skill") {
+	if !strings.Contains(strings.Join(res2.Warnings, "\n"), "not a promptpacket-managed skill") {
 		t.Errorf("unmanaged-file warning missing: %v", res2.Warnings)
 	}
 	kept, _ := os.ReadFile(target)
 	if string(kept) != "hand-written skill\n" {
 		t.Errorf("unrelated user file overwritten: %q", kept)
+	}
+}
+
+func TestInitPreservesModifiedMiningSkillPerFile(t *testing.T) {
+	repo := newTempRepo(t)
+	exe := filepath.Join(t.TempDir(), "promptpacket")
+	if err := os.WriteFile(exe, []byte("placeholder"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Init(repo, Options{Executable: exe, Version: "v0.1.0", AcceptPublicRepo: acceptFor(repo)}); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	// Pick two promptpacket-skill-miner targets: one locally modified managed
+	// file and one unmanaged file; both must be preserved on a version update.
+	targets := skill.Targets()
+	minerTargets := make([]skill.Target, 0)
+	for _, target := range targets {
+		if target.Skill == skill.SkillMinerName {
+			minerTargets = append(minerTargets, target)
+		}
+	}
+	if len(minerTargets) != len(skill.Harnesses) {
+		t.Fatalf("miner targets = %d, want %d", len(minerTargets), len(skill.Harnesses))
+	}
+	modifiedPath := filepath.Join(repo.Root, filepath.FromSlash(minerTargets[0].RelativePath))
+	original, err := os.ReadFile(modifiedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited := strings.Replace(string(original), "## Output (numbered candidates)", "## Locally edited miner notes", 1)
+	if edited == string(original) {
+		t.Fatalf("miner template missing expected edit anchor")
+	}
+	if err := os.WriteFile(modifiedPath, []byte(edited), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	unmanagedPath := filepath.Join(repo.Root, filepath.FromSlash(minerTargets[1].RelativePath))
+	if err := os.WriteFile(unmanagedPath, []byte("hand-written mining skill\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	up, err := Init(repo, Options{Executable: exe, Version: "v0.2.0", AcceptPublicRepo: acceptFor(repo)})
+	if err != nil {
+		t.Fatalf("Init after mining edits: %v", err)
+	}
+	warn := strings.Join(up.Warnings, "\n")
+	for _, want := range []string{minerTargets[0].RelativePath, "has local modifications or an invalid managed header", minerTargets[1].RelativePath, "not a promptpacket-managed skill"} {
+		if !strings.Contains(warn, want) {
+			t.Errorf("mining warning missing %q: %v", want, up.Warnings)
+		}
+	}
+	if after, _ := os.ReadFile(modifiedPath); string(after) != edited {
+		t.Errorf("locally modified mining skill was overwritten")
+	}
+	if after, _ := os.ReadFile(unmanagedPath); string(after) != "hand-written mining skill\n" {
+		t.Errorf("unmanaged mining skill was overwritten")
+	}
+	// The remaining unmodified mining harness target updates normally.
+	data, _ := readSkill(t, repo.Root, minerTargets[2].RelativePath)
+	inst := skill.Inspect(data)
+	if inst.Version != "v0.2.0" || !inst.BodyMatches || !skill.ContentMatchesSkill(skill.SkillMinerName, data, "v0.2.0") {
+		t.Errorf("unmodified mining skill %s not updated: %+v", minerTargets[2].RelativePath, inst)
 	}
 }
 
@@ -374,7 +444,7 @@ func TestInitValidatesInjectedVersionBeforeWiring(t *testing.T) {
 			t.Errorf("Init with version %q error echoes input: %q", bad, err)
 		}
 	}
-	if _, ok := readSkill(t, repo.Root, skill.Harnesses[0].RelativePath); ok {
+	if _, ok := readSkill(t, repo.Root, skill.Targets()[0].RelativePath); ok {
 		t.Error("invalid version still installed a review skill")
 	}
 	if _, err := os.Stat(filepath.Join(repo.Root, repoConfigFile)); !os.IsNotExist(err) {
@@ -388,8 +458,8 @@ func TestInitValidatesInjectedVersionBeforeWiring(t *testing.T) {
 	if !res.ReviewSkillEnabled || res.ReviewSkillVersion != "dev" {
 		t.Errorf("dev init result = enabled %v version %q, want enabled dev", res.ReviewSkillEnabled, res.ReviewSkillVersion)
 	}
-	if data, ok := readSkill(t, repo.Root, skill.Harnesses[0].RelativePath); !ok || !skill.ContentMatches(data, "dev") {
-		t.Errorf("dev init did not install a dev-stamped review skill (ok=%v)", ok)
+	if data, ok := readSkill(t, repo.Root, skill.Targets()[0].RelativePath); !ok || !skill.ContentMatchesSkill(skill.Targets()[0].Skill, data, "dev") {
+		t.Errorf("dev init did not install a dev-stamped skill (ok=%v)", ok)
 	}
 }
 
@@ -407,10 +477,10 @@ func TestInitDryRunPlansConfigAndSkillWithoutWriting(t *testing.T) {
 	if !strings.Contains(joined, "write .promptpacket.json (reviewSkill: true)") {
 		t.Errorf("dry-run missing config action: %v", res.Actions)
 	}
-	if !strings.Contains(joined, "install review skill (version v0.1.0)") {
+	if !strings.Contains(joined, "install skill promptpacket-review (version v0.1.0)") {
 		t.Errorf("dry-run missing skill action: %v", res.Actions)
 	}
-	if _, ok := readSkill(t, repo.Root, skill.Harnesses[0].RelativePath); ok {
+	if _, ok := readSkill(t, repo.Root, skill.Targets()[0].RelativePath); ok {
 		t.Errorf("dry-run wrote a skill file")
 	}
 	if _, err := os.Stat(filepath.Join(repo.Root, repoConfigFile)); !os.IsNotExist(err) {

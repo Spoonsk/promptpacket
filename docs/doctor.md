@@ -44,7 +44,8 @@ idempotent and reports that no repairs were needed (or that none are
 auto-fixable when issues remain). The repair steps never use the network and
 never fetch org rules or org policy (the read-only visibility check described
 below still runs during diagnosis); `--fix` never writes committed config,
-org caches, review skill files, public-repo acknowledgment or visibility state,
+org caches, embedded skill files, public-repo acknowledgment or visibility
+state,
 and never changes prompt data, the pending spool, notes or history. Repairs
 outside that safe set are named in the fix text but not applied (for example
 invalid committed configuration, org rules/policy cache refresh, an invalid
@@ -107,9 +108,11 @@ nagging a reinstall. The detection is **all of** these signals absent:
   `.promptpacket.json` does not qualify as clean (it stays diagnosed as invalid
   configuration); an absent file or a valid file with only preserved unrelated
   fields does qualify;
-- no unmodified managed review skill file (`Managed && ValidHeader &&
-  BodyMatches`) at a supported harness path (unmanaged files and locally
-  modified managed skills preserved by uninstall do not count).
+- no unmodified managed embedded skill file (`Managed && ValidHeader &&
+  BodyMatches`) at any embedded skill × supported harness path (unmanaged files
+  and locally modified managed skills preserved by uninstall do not count;
+  see [skills.md](skills.md)). The clean-state check inspects every embedded
+  skill and harness target.
 
 Preserved prompt data and unrelated user configuration are **not** treated as
 installed signals: `refs/notes/promptpacket` notes (preserved by default),
@@ -288,7 +291,7 @@ Tests use real temporary git repositories and `httptest` forge API servers only
   invalid pending spool, missing public ack, org rules cache missing,
   no-new-prompts/no-log, note without trailer, trailer without note)
   diagnosed by name; sentinel prompt/secret leak checks; `--fix` never touches
-  committed config, review skill files, public-repo acknowledgment or notes;
+  committed config, embedded skill files, public-repo acknowledgment or notes;
   uninstall clean-state and uninstall CLI round trip tests in
   `internal/cli/uninstall_e2e_test.go`.
 
@@ -298,3 +301,4 @@ Tests use real temporary git repositories and `httptest` forge API servers only
 - [configuration.md](configuration.md) — effective settings, layers, org policy.
 - [redaction-rules.md](redaction-rules.md) — built-in/repo/org/local rules layers.
 - [init-design.md](init-design.md) — init wiring, hooks, notes, public-repo lock and clean uninstall.
+- [skills.md](skills.md) — embedded skill family, shared mining conventions, `promptpacket history` and Skill Miner.

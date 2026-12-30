@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Spoonsk/promptpacket/internal/rulelayers"
+	"github.com/Spoonsk/promptpacket/internal/skill"
 )
 
 func cliPolicyFixture(t *testing.T, env []string, policyContent string) (source, rel, commit, sha string) {
@@ -780,12 +781,12 @@ func TestE2EReviewSkillPolicyLockAndFlagRefusal(t *testing.T) {
 	if initRes.code != 0 {
 		t.Fatalf("init with forced reviewSkill=false failed: %s\n%s", initRes.stdout, initRes.stderr)
 	}
-	if !strings.Contains(initRes.stdout, "Review skill: opted out") {
-		t.Errorf("init stdout missing opted-out review skill:\n%s", initRes.stdout)
+	if !strings.Contains(initRes.stdout, "PromptPacket skills: opted out") {
+		t.Errorf("init stdout missing opted-out skill family:\n%s", initRes.stdout)
 	}
-	for _, relPath := range []string{".opencode/skills/promptpacket-review/SKILL.md", ".claude/skills/promptpacket-review/SKILL.md", ".github/skills/promptpacket-review/SKILL.md"} {
+	for _, relPath := range skill.TargetPaths() {
 		if _, err := os.Stat(filepath.Join(r.dir, filepath.FromSlash(relPath))); !os.IsNotExist(err) {
-			t.Errorf("review skill installed despite forced false policy: %s", relPath)
+			t.Errorf("skill installed despite forced false policy: %s", relPath)
 		}
 	}
 	cfgRes := r.cli("config", "--json")

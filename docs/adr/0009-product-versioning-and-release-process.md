@@ -249,3 +249,15 @@ first live release were implemented in #47/#48/#49 with `v0.1.0` published
   verification release and any `PYPI_API_TOKEN` issuance/rotation are
   maintainer-only and are not run by issue #45 automation tests; documentation
   and verification checklist live in [release-process.md](../release-process.md).
+
+### 2026-12-29 — embedded skill family shares the product version stamp (issue #79)
+
+- The whole embedded skill family (review + mining skills) shares the single
+  product version stamp written by `init` (`promptpacket-skill-version` plus
+  body hash). `init` and `promptpacket uninstall` install/update/remove the
+  family together, and skill upgrades flow through the pinned binary version
+  and reviewed PRs. The per-entry log schema version remains independent, and
+  mining adds no schema or version field.
+- Evidence: issue #79; [skills.md](../skills.md); `internal/skill/skill.go`;
+  [ADR 0006](0006-advisory-review-model-and-skill-pipeline-split.md)
+  2026-12-29 amendment.

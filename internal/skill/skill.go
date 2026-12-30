@@ -1,6 +1,6 @@
-// Package skill embeds the promptpacket review skill payload, renders it
-// stamped with the product version, and inspects installed copies so `init`
-// can install, update, or preserve locally modified files safely.
+// Package skill embeds the PromptPacket skill family payloads, renders each
+// skill stamped with the product version, and inspects installed copies so
+// `init` can install, update, or preserve locally modified files safely.
 package skill
 
 import (
@@ -14,14 +14,16 @@ import (
 // Name is the installed review skill name (directory name and frontmatter name).
 const Name = "promptpacket-review"
 
+// SkillMinerName is the installed Skill Miner skill name.
+const SkillMinerName = "promptpacket-skill-miner"
+
 // Embedded management lines. The body hash covers the skill content without
 // these stamp lines, so local edits (including frontmatter edits) are detected.
 const (
-	ManagedMarker     = "<!-- promptpacket-skill: installed by `promptpacket init`; managed. Do not edit. -->"
-	versionPrefix     = "<!-- promptpacket-skill-version: "
-	bodyHashPrefix    = "<!-- promptpacket-skill-body-sha256: "
-	stampLineSuffix   = " -->"
-	skillTemplatePath = "promptpacket-review/SKILL.md"
+	ManagedMarker   = "<!-- promptpacket-skill: installed by `promptpacket init`; managed. Do not edit. -->"
+	versionPrefix   = "<!-- promptpacket-skill-version: "
+	bodyHashPrefix  = "<!-- promptpacket-skill-body-sha256: "
+	stampLineSuffix = " -->"
 
 	// sharedPlaceholderPrefix opens an include placeholder that embeds a shared
 	// fragment into a skill template at render time. A placeholder must appear
@@ -31,11 +33,25 @@ const (
 	sharedPlaceholderNeedle = "<!-- promptpacket-shared"
 )
 
-//go:embed promptpacket-review/SKILL.md
+//go:embed promptpacket-review/SKILL.md promptpacket-skill-miner/SKILL.md
 var skillFS embed.FS
 
 //go:embed shared/mining-conventions.md
 var sharedFS embed.FS
+
+// Skill describes one embedded skill template.
+type Skill struct {
+	Name         string
+	TemplatePath string
+}
+
+// Skills is the embedded skill family registry. Every embedded skill is
+// rendered, version-stamped, installed, updated, inspected and uninstalled
+// together under the existing reviewSkill opt-out.
+var Skills = []Skill{
+	{Name: Name, TemplatePath: "promptpacket-review/SKILL.md"},
+	{Name: SkillMinerName, TemplatePath: "promptpacket-skill-miner/SKILL.md"},
+}
 
 // sharedFragments maps include placeholder names to embedded fragment paths.
 // Mining skills include these fragments instead of duplicating conventions.
@@ -43,18 +59,62 @@ var sharedFragments = map[string]string{
 	"mining-conventions": "shared/mining-conventions.md",
 }
 
-// Harness describes one supported harness skill installation target.
+// Harness describes one supported harness skill installation root.
 type Harness struct {
-	Name         string
+	Name      string
+	SkillRoot string
+	// RelativePath is the review-skill repo-relative path. It is kept for
+	// backward compatibility; use Targets for every embedded skill.
 	RelativePath string
 }
 
-// Harnesses lists the supported harness installations, with repository-relative
+// Path returns the repo-relative SKILL.md path for skillName on this harness.
+func (h Harness) Path(skillName string) string {
+	return h.SkillRoot + "/" + skillName + "/SKILL.md"
+}
+
+// Harnesses lists the supported harness skill roots, with repository-relative
 // slash paths. The installed files are committed and upgraded through review.
 var Harnesses = []Harness{
-	{Name: "opencode", RelativePath: ".opencode/skills/" + Name + "/SKILL.md"},
-	{Name: "claude-code", RelativePath: ".claude/skills/" + Name + "/SKILL.md"},
-	{Name: "copilot", RelativePath: ".github/skills/" + Name + "/SKILL.md"},
+	{Name: "opencode", SkillRoot: ".opencode/skills", RelativePath: ".opencode/skills/" + Name + "/SKILL.md"},
+	{Name: "claude-code", SkillRoot: ".claude/skills", RelativePath: ".claude/skills/" + Name + "/SKILL.md"},
+	{Name: "copilot", SkillRoot: ".github/skills", RelativePath: ".github/skills/" + Name + "/SKILL.md"},
+}
+
+// Target is one concrete embedded skill installation target: a skill on one
+// harness, with its repository-relative slash path.
+type Target struct {
+	Skill        string
+	Harness      string
+	RelativePath string
+}
+
+// Targets returns every embedded skill × supported harness target in
+// deterministic skill-major order (all harnesses for promptpacket-review, then
+// all harnesses for promptpacket-skill-miner, and so on).
+func Targets() []Target {
+	out := make([]Target, 0, len(Skills)*len(Harnesses))
+	for _, s := range Skills {
+		for _, h := range Harnesses {
+			out = append(out, Target{
+				Skill:        s.Name,
+				Harness:      h.Name,
+				RelativePath: h.Path(s.Name),
+			})
+		}
+	}
+	return out
+}
+
+// TargetPaths returns only the repo-relative paths of every embedded skill
+// target, in Targets order.
+func TargetPaths() []string {
+	targets := Targets()
+	out := make([]string, 0, len(targets))
+	for _, t := range targets {
+		out = append(out, t.RelativePath)
+	}
+	return out
 }
 
 func normalizeNewlines(s string) string {
@@ -62,15 +122,34 @@ func normalizeNewlines(s string) string {
 	return strings.ReplaceAll(s, "\r", "\n")
 }
 
-// Template returns the normalized skill content shipped in this repo (without
-// version stamp lines).
-func Template() string {
-	data, err := skillFS.ReadFile(skillTemplatePath)
+func templatePathFor(name string) (string, bool) {
+	for _, s := range Skills {
+		if s.Name == name {
+			return s.TemplatePath, true
+		}
+	}
+	return "", false
+}
+
+// TemplateFor returns the normalized raw skill template shipped in this repo
+// for name (without expanded shared fragments or version stamp lines).
+func TemplateFor(name string) string {
+	path, ok := templatePathFor(name)
+	if !ok {
+		panic("skill: unknown embedded skill: " + name)
+	}
+	data, err := skillFS.ReadFile(path)
 	if err != nil {
 		// The file is embedded at build time; a miss is a programming error.
-		panic("skill: embedded review skill missing: " + err.Error())
+		panic("skill: embedded skill missing: " + err.Error())
 	}
 	return normalizeNewlines(string(data))
+}
+
+// Template returns the normalized review skill content shipped in this repo
+// (without expanded shared fragments or version stamp lines).
+func Template() string {
+	return TemplateFor(Name)
 }
 
 func splitFrontmatter(normalized string) (front, body string, ok bool) {
@@ -186,11 +265,18 @@ func renderTemplate(template, version string) []byte {
 	return []byte(b.String())
 }
 
+// RenderSkill returns the installed content for embedded skill name, stamped
+// with version. Shared placeholders are expanded before hashing. The
+// frontmatter stays first so harness skill discovery recognizes the skill.
+func RenderSkill(name, version string) []byte {
+	return renderTemplate(TemplateFor(name), version)
+}
+
 // Render returns the installed review skill file content stamped with version.
 // Shared placeholders are expanded before hashing. The frontmatter stays first
 // so harness skill discovery recognizes the skill.
 func Render(version string) []byte {
-	return renderTemplate(Template(), version)
+	return RenderSkill(Name, version)
 }
 
 // Installation describes an inspected skill file. Managed is true only when
@@ -252,10 +338,17 @@ func Inspect(content []byte) Installation {
 	return inst
 }
 
+// ContentMatchesSkill reports whether content, ignoring line-ending
+// differences, exactly equals the rendered skill name for version (including
+// stamp lines).
+func ContentMatchesSkill(name string, content []byte, version string) bool {
+	return contentMatchesTemplate(content, TemplateFor(name), version)
+}
+
 // ContentMatches reports whether content, ignoring line-ending differences,
-// exactly equals the rendered skill for version (including stamp lines).
+// exactly equals the rendered review skill for version (including stamp lines).
 func ContentMatches(content []byte, version string) bool {
-	return contentMatchesTemplate(content, Template(), version)
+	return ContentMatchesSkill(Name, content, version)
 }
 
 // contentMatchesTemplate compares content against a rendered template. Shared

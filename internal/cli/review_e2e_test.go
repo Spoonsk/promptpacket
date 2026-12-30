@@ -19,13 +19,13 @@ func TestE2EReviewSkillInitFlagsAndPaths(t *testing.T) {
 	r.addBareRemote("origin")
 
 	res := r.initWired()
-	if !strings.Contains(res.stdout, "Review skill: enabled") {
-		t.Errorf("init stdout missing review skill status:\n%s", res.stdout)
+	if !strings.Contains(res.stdout, "PromptPacket skills: enabled") {
+		t.Errorf("init stdout missing skill status:\n%s", res.stdout)
 	}
 	if !strings.Contains(res.stdout, "not implemented") && !strings.Contains(res.stdout, "Not implemented") {
 		t.Errorf("init stdout missing unimplemented wrapper/pin notice:\n%s", res.stdout)
 	}
-	for _, h := range skill.Harnesses {
+	for _, h := range skill.Targets() {
 		path := filepath.Join(r.dir, filepath.FromSlash(h.RelativePath))
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -38,8 +38,8 @@ func TestE2EReviewSkillInitFlagsAndPaths(t *testing.T) {
 		if inst.Version != version.Version {
 			t.Errorf("%s version stamp = %q, want binary version %q", h.RelativePath, inst.Version, version.Version)
 		}
-		if string(data) != string(skill.Render(version.Version)) {
-			t.Errorf("%s content differs from embedded render for version %q", h.RelativePath, version.Version)
+		if string(data) != string(skill.RenderSkill(h.Skill, version.Version)) {
+			t.Errorf("%s content differs from embedded render for %s version %q", h.RelativePath, h.Skill, version.Version)
 		}
 	}
 	cfgData, err := os.ReadFile(filepath.Join(r.dir, ".promptpacket.json"))
@@ -55,19 +55,19 @@ func TestE2EReviewSkillInitFlagsAndPaths(t *testing.T) {
 	}
 
 	// Idempotent rerun: no changes and no skill churn.
-	before, _ := os.ReadFile(filepath.Join(r.dir, filepath.FromSlash(skill.Harnesses[0].RelativePath)))
+	before, _ := os.ReadFile(filepath.Join(r.dir, filepath.FromSlash(skill.Targets()[0].RelativePath)))
 	rerun := r.initWired()
 	if !strings.Contains(rerun.stdout, "Already configured") {
 		t.Errorf("rerun did not report already configured:\n%s", rerun.stdout)
 	}
-	after, _ := os.ReadFile(filepath.Join(r.dir, filepath.FromSlash(skill.Harnesses[0].RelativePath)))
+	after, _ := os.ReadFile(filepath.Join(r.dir, filepath.FromSlash(skill.Targets()[0].RelativePath)))
 	if string(before) != string(after) {
 		t.Errorf("rerun changed installed review skill")
 	}
 
 	// Local modification is preserved with a warning, not overwritten.
 	modified := strings.Replace(string(before), "## Deterministic inputs", "## Local tweak", 1)
-	target := filepath.Join(r.dir, filepath.FromSlash(skill.Harnesses[0].RelativePath))
+	target := filepath.Join(r.dir, filepath.FromSlash(skill.Targets()[0].RelativePath))
 	if err := os.WriteFile(target, []byte(modified), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestE2EReviewSkillOptOutAndReenableCLI(t *testing.T) {
 	if cfg["reviewSkill"] != false {
 		t.Errorf("config reviewSkill = %v, want false", cfg["reviewSkill"])
 	}
-	for _, h := range skill.Harnesses {
+	for _, h := range skill.Targets() {
 		if _, err := os.Stat(filepath.Join(r.dir, filepath.FromSlash(h.RelativePath))); !os.IsNotExist(err) {
 			t.Errorf("opt-out still installed skill at %s", h.RelativePath)
 		}
@@ -124,7 +124,7 @@ func TestE2EReviewSkillOptOutAndReenableCLI(t *testing.T) {
 	if !strings.Contains(respect.stdout, "opted out") {
 		t.Errorf("committed opt-out not reported:\n%s", respect.stdout)
 	}
-	for _, h := range skill.Harnesses {
+	for _, h := range skill.Targets() {
 		if _, err := os.Stat(filepath.Join(r.dir, filepath.FromSlash(h.RelativePath))); !os.IsNotExist(err) {
 			t.Errorf("committed opt-out still installed skill at %s", h.RelativePath)
 		}
@@ -143,7 +143,7 @@ func TestE2EReviewSkillOptOutAndReenableCLI(t *testing.T) {
 	if cfg["reviewSkill"] != true {
 		t.Errorf("re-enabled config reviewSkill = %v, want true", cfg["reviewSkill"])
 	}
-	for _, h := range skill.Harnesses {
+	for _, h := range skill.Targets() {
 		if _, err := os.Stat(filepath.Join(r.dir, filepath.FromSlash(h.RelativePath))); err != nil {
 			t.Errorf("--review-skill did not install %s: %v", h.RelativePath, err)
 		}

@@ -1,11 +1,14 @@
-# `init` design — wrapper/pin install, git hooks, notes wiring, review skill
+# `init` design — wrapper/pin install, git hooks, notes wiring, embedded skills
 
 *Status: **Proposal** for issue #4 (skeleton), **partially implemented**.
 Transport work (#5) implements the per-clone git-notes wiring, hook shims
 (`commit-msg`, `post-commit`, `pre-push`) and the manual setup equivalents; see
 [transport.md](transport.md) for shipped hook mechanics. Review-skill
 installation and the `reviewSkill` field in committed `.promptpacket.json`
-are implemented too; see [review.md](review.md). The public-repository lock
+are implemented too; the embedded skill family (review and mining skills,
+shared conventions and harness paths) is documented in
+[skills.md](skills.md) and the review skill/table in [review.md](review.md).
+The public-repository lock
 (best-effort visibility detection and typed acknowledgment at init) is
 implemented; see
 [Public-repository lock](#public-repository-lock-implemented). Custom
@@ -39,8 +42,8 @@ wrapper) or directly from the binary, and it:
 3. wires the per-clone **git-notes configuration** (`refs/notes/promptpacket`
    fetch/push refspecs and `notes.rewriteRef`);
 4. writes the committed **repository config**;
-5. installs the **review skill** into the harness, version-pinned, with an
-   opt-out.
+5. installs the embedded **skill family** (review and mining skills) into the
+   harnesses, version-pinned, with an opt-out.
 
 The version pin is always per repository and exact — never a global install.
 `init` is idempotent and safe to re-run after upgrading the pinned version.
@@ -54,7 +57,7 @@ pipeline examples (own issues, copy-and-own examples).
 
 `--dry-run`, `--remote <name>`, `--accept-public-repo <name>`,
 `--no-review-skill` and `--review-skill` are implemented (the latter two
-manage `reviewSkill` config and the review skill; `--accept-public-repo` is
+manage `reviewSkill` config and the embedded skill family; `--accept-public-repo` is
 the public-repository lock acknowledgment). `--ecosystem` is still design
 intent and is rejected with a "not implemented yet" message until
 wrapper/config pin work lands.
@@ -63,8 +66,8 @@ wrapper/config pin work lands.
 | --- | --- |
 | `--dry-run` | Print the planned file writes, git config changes and hook commands without applying them. |
 | `--ecosystem auto\|npm\|pip\|config` | Override ecosystem detection. Default `auto`. |
-| `--no-review-skill` | Do not install the review skill; records the opt-out in repo config. |
-| `--review-skill` | Re-enable and install the review skill, overriding an existing opt-out. |
+| `--no-review-skill` | Do not install/update the embedded skill family; records the opt-out in repo config. |
+| `--review-skill` | Re-enable and install the embedded skill family, overriding an existing opt-out. |
 | `--remote <name>` | Remote whose notes refspecs are wired. Default: the remote of the current branch, falling back to `origin`. |
 | `--accept-public-repo <name>` | Explicit typed acknowledgment for a public or unknown-visibility repository; must match the displayed repository name (`--accept-public-repo=<name>` is also accepted). See [Public-repository lock](#public-repository-lock-implemented). |
 
@@ -146,9 +149,11 @@ updated through reviewed pull requests like the wrapper pin.
   `orchestratorCaptureRules` matcher list (and local per-clone
   `promptpacket.captureOrchestratorSession` exact-session key) for OpenCode
   direct-child orchestrator prompts; org policy can force it off).
-- `reviewSkill` — whether `init` installs/updates the review skill. Set to
+- `reviewSkill` — whether `init` installs/updates the embedded skill family
+  (review + mining skills; see [skills.md](skills.md)). Set to
   `false` by `--no-review-skill`; default `true`; `--review-skill` stores
-  `true` and overrides an existing opt-out.
+  `true` and overrides an existing opt-out. The existing boolean/flags govern
+  the whole bundle; no new config keys.
 - `publicRepoAcknowledgment` — recorded by `init` only when a public or
   unknown-visibility repository is explicitly accepted with
   `--accept-public-repo <displayed name>` (see
@@ -398,40 +403,43 @@ equivalent (see [Manual setup](#6-manual-setup-readme-documented)).
 Worktrees share the notes ref and the clone's git config/hooks, so running
 `init` once per clone covers all its worktrees.
 
-## 5. Review-skill install (opt-out)
+## 5. Embedded skills install (opt-out)
 
-The review skill ships in this repository and must match the binary version
-(skill/schema drift breaks review silently), so it is installed, not an
-example (unlike pipeline files). The payload lives at
-`internal/skill/promptpacket-review/SKILL.md`, is embedded in the binary with
-`go:embed`, and its content contract is documented in [review.md](review.md).
+The embedded skill family ships in this repository and must match the binary
+version (skill/schema drift breaks review and mining silently), so it is
+installed, not an example (unlike pipeline files). Every embedded skill
+payload lives under `internal/skill/<skill>/SKILL.md`, is embedded in the
+binary with `go:embed`, and its content contract is documented in
+[skills.md](skills.md) (overview, shared mining-conventions fragment and all
+paths) and [review.md](review.md) (review skill). The family currently
+contains `promptpacket-review` and `promptpacket-skill-miner`.
 
 Implemented behaviour:
 
-- Default: `init` installs the embedded skill payload into the supported
+- Default: `init` installs every embedded skill payload into the supported
   harness skill directories, stamped with the binary's product version (a
   managed marker, `promptpacket-skill-version`, and a body hash after the
-  frontmatter) so drift is detected on the next `init` or upgrade. The
-  installed files are committed so the team upgrades the skill through reviewed
-  pull requests alongside the wrapper pin.
-- Supported target paths:
-
-  | Harness | Path |
-  | --- | --- |
-  | OpenCode | `.opencode/skills/promptpacket-review/SKILL.md` |
-  | Claude Code | `.claude/skills/promptpacket-review/SKILL.md` |
-  | VS Code/Copilot | `.github/skills/promptpacket-review/SKILL.md` |
-
+  frontmatter; shared mining-conventions fragments are expanded at render time
+  before hashing) so drift is detected on the next `init` or upgrade. The
+  installed files are committed so the team upgrades the skill family through
+  reviewed pull requests alongside the wrapper pin.
+- Supported harness skill roots and installed paths (every embedded skill ×
+  every harness): see the full table in [skills.md](skills.md); each skill
+  installs to `.opencode/skills/<skill>/SKILL.md`,
+  `.claude/skills/<skill>/SKILL.md` and `.github/skills/<skill>/SKILL.md`.
 - Opt-out: `--no-review-skill` (and `"reviewSkill": false` in
   `.promptpacket.json`) records the opt-out in committed config, skips
-  installing/updating the skill and leaves any existing skill files untouched;
-  `--review-skill` re-enables it and stores `reviewSkill: true`. The flags
-  cannot be combined; a committed opt-out is respected by default reruns.
-- When the binary is upgraded and `init` is re-run, an unmodified version-
-  mismatched (or template-changed) managed skill is updated to the binary's
-  version. A locally modified managed skill (body hash mismatch) or an
-  unrelated pre-existing file at the target path is left untouched with a
-  warning instead of being overwritten.
+  installing/updating the whole embedded skill family and leaves any existing
+  skill files untouched; `--review-skill` re-enables it and stores
+  `reviewSkill: true`. The flags cannot be combined; a committed opt-out is
+  respected by default reruns. Org-policy force/lock semantics on
+  `reviewSkill` are unchanged.
+- When the binary is upgraded and `init` is re-run, an unmodified
+  version-mismatched (or template-changed) managed skill is updated to the
+  binary's version. A locally modified managed skill (body hash mismatch) or
+  an unrelated pre-existing file at any target path is left untouched with a
+  warning naming the relative path instead of being overwritten; other
+  unmodified targets still update.
 - `--dry-run` plans config and skill writes without applying them.
 
 ## 6. Manual setup (README-documented)
@@ -455,8 +463,8 @@ Remaining manual equivalents — installing the wrapper/pin, writing the
 remaining `.promptpacket.json` pin fields (`version`, `ecosystem`,
 `harnesses`), and ecosystem detection — are summarised in the README's Manual
 setup section; they are not runnable until the corresponding implementation
-issues land. The review skill itself is installed by `init` (or opted out).
-`--ecosystem` remains rejected as unimplemented.
+issues land. The embedded skill family itself is installed by `init` (or opted
+out). `--ecosystem` remains rejected as unimplemented.
 
 ## 7. Idempotence, safety, output
 
@@ -464,12 +472,12 @@ issues land. The review skill itself is installed by `init` (or opted out).
   files and wrapper pins are no-ops; mismatches are updated; unknown user files
   are never overwritten without being preserved/chained. (Implemented for the
   git-notes wiring, hook shims, public-repository lock config, `reviewSkill`
-  config and review-skill files in #5 and the review-skill work;
+  config and embedded skill files in #5, the review-skill work and #79;
   wrapper/pin parts remain planned.)
 - `--dry-run` lists every planned git config write, file write and external
   command without applying any of them, and respects the public-repository
   gate (no plan without a valid acknowledgment/flag). (Implemented for the
-  shipped wiring, config and review-skill files.)
+  shipped wiring, config and embedded skill files.)
 - `init` never reads, writes or stores prompts; it touches repo config,
   wrapper manifests, git hooks and git config only.
 - Output ends with next steps: commit the committed changes (config, wrapper
@@ -518,12 +526,13 @@ failure.
   such sentinel-prefixed hooks as installed-artifact signals (not a clean
   uninstalled state) rather than as clean user hooks. Unrelated files in the
   hooks directory are never touched.
-- **Review skill:** uses `skill.Inspect` for each supported harness path.
-  Unmodified managed skill files (`Managed && ValidHeader && BodyMatches`) are
-  removed, along with the `promptpacket-review` directory only when it becomes
-  empty. Unmanaged files and locally modified managed skills (body/hash or
-  header mismatch) are preserved with a warning; parent directories are not
-  removed.
+- **Embedded skills:** uses `skill.Inspect` for every embedded skill ×
+  supported harness path. Unmodified managed skill files (`Managed &&
+  ValidHeader && BodyMatches`) are removed, along with each skill's directory
+  only when it becomes empty. Unmanaged files and locally modified managed
+  skills (body/hash or header mismatch) are preserved with a warning; parent
+  directories are not removed. Clean-state detection inspects all embedded
+  skill targets, and `doctor --fix` still never writes skill files.
 - **Committed `.promptpacket.json`:** removes the init-managed fields
   `reviewSkill` and `publicRepoAcknowledgment`. Removing the acknowledgment is
   deliberate: it is init-written config created by an explicit
@@ -629,7 +638,7 @@ nothing is deleted when the local ref is absent; plain output, stderr warnings
 and JSON warnings agree.
 
 - Hooks and per-clone git config are shared by linked worktrees (removed
-  through the shared hooks dir/config); committed review-skill and
+  through the shared hooks dir/config); committed embedded-skill and
   `.promptpacket.json` files are working-tree files, so run uninstall in the
   worktree/checkout whose files you want cleaned (or pull/apply the committed
   removals) and re-run it per clone.

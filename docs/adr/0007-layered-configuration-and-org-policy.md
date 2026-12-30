@@ -159,3 +159,21 @@ in PR #37.
 - Evidence: issue #51; [ADR 0016](0016-opt-in-orchestrator-prompt-capture.md);
   `internal/config/defs.go`, `parse.go`, `resolve.go`; `internal/orchestrator`;
   [configuration.md](../configuration.md#canonical-settings-table).
+
+### 2026-12-29 — existing reviewSkill boolean governs the embedded skill bundle (issue #79)
+
+- The embedded skill family (`promptpacket-review` and
+  `promptpacket-skill-miner`, plus future mining skills) is installed, updated
+  and opted out by the existing `reviewSkill` boolean and the `init
+  --no-review-skill` / `--review-skill` flags. No new configuration keys or
+  settings are added for the skill family.
+- Mining choices such as all prompts vs just mine and the six-month window are
+  asked at run time and are explicitly never stored as configuration settings
+  or keys (shared conventions, issue #83).
+- Machine-layer `settings.reviewSkill` placement and org-policy
+  bounds/locks/forced values keep their existing semantics and constrain the
+  whole bundle; explicit flags outside an in-force policy still fail loud
+  naming `reviewSkill`, and hook/config behavior remains warn-only.
+- Evidence: issue #79; [skills.md](../skills.md);
+  [configuration.md](../configuration.md); `internal/config/defs.go`,
+  `internal/setup`.
