@@ -92,7 +92,11 @@ Notes on settings with deferred or partial wiring:
   filter/skip pending entries older than the window; the count-only warning
   prints the configured N-day value. Overridable at repo, machine and org
   policy layers, including policy clamping/locking of the default and loud
-  refusal of out-of-policy explicit overrides.
+  refusal of out-of-policy explicit overrides. `backfill` honours the same
+  cutoff by default; `backfill --include-stale` bypasses only the cutoff for
+  that one backfill run with a loud value-free warning naming the effective
+  N-day value (normal capture and hooks never bypass it; see
+  [backfill.md](backfill.md)).
 - **`hookTimeoutSeconds`** is wired end to end: the hard internal timeout for
   `commit-msg` and `post-commit` comes from the effective setting (built-in
   default 5s); the timeout warning prints the configured value. A timeout

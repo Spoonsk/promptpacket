@@ -530,6 +530,251 @@ func TestRunSkipsStaleEntries(t *testing.T) {
 	}
 }
 
+func staleBackfillRepo(t *testing.T) (gitutil.Repo, string, time.Time) {
+	t.Helper()
+	dir := t.TempDir()
+	testGit(t, dir, nil, "init", "-q", "-b", "main")
+	testGit(t, dir, nil, "config", "user.name", "Backfill Test")
+	testGit(t, dir, nil, "config", "user.email", "backfill@example.com")
+	base := time.Now().UTC().Add(-5 * 24 * time.Hour).Truncate(time.Second)
+	testCommit(t, dir, "base.txt", "base\n", "Base", base)
+	testGit(t, dir, nil, "checkout", "-q", "-b", "feature")
+	featureSHA := testCommit(t, dir, "f.txt", "f\n", "Feature far later", base.Add(72*time.Hour))
+	return gitutil.Repo{Root: dir, GitDir: filepath.Join(dir, ".git")}, featureSHA, base
+}
+
+func staleBackfillProvider(base time.Time) fixedProvider {
+	return fixedProvider{sessions: []capture.CapturedSession{{
+		Source: capture.SourceCopilot, ConversationID: "session-stale", Direct: true,
+		Prompts: []capture.PromptRecord{
+			{Source: capture.SourceCopilot, ConversationID: "session-stale", EntryID: "s1", Sequence: 1, Timestamp: base.Add(24 * time.Hour), Prompt: "Stale prompt", Model: "gpt-6-luna", PromptOrigin: capture.PromptOriginHuman},
+		},
+	}}}
+}
+
+func TestRunBranchBaseTargetingResolvesBaseToBranch(t *testing.T) {
+	repo, shaA, shaB, base := newBackfillRepo(t)
+	provider := fixedProvider{sessions: entriesForTest(base, "sk-BACKFILLsyntheticSecret123456")}
+	opts := Options{
+		Repo: repo, CommonGitDir: repo.GitDir, Branch: "feature", Base: "main", StaleWindowDays: 30,
+		Now: time.Now().UTC(), Providers: []capture.Provider{provider}, DryRun: true,
+	}
+	dry, err := Run(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("branch/base dry run: %v", err)
+	}
+	if dry.Range != "main..feature" || !dry.DryRun || dry.CommitsAttached != 2 || dry.EntriesAttached != 4 || len(dry.Attachments) != 2 {
+		t.Fatalf("dry result = %+v", dry)
+	}
+	opts.DryRun = false
+	res, err := Run(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("branch/base backfill: %v", err)
+	}
+	if res.Range != "main..feature" || res.CommitsAttached != 2 || res.EntriesAttached != 4 {
+		t.Fatalf("result = %+v", res)
+	}
+	for _, sha := range []string{shaA, shaB} {
+		if _, exists, rerr := repo.ReadNote(logschema.NoteRef, sha); rerr != nil || !exists {
+			t.Errorf("note for %s exists=%v err=%v", sha, exists, rerr)
+		}
+	}
+}
+
+func TestRunBranchBaseValidationErrorsAreValueFree(t *testing.T) {
+	repo, _, _, _ := newBackfillRepo(t)
+	cases := []struct {
+		name      string
+		opts      Options
+		want      string
+		forbidden []string
+	}{
+		{name: "branch without base", opts: Options{Branch: "feature"}, want: "--branch requires --base"},
+		{name: "base without branch", opts: Options{Base: "main"}, want: "--base requires --branch"},
+		{name: "range and branch conflict", opts: Options{Range: "main..HEAD", Branch: "feature", Base: "main"}, want: "--branch cannot be combined with --range", forbidden: []string{"main..HEAD", "feature"}},
+		{name: "range and base conflict", opts: Options{Range: "main..HEAD", Base: "main"}, want: "--base cannot be combined with --range", forbidden: []string{"main..HEAD"}},
+		{name: "invalid branch whitespace", opts: Options{Branch: "bad branch", Base: "main"}, want: "--branch must be a non-empty", forbidden: []string{"bad branch"}},
+		{name: "option-like branch", opts: Options{Branch: "-feature", Base: "main"}, want: "--branch must be a non-empty", forbidden: []string{"-feature"}},
+		{name: "invalid branch revision syntax", opts: Options{Branch: "feature~1", Base: "main"}, want: "--branch must be a non-empty", forbidden: []string{"feature~1"}},
+		{name: "invalid base", opts: Options{Branch: "feature", Base: "main^"}, want: "--base must be a non-empty", forbidden: []string{"main^"}},
+		{name: "invalid base dots", opts: Options{Branch: "feature", Base: "main..other"}, want: "--base must be a non-empty", forbidden: []string{"main..other"}},
+		{name: "nonexistent branch", opts: Options{Branch: "no-such-branch", Base: "main"}, want: "invalid commit range", forbidden: []string{"no-such-branch"}},
+	}
+	for _, tc := range cases {
+		tc.opts.Repo = repo
+		tc.opts.CommonGitDir = repo.GitDir
+		tc.opts.StaleWindowDays = 30
+		_, err := Run(context.Background(), tc.opts)
+		if err == nil {
+			t.Fatalf("%s: expected error", tc.name)
+		}
+		if !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %q, want %q", tc.name, err.Error(), tc.want)
+		}
+		for _, forbidden := range tc.forbidden {
+			if strings.Contains(err.Error(), forbidden) {
+				t.Errorf("%s: error echoed %q: %q", tc.name, forbidden, err.Error())
+			}
+		}
+	}
+}
+
+func TestValidateTargetRefAcceptsRefsAndRejectsInvalidValues(t *testing.T) {
+	for _, ok := range []string{"HEAD", "main", "feature/foo", "refs/heads/main", "origin/main", "v1.2.3", "release-1.0"} {
+		if err := ValidateTargetRef(ok, "--branch"); err != nil {
+			t.Errorf("ValidateTargetRef(%q) = %v, want nil", ok, err)
+		}
+	}
+	for _, bad := range []string{"", "   ", "-feature", "--base", "bad name", "a..b", "a//b", "feature/", "feature~1", "main^", "a:b", "a@{0}", "foo.lock", "foo."} {
+		err := ValidateTargetRef(bad, "--branch")
+		if err == nil {
+			t.Errorf("ValidateTargetRef(%q) = nil, want error", bad)
+			continue
+		}
+		if !strings.Contains(err.Error(), "--branch") {
+			t.Errorf("ValidateTargetRef(%q) error missing option: %q", bad, err.Error())
+		}
+		if trimmed := strings.TrimSpace(bad); trimmed != "" && strings.Contains(err.Error(), trimmed) {
+			t.Errorf("ValidateTargetRef(%q) error echoed value: %q", bad, err.Error())
+		}
+	}
+}
+
+func TestRunIncludeStaleBypassesOnlyStalenessCutoff(t *testing.T) {
+	repo, featureSHA, base := staleBackfillRepo(t)
+	provider := staleBackfillProvider(base)
+	opts := Options{
+		Repo: repo, CommonGitDir: repo.GitDir, Branch: "feature", Base: "main", StaleWindowDays: 1,
+		Now: time.Now().UTC(), Providers: []capture.Provider{provider},
+	}
+
+	// Default: stale entries are still skipped, with no override warning.
+	res, err := Run(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("backfill stale default: %v", err)
+	}
+	if res.Range != "main..feature" || res.IncludeStale || res.EntriesAttached != 0 || res.EntriesSkipped != 1 || res.CommitsAttached != 0 {
+		t.Fatalf("default stale result = %+v", res)
+	}
+	if strings.Contains(strings.Join(res.Warnings, "\n"), "--include-stale") {
+		t.Errorf("default run emitted --include-stale warning: %v", res.Warnings)
+	}
+	if _, exists, _ := repo.ReadNote(logschema.NoteRef, featureSHA); exists {
+		t.Errorf("stale prompt attached without --include-stale")
+	}
+	if _, exists, _ := capture.LoadWatermark(repo.GitDir); exists {
+		t.Errorf("watermark advanced on stale skip")
+	}
+
+	// --include-stale with --dry-run plans attachment with a loud value-free
+	// warning but writes no note and no watermark.
+	opts.IncludeStale = true
+	opts.DryRun = true
+	dry, err := Run(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("include-stale dry run: %v", err)
+	}
+	if !dry.IncludeStale || !dry.DryRun || dry.EntriesAttached != 1 || dry.CommitsAttached != 1 || dry.EntriesSkipped != 0 {
+		t.Fatalf("include-stale dry result = %+v", dry)
+	}
+	warn := strings.Join(dry.Warnings, "\n")
+	if !strings.Contains(warn, "--include-stale") || !strings.Contains(warn, "1-day") || strings.Contains(warn, "Stale prompt") {
+		t.Errorf("include-stale dry warnings = %q", warn)
+	}
+	if _, exists, _ := repo.ReadNote(logschema.NoteRef, featureSHA); exists {
+		t.Errorf("--include-stale --dry-run wrote a note")
+	}
+	if _, exists, _ := capture.LoadWatermark(repo.GitDir); exists {
+		t.Errorf("--include-stale --dry-run wrote a watermark")
+	}
+
+	// Real run attaches the stale entry; the watermark gate is unchanged (no
+	// skips and newest entry <= last processed commit still advances it).
+	opts.DryRun = false
+	out, err := Run(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("include-stale: %v", err)
+	}
+	if !out.IncludeStale || out.EntriesAttached != 1 || out.CommitsAttached != 1 || out.EntriesSkipped != 0 {
+		t.Fatalf("include-stale result = %+v", out)
+	}
+	body, exists, rerr := repo.ReadNote(logschema.NoteRef, featureSHA)
+	if rerr != nil || !exists || !strings.Contains(string(body), "Stale prompt") {
+		t.Fatalf("stale note exists=%v err=%v body=%s", exists, rerr, body)
+	}
+	if _, wmExists, wmErr := capture.LoadWatermark(repo.GitDir); wmErr != nil || !wmExists {
+		t.Errorf("watermark not advanced under unchanged gate: exists=%v err=%v", wmExists, wmErr)
+	}
+
+	// Rerun with --include-stale: the existing note is preserved, its entries
+	// are skipped, and the watermark gate stays closed.
+	if err := os.Remove(capture.WatermarkPath(repo.GitDir)); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	again, err := Run(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("include-stale rerun: %v", err)
+	}
+	if !again.IncludeStale || again.CommitsAlreadyLogged != 1 || again.CommitsAttached != 0 || again.EntriesAttached != 0 || again.EntriesSkipped != 1 {
+		t.Fatalf("include-stale rerun result = %+v", again)
+	}
+	bodyAgain, existsAgain, _ := repo.ReadNote(logschema.NoteRef, featureSHA)
+	if !existsAgain || string(bodyAgain) != string(body) {
+		t.Errorf("existing note overwritten: %q", bodyAgain)
+	}
+	if _, wmExists, _ := capture.LoadWatermark(repo.GitDir); wmExists {
+		t.Errorf("watermark advanced despite skipped existing-note entries")
+	}
+}
+
+func TestRunIncludeStaleDoesNotBypassExclusions(t *testing.T) {
+	repo, shaA, shaB, base := newBackfillRepo(t)
+	testGit(t, repo.Root, nil, "config", "--local", "--add", "promptpacket.excludeConversation", "copilot/session-1")
+	provider := fixedProvider{sessions: entriesForTest(base, "sk-BACKFILLsyntheticSecret123456")}
+	res, err := Run(context.Background(), Options{
+		Repo: repo, CommonGitDir: repo.GitDir, Branch: "feature", Base: "main", StaleWindowDays: 30,
+		IncludeStale: true, Now: time.Now().UTC(), Providers: []capture.Provider{provider},
+	})
+	if err != nil {
+		t.Fatalf("include-stale excluded: %v", err)
+	}
+	if !res.IncludeStale || res.EntriesAttached != 0 || res.CommitsAttached != 0 || res.EntriesSkipped != 4 {
+		t.Fatalf("result = %+v", res)
+	}
+	for _, sha := range []string{shaA, shaB} {
+		if _, exists, _ := repo.ReadNote(logschema.NoteRef, sha); exists {
+			t.Errorf("excluded entry attached to %s under --include-stale", sha)
+		}
+	}
+	if _, exists, _ := capture.LoadWatermark(repo.GitDir); exists {
+		t.Errorf("watermark advanced despite excluded skips")
+	}
+}
+
+func TestRunIncludeStaleWorksWithPush(t *testing.T) {
+	repo, featureSHA, base := staleBackfillRepo(t)
+	remote := filepath.Join(t.TempDir(), "origin.git")
+	testGit(t, filepath.Dir(remote), nil, "init", "-q", "--bare", remote)
+	testGit(t, repo.Root, nil, "remote", "add", "origin", remote)
+	testGit(t, repo.Root, nil, "push", "-q", "origin", "main", "feature")
+	provider := staleBackfillProvider(base)
+	res, err := Run(context.Background(), Options{
+		Repo: repo, CommonGitDir: repo.GitDir, Branch: "feature", Base: "main", StaleWindowDays: 1,
+		IncludeStale: true, Now: time.Now().UTC(), Providers: []capture.Provider{provider},
+		Push: true, Remote: "origin",
+	})
+	if err != nil {
+		t.Fatalf("include-stale push: %v", err)
+	}
+	if !res.IncludeStale || !res.Pushed || res.PushRemote != "origin" || res.EntriesAttached != 1 || res.CommitsAttached != 1 {
+		t.Fatalf("result = %+v", res)
+	}
+	listed := testGit(t, repo.Root, nil, "--git-dir", remote, "notes", "--ref", logschema.NoteRef, "list")
+	if !strings.Contains(listed, featureSHA) {
+		t.Errorf("remote notes missing %s: %q", featureSHA, listed)
+	}
+}
+
 func TestRunNonForcePushFailsOnDivergedRemoteAndSanitizesErrors(t *testing.T) {
 	repo, shaA, shaB, base := newBackfillRepo(t)
 	remote := filepath.Join(t.TempDir(), "origin.git")
