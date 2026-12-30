@@ -27,6 +27,7 @@ the capture providers.
 ```bash
 promptpacket backfill --range main..HEAD --dry-run --json
 promptpacket backfill --range main..HEAD
+promptpacket backfill --range main..HEAD --include-stale
 promptpacket backfill --branch feature/my-branch --base main --dry-run --json
 promptpacket backfill --branch feature/my-branch --base main --include-stale
 promptpacket backfill --branch feature/my-branch --base main --push
@@ -37,9 +38,9 @@ Options:
 | Option | Meaning |
 | --- | --- |
 | `--range <range>` | Commits to consider: a git range such as `main..HEAD` (recommended) resolved with `git rev-list --reverse`, or a single commit-ish such as `HEAD` (default) resolved with `git rev-parse`. Cannot be combined with `--branch`/`--base`. The lower time bound is the first range commit's parent committer time; for a parentless root commit there is no lower time bound, so all scanned prompts up to its committer time are eligible. If the range base has a parent but its timestamp cannot be read (for example a shallow clone with a missing parent object), backfill fails loudly rather than applying an unbounded window. |
-| `--branch <branch>` | Target branch for explicit `<base-ref>..<branch>` targeting with the same range resolution semantics as `--range`. Requires `--base`; no default base branch is inferred and there is no PR-number or forge resolution (`--pr`, forge API lookup, comment POST and forge tokens do not exist in the binary). Mutually exclusive with `--range`. The value must be a non-empty, non-option-like git ref name (or literal `HEAD`; arbitrary revision expressions belong in `--range`); invalid/empty/option-like values are rejected with value-free errors. The resolved `<base-ref>..<branch>` range is reported in human and JSON output. |
-| `--base <ref>` | Explicit base ref required with `--branch` for `<base-ref>..<branch>` targeting (for example `main`, `origin/main`, a tag or a ref name); no default is inferred. Same value validation and value-free errors as `--branch`. |
-| `--include-stale` | Bypasses **only** the effective `attachStaleWindowDays` entry cutoff for this backfill run. Default remains skip stale entries. When active, backfill emits a loud value-free warning naming the override and the effective N-day value, and the JSON report carries `includeStale: true`. Works with `--dry-run` (still writes nothing) and explicit `--push`. Existing notes are never overwritten; capture exclusions still apply; the watermark-advance gate is unchanged. Normal hooks/capture never bypass the cutoff. |
+| `--branch <branch>` | Target branch for explicit `<base-ref>..<branch>` targeting with the same range resolution semantics as `--range`. Requires `--base`; no default base branch is inferred and there is no PR-number or forge resolution (`--pr`, forge API lookup, comment POST and forge tokens do not exist in the binary). Mutually exclusive with `--range`. The value must be a non-empty, non-option-like git ref name (or literal `HEAD`; arbitrary revision expressions belong in `--range`); leading/trailing or internal whitespace, control characters, invalid/empty/option-like values are rejected with value-free errors and never trimmed. The resolved `<base-ref>..<branch>` range is reported in human and JSON output. |
+| `--base <ref>` | Explicit base ref required with `--branch` for `<base-ref>..<branch>` targeting (for example `main`, `origin/main`, a tag or a ref name); no default is inferred. Same value validation (whitespace rejected, not trimmed) and value-free errors as `--branch`. |
+| `--include-stale` | Bypasses **only** the effective `attachStaleWindowDays` entry cutoff for this backfill run. Default remains skip stale entries. When active, backfill emits a loud value-free warning naming the override and the effective N-day value, and the JSON report carries `includeStale: true`. Works with `--range` or `--branch`/`--base`, with `--dry-run` (still writes nothing) and explicit `--push`. It is an explicit manual repair override for that one run: it bypasses the effective cutoff even when config layers or an org policy clamp or lock the setting; it is not a config override, and normal capture/hooks still enforce the effective policy. Existing notes are never overwritten; capture exclusions still apply; the watermark-advance gate is unchanged. |
 | `--dry-run` | Read, redact and plan without writing notes, updating the capture watermark or pushing. Cannot be combined with `--push`. |
 | `--json` | Value-free JSON report (`promptpacket-backfill/0.1`): `schemaVersion` plus `range` (the resolved `<base-ref>..<branch>` when branch-targeting), `dryRun`, `includeStale` (additive boolean field; always present), `commitsConsidered`, `commitsAttached`, `entriesAttached`, `commitsAlreadyLogged`, `entriesSkipped`, `excludedCount`, `attachments` (commit SHA/short SHA and entry count), `warnings`, and `pushed`/`pushRemote` when pushed — counts, SHAs, warning text and flags only, never prompt text. |
 | `--push` | After writing notes, push `refs/notes/promptpacket` to the selected remote so a PR pipeline can fetch it. This is the only network operation in `backfill`; it is non-force and uses existing git credentials. Push failures are reported value-free (remote arguments/credentials are not echoed). The binary stays notes-only and never posts forge comments or takes forge tokens; to refresh a PR comment, rerun your copy-and-own PR pipeline (or its upsert helper) after the push. |
@@ -102,10 +103,12 @@ combined with `--range`, `--base` without `--branch`, `--branch` without
 `--branch <branch> --base <base-ref>` is sugar for the range
 `<base-ref>..<branch>`: both are required (there is no default base branch),
 the pair cannot be combined with `--range`, and the resolved range is reported
-in human and JSON output. Both values must be non-empty, non-option-like git
-ref names (for example `feature/my-branch` and `main`/`origin/main`; literal
-`HEAD` is accepted, arbitrary revision syntax like `HEAD~1` belongs in
-`--range`), validated with value-free errors that do not echo the values.
+in human and JSON output. Both values must be non-empty, non-option-like git ref names (for example
+`feature/my-branch` and `main`/`origin/main`; literal `HEAD` is accepted,
+arbitrary revision syntax like `HEAD~1` belongs in `--range`), validated
+without trimming: leading/trailing or internal whitespace, control characters,
+empty/option-like values and revision syntax are rejected with value-free
+errors that do not echo the values.
 Resolution uses the same `git rev-list --reverse` range semantics, chronological
 commit sort, merge skips, parent-time lower bound and existing-note preservation
 as `--range`. There is no PR-number resolution, forge lookup, `--pr` flag,
@@ -124,7 +127,11 @@ warning names the override and the effective N-day value, and `--json` reports
 Existing notes are never overwritten, local conversation exclusions still
 apply, and the watermark-advance gate is unchanged (advance only when no entries
 were skipped and the newest scanned entry is not newer than the last processed
-commit). Normal capture/hooks never bypass the cutoff.
+commit). Normal capture/hooks never bypass the cutoff. `--include-stale` is an
+explicit manual repair override for that one backfill run and bypasses the
+effective `attachStaleWindowDays` cutoff even when config layers or an org
+policy clamp or lock the setting; it is not a config override, and normal
+capture/hooks still enforce the effective policy.
 
 **Watermark-passed entries need no override:** backfill performs a full scan
 through `capture.FullScan`, which already ignores capture-watermark cursors, so

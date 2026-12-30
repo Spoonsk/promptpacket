@@ -356,7 +356,7 @@ Details: docs/architecture.md, docs/transport.md, docs/configuration.md`,
 		help: `promptpacket backfill — reconstruct missing prompt-log notes for existing commits
 
 Usage:
-  promptpacket backfill [--range <range>] [--dry-run] [--json] [--push] [--remote <name>]
+  promptpacket backfill [--range <range>] [--include-stale] [--dry-run] [--json] [--push] [--remote <name>]
   promptpacket backfill --branch <branch> --base <base-ref> [--include-stale] [--dry-run] [--json] [--push] [--remote <name>]
 
 Reads available local harness session data through the same capture providers
@@ -380,11 +380,15 @@ rewritten, so PromptPacket-* trailers are absent on backfilled commits.
 
 --include-stale bypasses only the attachStaleWindowDays entry cutoff for this
 run (default: stale entries are skipped) and warns loudly; the JSON report
-records includeStale. Existing notes are never overwritten and the
-watermark-advance gate is unchanged. Backfill already performs a full scan that
-ignores capture-watermark cursors, so entries behind the capture watermark are
-eligible whenever local session data still exists; there is no separate
-watermark override flag.
+records includeStale. It works with either targeting form, for example
+'promptpacket backfill --range main..HEAD --include-stale'. It is an explicit
+manual repair override for that one run: it bypasses the effective cutoff even
+when config layers or an org policy clamp or lock attachStaleWindowDays; it is
+not a config override, and normal capture/hooks still enforce the effective
+policy. Existing notes are never overwritten and the watermark-advance gate is
+unchanged. Backfill already performs a full scan that ignores capture-watermark
+cursors, so entries behind the capture watermark are eligible whenever local
+session data still exists; there is no separate watermark override flag.
 
 --dry-run reads, redacts and plans without writing notes, the watermark or
 pushing. --push pushes refs/notes/promptpacket to the selected remote (default

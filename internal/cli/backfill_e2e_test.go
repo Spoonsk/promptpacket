@@ -175,9 +175,12 @@ func TestBackfillCLIUsageFlagsAndExitCodes(t *testing.T) {
 		t.Errorf("backfill --help = code %d stdout %q stderr %q", help.code, help.stdout, help.stderr)
 	}
 	for _, want := range []string{
+		"promptpacket backfill [--range <range>] [--include-stale] [--dry-run]",
 		"--branch <branch>", "--base <base-ref>", "--include-stale",
+		"--range main..HEAD --include-stale",
 		"no default base branch", "no PR-number or forge lookup", "no --pr flag",
 		"watermark override flag", "binary never", "posts forge comments", "existing notes are never overwritten",
+		"org policy clamp or lock", "not a config override",
 	} {
 		if !strings.Contains(help.stdout, want) {
 			t.Errorf("backfill --help missing %q:\n%s", want, help.stdout)
@@ -208,6 +211,8 @@ func TestBackfillCLIUsageFlagsAndExitCodes(t *testing.T) {
 		{"option-like base", []string{"backfill", "--branch", "feature", "--base=--main"}, "--base must be a non-empty"},
 		{"invalid branch syntax", []string{"backfill", "--branch", "bad name", "--base", "main"}, "--branch must be a non-empty"},
 		{"invalid base syntax", []string{"backfill", "--branch", "feature", "--base", "main..other"}, "--base must be a non-empty"},
+		{"padded branch", []string{"backfill", "--branch", " feature", "--base", "main"}, "--branch must be a non-empty"},
+		{"padded base", []string{"backfill", "--branch", "feature", "--base", "main "}, "--base must be a non-empty"},
 	}
 	for _, tc := range usageCases {
 		res := r.cli(tc.args...)
@@ -235,11 +240,17 @@ func TestBackfillCLIUsageFlagsAndExitCodes(t *testing.T) {
 	if badRange.code != 1 || !strings.Contains(badRange.stderr, "invalid commit") {
 		t.Errorf("invalid range = (%d, %q, %q), want exit 1 invalid commit", badRange.code, badRange.stdout, badRange.stderr)
 	}
+	// A failed target resolution must not print the --include-stale bypass
+	// warning before the error.
+	badStaleRange := r.cli("backfill", "--range", "no-such-ref", "--include-stale")
+	if badStaleRange.code != 1 || !strings.Contains(badStaleRange.stderr, "invalid commit") || strings.Contains(badStaleRange.stderr, "--include-stale") {
+		t.Errorf("--include-stale invalid range = (%d, %q, %q), want exit 1 without bypass warning", badStaleRange.code, badStaleRange.stdout, badStaleRange.stderr)
+	}
 	// Syntactically valid but nonexistent branch/base refs fail at range
-	// resolution (exit 1) and never echo the ref values.
-	badBranch := r.cli("backfill", "--branch", "no-such-branch", "--base", "main")
-	if badBranch.code != 1 || !strings.Contains(badBranch.stderr, "invalid commit range") || strings.Contains(badBranch.stderr, "no-such-branch") {
-		t.Errorf("nonexistent branch = (%d, %q, %q), want exit 1 value-free invalid commit range", badBranch.code, badBranch.stdout, badBranch.stderr)
+	// resolution (exit 1) and never echo the ref values or the bypass warning.
+	badBranch := r.cli("backfill", "--branch", "no-such-branch", "--base", "main", "--include-stale")
+	if badBranch.code != 1 || !strings.Contains(badBranch.stderr, "invalid commit range") || strings.Contains(badBranch.stderr, "no-such-branch") || strings.Contains(badBranch.stderr, "--include-stale") {
+		t.Errorf("nonexistent branch = (%d, %q, %q), want exit 1 value-free invalid commit range without bypass warning", badBranch.code, badBranch.stdout, badBranch.stderr)
 	}
 	// --push with no local notes ref to push is exit 1 (nothing attached and no ref).
 	noRef := r.cli("backfill", "--range", "main..HEAD", "--push")
@@ -405,6 +416,33 @@ func TestE2EBackfillCLIIncludeStale(t *testing.T) {
 	}
 	if strings.Contains(defaultRun.stdout, "--include-stale") || strings.Contains(defaultRun.stderr, "--include-stale") {
 		t.Errorf("default run mentioned include-stale: stdout=%q stderr=%q", defaultRun.stdout, defaultRun.stderr)
+	}
+
+	// --include-stale works with --range targeting too (the flag is independent
+	// of branch/base targeting): same override, range echoed as given, nothing
+	// written on --dry-run.
+	rangeDry := r.cliEnv(extra, "backfill", "--range", "main..HEAD", "--include-stale", "--dry-run", "--json")
+	if rangeDry.code != 0 {
+		t.Fatalf("--range --include-stale --dry-run --json = code %d stderr %q", rangeDry.code, rangeDry.stderr)
+	}
+	rangeRep := decode(t, rangeDry.stdout)
+	if rangeRep.Range != "main..HEAD" || !rangeRep.DryRun || !rangeRep.IncludeStale || rangeRep.CommitsAttached != 1 || rangeRep.EntriesAttached != 1 || rangeRep.EntriesSkipped != 0 {
+		t.Errorf("--range --include-stale report = %+v", rangeRep)
+	}
+	rangeWarn := strings.Join(rangeRep.Warnings, "\n")
+	if !strings.Contains(rangeWarn, "--include-stale") || !strings.Contains(rangeWarn, "30-day") || !strings.Contains(rangeDry.stderr, "--include-stale") || !strings.Contains(rangeDry.stderr, "30-day") {
+		t.Errorf("--range --include-stale warnings = %q stderr=%q", rangeWarn, rangeDry.stderr)
+	}
+	for _, text := range []string{rangeDry.stdout, rangeDry.stderr} {
+		if strings.Contains(text, secret) || strings.Contains(text, marker) {
+			t.Errorf("--range --include-stale output leaked prompt/secret:\n%s", text)
+		}
+	}
+	if _, ok := r.note(featureSHA); ok {
+		t.Errorf("--range --include-stale --dry-run wrote a note")
+	}
+	if _, err := os.Stat(watermarkPath); err == nil {
+		t.Errorf("--range --include-stale --dry-run wrote a capture watermark")
 	}
 
 	// --include-stale --dry-run human: loud value-free warning, resolved range,

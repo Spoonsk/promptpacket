@@ -96,9 +96,6 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		return Result{}, rerr
 	}
 	res := Result{Range: rng, DryRun: opts.DryRun, IncludeStale: opts.IncludeStale}
-	if opts.IncludeStale {
-		res.Warnings = append(res.Warnings, fmt.Sprintf("--include-stale bypassed the %d-day attachStaleWindowDays staleness cutoff for this run; stale entries were eligible for attachment (existing notes are never overwritten; watermark-advance gate unchanged)", opts.StaleWindowDays))
-	}
 	commonGitDir := strings.TrimSpace(opts.CommonGitDir)
 	if commonGitDir == "" {
 		commonGitDir = opts.Repo.CommonGitDirContext(ctx)
@@ -106,6 +103,9 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	commits, err := resolveCommits(ctx, opts.Repo, rng)
 	if err != nil {
 		return res, err
+	}
+	if opts.IncludeStale {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("--include-stale bypassed the %d-day attachStaleWindowDays staleness cutoff for this run; stale entries were eligible for attachment (existing notes are never overwritten; watermark-advance gate unchanged)", opts.StaleWindowDays))
 	}
 	res.CommitsConsidered = len(commits)
 	if len(commits) == 0 {
@@ -338,11 +338,11 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 
 // ValidateTargetRef checks an explicit --branch/--base targeting value:
 // non-empty, not option-like and shaped like a valid git ref name (or literal
-// HEAD; arbitrary revision expressions belong in --range). Errors are
-// value-free: they name the option and the rule but never echo the value.
+// HEAD; arbitrary revision expressions belong in --range). Leading/trailing
+// whitespace is rejected rather than trimmed. Errors are value-free: they name
+// the option and the rule but never echo the value.
 func ValidateTargetRef(value, option string) error {
-	v := strings.TrimSpace(value)
-	if v == "" || strings.HasPrefix(v, "-") || (v != "HEAD" && !logschema.IsValidBranchName(v)) {
+	if value == "" || strings.HasPrefix(value, "-") || (value != "HEAD" && !logschema.IsValidBranchName(value)) {
 		return fmt.Errorf("%s must be a non-empty, non-option-like valid git ref name (no whitespace, control characters or revision syntax)", option)
 	}
 	return nil
@@ -351,31 +351,30 @@ func ValidateTargetRef(value, option string) error {
 // ResolveTargetRange resolves the effective commit range for a run. Explicit
 // branch targeting requires both branch and base (no default base branch is
 // inferred) and resolves deterministically to "<base>..<branch>"; it is
-// mutually exclusive with an explicit range. Errors are value-free.
+// mutually exclusive with an explicit range. Branch/base values are validated
+// as-is (no whitespace trimming). Errors are value-free.
 func ResolveTargetRange(rangeSpec, branch, base string) (string, error) {
 	r := strings.TrimSpace(rangeSpec)
-	b := strings.TrimSpace(branch)
-	baseRef := strings.TrimSpace(base)
-	if b != "" || baseRef != "" {
+	if branch != "" || base != "" {
 		if r != "" {
-			if b != "" {
+			if branch != "" {
 				return "", errors.New("--branch cannot be combined with --range")
 			}
 			return "", errors.New("--base cannot be combined with --range")
 		}
-		if b == "" {
+		if branch == "" {
 			return "", errors.New("--base requires --branch")
 		}
-		if baseRef == "" {
+		if base == "" {
 			return "", errors.New("--branch requires --base")
 		}
-		if err := ValidateTargetRef(b, "--branch"); err != nil {
+		if err := ValidateTargetRef(branch, "--branch"); err != nil {
 			return "", err
 		}
-		if err := ValidateTargetRef(baseRef, "--base"); err != nil {
+		if err := ValidateTargetRef(base, "--base"); err != nil {
 			return "", err
 		}
-		return baseRef + ".." + b, nil
+		return base + ".." + branch, nil
 	}
 	if r == "" {
 		return "HEAD", nil

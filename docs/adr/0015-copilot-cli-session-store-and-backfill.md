@@ -120,8 +120,10 @@ cannot attach to the already-created commits).
   `--branch` combined with `--range` and `--base` without `--branch` are usage
   errors (exit 2). Values must be non-empty, non-option-like valid git ref
   names (literal `HEAD` accepted; revision syntax belongs in `--range`) and
-  fail with value-free errors. No PR-number resolution, forge lookup, `--pr`
-  flag, forge token or comment POST exists.
+  are validated without trimming: leading/trailing or internal whitespace,
+  control characters and invalid syntax fail with value-free errors. No
+  PR-number resolution, forge lookup, `--pr` flag, forge token or comment POST
+  exists.
 - **Explicit stale-window override.** `--include-stale` bypasses only the
   effective `attachStaleWindowDays` entry cutoff for that backfill run
   (default still skips stale entries), emitting a loud value-free warning with
@@ -131,7 +133,10 @@ cannot attach to the already-created commits).
   exclusions still apply, and the watermark-advance gate is unchanged (advance
   only when no entries were skipped and the newest scanned entry is not newer
   than the last processed commit). Normal capture/hooks never bypass the
-  cutoff.
+  cutoff. `--include-stale` is an explicit manual repair override for that one
+  backfill run and bypasses the effective `attachStaleWindowDays` cutoff even
+  when config layers or an org policy clamp or lock the setting; it is not a
+  config override, and normal capture/hooks still enforce the effective policy.
 - **Watermark-passed entries clarified (no new flag).** `capture.FullScan`
   already ignores capture-watermark cursors, so entries behind the capture
   watermark are eligible whenever local session data still exists. No separate

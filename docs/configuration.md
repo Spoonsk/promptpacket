@@ -95,8 +95,11 @@ Notes on settings with deferred or partial wiring:
   refusal of out-of-policy explicit overrides. `backfill` honours the same
   cutoff by default; `backfill --include-stale` bypasses only the cutoff for
   that one backfill run with a loud value-free warning naming the effective
-  N-day value (normal capture and hooks never bypass it; see
-  [backfill.md](backfill.md)).
+  N-day value. `--include-stale` is an explicit manual repair override for that
+  one backfill run and bypasses the effective `attachStaleWindowDays` cutoff
+  even when config layers or an org policy clamp or lock the setting; it is not
+  a config override, and normal capture/hooks still enforce the effective
+  policy (see [backfill.md](backfill.md)).
 - **`hookTimeoutSeconds`** is wired end to end: the hard internal timeout for
   `commit-msg` and `post-commit` comes from the effective setting (built-in
   default 5s); the timeout warning prints the configured value. A timeout

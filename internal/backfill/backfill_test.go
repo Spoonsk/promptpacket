@@ -598,24 +598,41 @@ func TestRunBranchBaseValidationErrorsAreValueFree(t *testing.T) {
 		{name: "invalid branch revision syntax", opts: Options{Branch: "feature~1", Base: "main"}, want: "--branch must be a non-empty", forbidden: []string{"feature~1"}},
 		{name: "invalid base", opts: Options{Branch: "feature", Base: "main^"}, want: "--base must be a non-empty", forbidden: []string{"main^"}},
 		{name: "invalid base dots", opts: Options{Branch: "feature", Base: "main..other"}, want: "--base must be a non-empty", forbidden: []string{"main..other"}},
+		{name: "padded branch", opts: Options{Branch: " feature", Base: "main"}, want: "--branch must be a non-empty", forbidden: []string{"feature"}},
+		{name: "padded base", opts: Options{Branch: "feature", Base: "main "}, want: "--base must be a non-empty", forbidden: []string{"main"}},
 		{name: "nonexistent branch", opts: Options{Branch: "no-such-branch", Base: "main"}, want: "invalid commit range", forbidden: []string{"no-such-branch"}},
 	}
 	for _, tc := range cases {
 		tc.opts.Repo = repo
 		tc.opts.CommonGitDir = repo.GitDir
 		tc.opts.StaleWindowDays = 30
-		_, err := Run(context.Background(), tc.opts)
+		res, err := Run(context.Background(), tc.opts)
 		if err == nil {
 			t.Fatalf("%s: expected error", tc.name)
 		}
 		if !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: err = %q, want %q", tc.name, err.Error(), tc.want)
 		}
+		if len(res.Warnings) != 0 {
+			t.Errorf("%s: unexpected warnings on failed run: %v", tc.name, res.Warnings)
+		}
 		for _, forbidden := range tc.forbidden {
 			if strings.Contains(err.Error(), forbidden) {
 				t.Errorf("%s: error echoed %q: %q", tc.name, forbidden, err.Error())
 			}
 		}
+	}
+	// A failed target resolution must not emit the --include-stale bypass
+	// warning before the error.
+	failed, err := Run(context.Background(), Options{
+		Repo: repo, CommonGitDir: repo.GitDir, Branch: "no-such-branch", Base: "main",
+		StaleWindowDays: 30, IncludeStale: true,
+	})
+	if err == nil || !strings.Contains(err.Error(), "invalid commit range") {
+		t.Fatalf("failed include-stale resolution err = %v, want invalid commit range", err)
+	}
+	if !failed.IncludeStale || len(failed.Warnings) != 0 {
+		t.Errorf("failed include-stale resolution = %+v, want no warnings before error", failed)
 	}
 }
 
@@ -625,7 +642,7 @@ func TestValidateTargetRefAcceptsRefsAndRejectsInvalidValues(t *testing.T) {
 			t.Errorf("ValidateTargetRef(%q) = %v, want nil", ok, err)
 		}
 	}
-	for _, bad := range []string{"", "   ", "-feature", "--base", "bad name", "a..b", "a//b", "feature/", "feature~1", "main^", "a:b", "a@{0}", "foo.lock", "foo."} {
+	for _, bad := range []string{"", "   ", "-feature", "--base", "bad name", "a..b", "a//b", "feature/", "feature~1", "main^", "a:b", "a@{0}", "foo.lock", "foo.", " feature", "feature ", "HEAD ", " HEAD", "\tfeature", "feature\n"} {
 		err := ValidateTargetRef(bad, "--branch")
 		if err == nil {
 			t.Errorf("ValidateTargetRef(%q) = nil, want error", bad)
@@ -667,7 +684,18 @@ func TestRunIncludeStaleBypassesOnlyStalenessCutoff(t *testing.T) {
 	}
 
 	// --include-stale with --dry-run plans attachment with a loud value-free
-	// warning but writes no note and no watermark.
+	// warning but writes no note and no watermark. It also works with --range
+	// targeting (the flag is independent of branch/base targeting).
+	rangeDry, err := Run(context.Background(), Options{
+		Repo: repo, CommonGitDir: repo.GitDir, Range: "main..HEAD", StaleWindowDays: 1,
+		IncludeStale: true, DryRun: true, Now: time.Now().UTC(), Providers: []capture.Provider{provider},
+	})
+	if err != nil {
+		t.Fatalf("include-stale range dry run: %v", err)
+	}
+	if rangeDry.Range != "main..HEAD" || !rangeDry.IncludeStale || !rangeDry.DryRun || rangeDry.EntriesAttached != 1 || rangeDry.CommitsAttached != 1 || rangeDry.EntriesSkipped != 0 {
+		t.Fatalf("include-stale range dry result = %+v", rangeDry)
+	}
 	opts.IncludeStale = true
 	opts.DryRun = true
 	dry, err := Run(context.Background(), opts)
