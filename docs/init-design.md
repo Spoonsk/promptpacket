@@ -412,7 +412,8 @@ payload lives under `internal/skill/<skill>/SKILL.md`, is embedded in the
 binary with `go:embed`, and its content contract is documented in
 [skills.md](skills.md) (overview, shared mining-conventions fragment and all
 paths) and [review.md](review.md) (review skill). The family currently
-contains `promptpacket-review` and `promptpacket-skill-miner`.
+contains `promptpacket-review`, `promptpacket-skill-miner` and
+`promptpacket-decision-miner`.
 
 Implemented behaviour:
 

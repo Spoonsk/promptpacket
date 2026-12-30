@@ -17,6 +17,9 @@ const Name = "promptpacket-review"
 // SkillMinerName is the installed Skill Miner skill name.
 const SkillMinerName = "promptpacket-skill-miner"
 
+// DecisionMinerName is the installed Decision Miner skill name.
+const DecisionMinerName = "promptpacket-decision-miner"
+
 // Embedded management lines. The body hash covers the skill content without
 // these stamp lines, so local edits (including frontmatter edits) are detected.
 const (
@@ -33,7 +36,7 @@ const (
 	sharedPlaceholderNeedle = "<!-- promptpacket-shared"
 )
 
-//go:embed promptpacket-review/SKILL.md promptpacket-skill-miner/SKILL.md
+//go:embed promptpacket-review/SKILL.md promptpacket-skill-miner/SKILL.md promptpacket-decision-miner/SKILL.md
 var skillFS embed.FS
 
 //go:embed shared/mining-conventions.md
@@ -51,6 +54,7 @@ type Skill struct {
 var Skills = []Skill{
 	{Name: Name, TemplatePath: "promptpacket-review/SKILL.md"},
 	{Name: SkillMinerName, TemplatePath: "promptpacket-skill-miner/SKILL.md"},
+	{Name: DecisionMinerName, TemplatePath: "promptpacket-decision-miner/SKILL.md"},
 }
 
 // sharedFragments maps include placeholder names to embedded fragment paths.
@@ -91,7 +95,8 @@ type Target struct {
 
 // Targets returns every embedded skill × supported harness target in
 // deterministic skill-major order (all harnesses for promptpacket-review, then
-// all harnesses for promptpacket-skill-miner, and so on).
+// all harnesses for promptpacket-skill-miner, then
+// promptpacket-decision-miner, and so on).
 func Targets() []Target {
 	out := make([]Target, 0, len(Skills)*len(Harnesses))
 	for _, s := range Skills {

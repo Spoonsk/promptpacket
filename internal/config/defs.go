@@ -165,7 +165,7 @@ var settingDefs = []SettingDef{
 		Kind:        KindBool,
 		DefaultBool: true,
 		Layers:      "default, repo (top-level reviewSkill), machine (settings), org-policy",
-		Effect:      "Whether init installs or updates the embedded version-stamped skill family (promptpacket-review and promptpacket-skill-miner); the existing reviewSkill boolean/flags govern the whole bundle; init --review-skill and --no-review-skill update the committed repo layer.",
+		Effect:      "Whether init installs or updates the embedded version-stamped skill family (promptpacket-review and the mining skills promptpacket-skill-miner and promptpacket-decision-miner); the existing reviewSkill boolean/flags govern the whole bundle; init --review-skill and --no-review-skill update the committed repo layer.",
 		Tradeoff:    "Disabling keeps embedded skill files out of the repository; enabling keeps reviewers and mining skills matched to the pinned binary version.",
 	},
 	{

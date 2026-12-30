@@ -103,6 +103,7 @@ func TestE2EUninstallFullRestoreJSONDryRunAndDoctorClean(t *testing.T) {
 		"remove managed pre-push hook shim",
 		"remove managed skill at .opencode/skills/promptpacket-review/SKILL.md",
 		"remove managed skill at .opencode/skills/promptpacket-skill-miner/SKILL.md",
+		"remove managed skill at .opencode/skills/promptpacket-decision-miner/SKILL.md",
 		"remove committed .promptpacket.json",
 		"remove canonical notes fetch refspec from remote.origin.fetch",
 		"remove refs/notes/promptpacket from notes.rewriteRef",

@@ -114,6 +114,8 @@ func TestUninstallFullRestoreReportsAndPreservesNotes(t *testing.T) {
 		"remove empty skill directory at .opencode/skills/promptpacket-review",
 		"remove managed skill at .opencode/skills/promptpacket-skill-miner/SKILL.md",
 		"remove empty skill directory at .opencode/skills/promptpacket-skill-miner",
+		"remove managed skill at .opencode/skills/promptpacket-decision-miner/SKILL.md",
+		"remove empty skill directory at .opencode/skills/promptpacket-decision-miner",
 		"remove committed .promptpacket.json",
 		"remove canonical notes fetch refspec from remote.origin.fetch",
 		"remove refs/notes/promptpacket from notes.rewriteRef",
