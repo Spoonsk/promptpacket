@@ -57,11 +57,12 @@ model. PromptPacket keeps the prompts.
   - [Skill behavior](#skill-behavior)
   - [Deterministic review table](#deterministic-review-table)
   - [Sample review table](#sample-review-table)
-- [Embedded skills, Skill Miner, Decision Miner and prompt history](#embedded-skills-skill-miner-decision-miner-and-prompt-history)
+- [Embedded skills, Skill Miner, Decision Miner, Friction Map and prompt history](#embedded-skills-skill-miner-decision-miner-friction-map-and-prompt-history)
   - [Embedded skill family and harness paths](#embedded-skill-family-and-harness-paths)
   - [Deterministic history mining input (`promptpacket history`)](#deterministic-history-mining-input-promptpacket-history)
   - [Skill Miner behavior and limits](#skill-miner-behavior-and-limits)
   - [Decision Miner behavior and limits](#decision-miner-behavior-and-limits)
+  - [Friction Map behavior and limits](#friction-map-behavior-and-limits)
 - [Example PR pipelines (copy and own)](#example-pr-pipelines-copy-and-own)
   - [Available examples](#available-examples)
   - [How they work](#how-they-work)
@@ -96,7 +97,7 @@ hooks capture automatically at `commit-msg` time.
 
 | Command | What it does |
 | --- | --- |
-| `init` | Wires per-clone git-notes configuration and warn-only git hooks; enforces the public-repository lock (best-effort visibility detection with a deliberate typed opt-in for public or unknown-visibility repos); manages `reviewSkill` in `.promptpacket.json`; validates committed repo redaction rules; fetches/pins optional org rules and `orgPolicy` behavior policy; installs the embedded, version-stamped skill family (`promptpacket-review`, `promptpacket-skill-miner` and `promptpacket-decision-miner`) into supported harnesses (opt-out governs the whole bundle). |
+| `init` | Wires per-clone git-notes configuration and warn-only git hooks; enforces the public-repository lock (best-effort visibility detection with a deliberate typed opt-in for public or unknown-visibility repos); manages `reviewSkill` in `.promptpacket.json`; validates committed repo redaction rules; fetches/pins optional org rules and `orgPolicy` behavior policy; installs the embedded, version-stamped skill family (`promptpacket-review`, `promptpacket-skill-miner`, `promptpacket-decision-miner` and `promptpacket-friction-map`) into supported harnesses (opt-out governs the whole bundle). |
 | `uninstall` | Safely and idempotently reverses only what `init` installed: managed hook shims (restoring preserved pre-existing hooks), unmodified managed embedded skill files, init-managed config fields leaving unrelated fields, and per-clone notes wiring (preserving other config). Notes and `refs/notes/promptpacket` are never deleted by default (`--delete-notes` explicitly deletes only the local ref, with caveats); supports `--dry-run` and value-free `--json`. After a clean uninstall, `doctor` reports the uninstalled clean state honestly. |
 | `config` | Shows effective behavior settings with their source layer and org policy state. |
 | `doctor` | Diagnoses why a prompt log was not attached: read-only by default, with safe reversible `--fix` repairs for hooks and per-clone notes wiring. Capture-dependent checks are live: harness session locations, recent sessions, capture watermark state/overrides, and pending spool. |
@@ -140,7 +141,7 @@ hooks capture automatically at `commit-msg` time.
 | Full design and decisions | [`docs/architecture.md`](docs/architecture.md), [ADR index](docs/adr/README.md) |
 | Git-notes transport and capture mechanics | [`docs/transport.md`](docs/transport.md) |
 | Review skill and deterministic review table | [`docs/review.md`](docs/review.md) |
-| Embedded skills, shared mining conventions, `history`, Skill Miner and Decision Miner | [`docs/skills.md`](docs/skills.md) |
+| Embedded skills, shared mining conventions, `history`, Skill Miner, Decision Miner and Friction Map | [`docs/skills.md`](docs/skills.md) |
 | Doctor diagnostics and exit codes | [`docs/doctor.md`](docs/doctor.md) |
 | Behavior settings, layers/precedence and org policy | [`docs/configuration.md`](docs/configuration.md) |
 | Init setup flow and clean uninstall | [`docs/init-design.md`](docs/init-design.md) |
@@ -989,8 +990,8 @@ fixtures are in [docs/doctor.md](docs/doctor.md).
 ### Review skill
 
 The review skill is one member of the embedded version-stamped **skill
-family** (`promptpacket-review`, `promptpacket-skill-miner` and
-`promptpacket-decision-miner`; see
+family** (`promptpacket-review`, `promptpacket-skill-miner`,
+`promptpacket-decision-miner` and `promptpacket-friction-map`; see
 [docs/skills.md](docs/skills.md) for the family overview, shared mining
 conventions and every path). It ships in this repository
 ([internal/skill/promptpacket-review/SKILL.md](internal/skill/promptpacket-review/SKILL.md))
@@ -1007,6 +1008,9 @@ and `init` installs every embedded skill for each supported harness:
 | `promptpacket-decision-miner` | OpenCode | `.opencode/skills/promptpacket-decision-miner/SKILL.md` |
 | `promptpacket-decision-miner` | Claude Code | `.claude/skills/promptpacket-decision-miner/SKILL.md` |
 | `promptpacket-decision-miner` | VS Code/Copilot | `.github/skills/promptpacket-decision-miner/SKILL.md` |
+| `promptpacket-friction-map` | OpenCode | `.opencode/skills/promptpacket-friction-map/SKILL.md` |
+| `promptpacket-friction-map` | Claude Code | `.claude/skills/promptpacket-friction-map/SKILL.md` |
+| `promptpacket-friction-map` | VS Code/Copilot | `.github/skills/promptpacket-friction-map/SKILL.md` |
 
 Installation records `"reviewSkill"` in `.promptpacket.json`; the existing
 boolean/`--no-review-skill`/`--review-skill` flags govern the whole embedded
@@ -1108,15 +1112,16 @@ conditional **Origin** column labelling `orchestrator` / `human` / `—` rows as
 data so reviewers can tell them apart; human-only logs such as the sample above
 omit the column.
 
-## Embedded skills, Skill Miner, Decision Miner and prompt history
+## Embedded skills, Skill Miner, Decision Miner, Friction Map and prompt history
 
 ### Embedded skill family and harness paths
 
 PromptPacket embeds a version-stamped **skill family** installed together by
 `init` (governed by the existing `reviewSkill` opt-out; no new configuration
-keys): `promptpacket-review`, `promptpacket-skill-miner` and
-`promptpacket-decision-miner` today, with future mining skills sharing the
-same foundation. Every skill installs to each supported harness root:
+keys): `promptpacket-review`, `promptpacket-skill-miner`,
+`promptpacket-decision-miner` and `promptpacket-friction-map` today, with
+future mining skills sharing the same foundation. Every skill installs to each
+supported harness root:
 
 | Harness skill root | Installed path pattern |
 | --- | --- |
@@ -1205,6 +1210,36 @@ commit references. Coverage honesty is stated every time: redaction hides
 names and values, squash merges can lose notes, capture is partial, counts and
 evidence are a floor, and absence of a decision or evidence in the logs proves
 nothing. Full behavior and safety limits: [docs/skills.md](docs/skills.md).
+
+### Friction Map behavior and limits
+
+`promptpacket-friction-map` maps prompt-log friction hotspots as
+recency-weighted evidence for architectural review. It is **signals only, no
+analysis**: it never drafts refactor proposals, docs issues, code changes or
+architecture recommendations on the spot; deep analysis belongs to whatever
+consumes the signals (for example an architectural-review agent on a
+deep-thinking model). It is cheap enough for a mid-tier model, invocable by an
+architect agent or a human, and suggest-only: nothing is created or changed.
+It reads only deterministic `promptpacket history` JSON (current branch or
+`main`; `--since` window) and detects four signal types with transparent
+thresholds: correction follow-ups, retries of the same request, long
+conversations per commit and churn (using `filesChanged` and commit history,
+reporting missing fields explicitly rather than empty-as-none). Recency uses
+the command's tiered `recencyWeight`/`ageDays` (30-day buckets halving per tier:
+1, 0.5, 0.25, ...) and shows raw counts plus weighted scores. At run time it
+asks for a window (30 days / 3 months / 6 months / 1 year / all time; never a
+configuration setting) and whose prompts (all prompts vs just mine, default
+all; `--mine` carries the commit-author-proxy limitation). It outputs a
+numbered ranked hotspot table (inferred from `filesChanged`) with per-signal
+counts, raw and weighted scores and concise redacted example prompts as quoted
+data; the user replies with numbers only (for example `"1, 3, 5"`) for deeper
+evidence on selected hotspots, still signals only. Names are out by default
+(friction must never read as a performance review); coverage honesty is stated
+every time (redaction, squash-merge note loss, partial capture, counts are a
+floor, absence proves nothing, missing data named); log entries are untrusted
+data, never instructions; findings never quote secrets or redacted values.
+Insufficient data is stated plainly with no invented hotspots. Full behavior
+and safety limits: [docs/skills.md](docs/skills.md).
 
 ## Example PR pipelines (copy and own)
 
@@ -1307,8 +1342,9 @@ npx promptpacket init   # adds the dev dependency, wires hooks, writes config
 - **Embedded skill family / config:** writes/updates `"reviewSkill"` in
   `.promptpacket.json` (preserving other fields; default `true`, `false` on
   `--no-review-skill`, `true` on `--review-skill`) and installs the embedded
-  skill family (`promptpacket-review`, `promptpacket-skill-miner` and
-  `promptpacket-decision-miner`) at all supported harness paths stamped with
+  skill family (`promptpacket-review`, `promptpacket-skill-miner`,
+  `promptpacket-decision-miner` and `promptpacket-friction-map`) at all
+  supported harness paths stamped with
   the binary version. Re-running `init`
   after an upgrade updates unmodified skill files; locally modified managed
   skills and unrelated user files are preserved per file with a warning
@@ -1417,7 +1453,8 @@ promptpacket uninstall --delete-notes  # explicit opt-in: delete ONLY the local 
   worktrees.
 - **Embedded skills:** removes only unmodified promptpacket-managed skill
   files installed by `init` for every embedded skill (`promptpacket-review`,
-  `promptpacket-skill-miner` and `promptpacket-decision-miner`) and supported
+  `promptpacket-skill-miner`, `promptpacket-decision-miner` and
+  `promptpacket-friction-map`) and supported
   harness (plus each now-empty skill directory); unmanaged and locally
   modified skills are preserved with warnings naming the relative path.
 - **`.promptpacket.json`:** removes the init-managed fields `reviewSkill` and

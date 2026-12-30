@@ -483,6 +483,23 @@ func TestInitDryRunPlansConfigAndSkillWithoutWriting(t *testing.T) {
 	if !strings.Contains(joined, "install skill promptpacket-decision-miner (version v0.1.0)") {
 		t.Errorf("dry-run missing decision miner install action: %v", res.Actions)
 	}
+	if !strings.Contains(joined, "install skill promptpacket-friction-map (version v0.1.0)") {
+		t.Errorf("dry-run missing friction map install action: %v", res.Actions)
+	}
+	installActions := 0
+	for _, action := range res.Actions {
+		if strings.Contains(action, "install skill ") {
+			installActions++
+		}
+	}
+	if installActions != len(skill.Targets()) || installActions != 12 {
+		t.Errorf("dry-run skill install actions = %d, want %d (4 skills x 3 harnesses)", installActions, len(skill.Targets()))
+	}
+	for _, s := range skill.Skills {
+		if !strings.Contains(joined, "install skill "+s.Name+" (version v0.1.0)") {
+			t.Errorf("dry-run missing %s install action: %v", s.Name, res.Actions)
+		}
+	}
 	if _, ok := readSkill(t, repo.Root, skill.Targets()[0].RelativePath); ok {
 		t.Errorf("dry-run wrote a skill file")
 	}
