@@ -110,8 +110,10 @@ func TestUninstallFullRestoreReportsAndPreservesNotes(t *testing.T) {
 		"remove managed post-commit hook shim",
 		"restore preserved pre-existing post-commit hook",
 		"remove managed pre-push hook shim",
-		"remove managed review skill at .opencode/skills/promptpacket-review/SKILL.md",
-		"remove empty review skill directory at .opencode/skills/promptpacket-review",
+		"remove managed skill at .opencode/skills/promptpacket-review/SKILL.md",
+		"remove empty skill directory at .opencode/skills/promptpacket-review",
+		"remove managed skill at .opencode/skills/promptpacket-skill-miner/SKILL.md",
+		"remove empty skill directory at .opencode/skills/promptpacket-skill-miner",
 		"remove committed .promptpacket.json",
 		"remove canonical notes fetch refspec from remote.origin.fetch",
 		"remove refs/notes/promptpacket from notes.rewriteRef",
@@ -148,7 +150,7 @@ func TestUninstallFullRestoreReportsAndPreservesNotes(t *testing.T) {
 	}
 
 	// Skill files and their now-empty managed directories are removed.
-	for _, h := range skill.Harnesses {
+	for _, h := range skill.Targets() {
 		target := filepath.Join(repo.Root, filepath.FromSlash(h.RelativePath))
 		if _, err := os.Stat(target); !os.IsNotExist(err) {
 			t.Errorf("review skill %s still present after uninstall (err=%v)", h.RelativePath, err)
@@ -366,7 +368,7 @@ func TestUninstallPreservesForeignUnrecognizedAndConflictingHooks(t *testing.T) 
 func TestUninstallPreservesModifiedAndUnmanagedSkills(t *testing.T) {
 	repo, exe, _ := newUninstallFixture(t)
 	initUninstallFixture(t, repo, exe)
-	modifiedPath := filepath.Join(repo.Root, filepath.FromSlash(skill.Harnesses[0].RelativePath))
+	modifiedPath := filepath.Join(repo.Root, filepath.FromSlash(skill.Targets()[0].RelativePath))
 	modified, err := os.ReadFile(modifiedPath)
 	if err != nil {
 		t.Fatal(err)
@@ -375,12 +377,12 @@ func TestUninstallPreservesModifiedAndUnmanagedSkills(t *testing.T) {
 	if err := os.WriteFile(modifiedPath, []byte(edited), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	unmanagedPath := filepath.Join(repo.Root, filepath.FromSlash(skill.Harnesses[1].RelativePath))
+	unmanagedPath := filepath.Join(repo.Root, filepath.FromSlash(skill.Targets()[1].RelativePath))
 	unmanaged := "hand-written skill\n"
 	if err := os.WriteFile(unmanagedPath, []byte(unmanaged), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	unmodifiedTarget := filepath.Join(repo.Root, filepath.FromSlash(skill.Harnesses[2].RelativePath))
+	unmodifiedTarget := filepath.Join(repo.Root, filepath.FromSlash(skill.Targets()[2].RelativePath))
 
 	res, err := Uninstall(repo, UninstallOptions{})
 	if err != nil {
@@ -399,17 +401,64 @@ func TestUninstallPreservesModifiedAndUnmanagedSkills(t *testing.T) {
 		t.Errorf("empty managed skill directory was not removed (err=%v)", err)
 	}
 	warn := joinedUninstallWarnings(res)
-	for _, want := range []string{"has local modifications or an invalid managed header; left untouched", "is not a promptpacket-managed review skill; left untouched"} {
+	for _, want := range []string{"has local modifications or an invalid managed header; left untouched", "is not a promptpacket-managed skill; left untouched"} {
 		if !strings.Contains(warn, want) {
 			t.Errorf("skill warnings missing %q: %v", want, res.Warnings)
 		}
 	}
 	actions := joinedUninstallActions(res)
-	if !strings.Contains(actions, "remove managed review skill at "+skill.Harnesses[2].RelativePath) {
+	if !strings.Contains(actions, "remove managed skill at "+skill.Targets()[2].RelativePath) {
 		t.Errorf("action missing unmodified skill removal: %v", res.Actions)
 	}
-	if strings.Contains(actions, skill.Harnesses[0].RelativePath) || strings.Contains(actions, skill.Harnesses[1].RelativePath) {
+	if strings.Contains(actions, skill.Targets()[0].RelativePath) || strings.Contains(actions, skill.Targets()[1].RelativePath) {
 		t.Errorf("actions claim removal of preserved skills: %v", res.Actions)
+	}
+}
+
+func TestRepoLooksInstalledDetectsRemainingMiningSkillAndUninstallCleans(t *testing.T) {
+	repo, _, _ := newUninstallFixture(t)
+	var minerTarget skill.Target
+	for _, target := range skill.Targets() {
+		if target.Skill == skill.SkillMinerName && target.Harness == "opencode" {
+			minerTarget = target
+			break
+		}
+	}
+	if minerTarget.RelativePath == "" {
+		t.Fatal("missing skill-miner opencode target")
+	}
+	targetPath := filepath.Join(repo.Root, filepath.FromSlash(minerTarget.RelativePath))
+	if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(targetPath, skill.RenderSkill(skill.SkillMinerName, "v0.1.0"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !repoLooksInstalled(repo) {
+		t.Errorf("single unmodified managed mining skill file was not treated as an installed artifact")
+	}
+	res, err := Uninstall(repo, UninstallOptions{})
+	if err != nil {
+		t.Fatalf("Uninstall: %v", err)
+	}
+	if len(res.Warnings) != 0 {
+		t.Errorf("unexpected warnings for unmodified managed mining skill: %v", res.Warnings)
+	}
+	actions := joinedUninstallActions(res)
+	if !strings.Contains(actions, "remove managed skill at "+minerTarget.RelativePath) {
+		t.Errorf("actions missing mining skill removal: %v", res.Actions)
+	}
+	if !strings.Contains(actions, "remove empty skill directory at "+filepath.ToSlash(filepath.Dir(filepath.FromSlash(minerTarget.RelativePath)))) {
+		t.Errorf("actions missing empty mining skill directory removal: %v", res.Actions)
+	}
+	if _, err := os.Stat(targetPath); !os.IsNotExist(err) {
+		t.Errorf("mining skill still present (err=%v)", err)
+	}
+	if _, err := os.Stat(filepath.Dir(targetPath)); !os.IsNotExist(err) {
+		t.Errorf("empty mining skill directory still present (err=%v)", err)
+	}
+	if repoLooksInstalled(repo) {
+		t.Errorf("repo still reports installed after removing the only managed mining skill")
 	}
 }
 
@@ -558,7 +607,7 @@ func TestUninstallDryRunMakesNoWrites(t *testing.T) {
 		filepath.Join(hooksDir, "commit-msg"),
 		filepath.Join(repo.Root, repoConfigFile),
 	}
-	for _, h := range skill.Harnesses {
+	for _, h := range skill.Targets() {
 		paths = append(paths, filepath.Join(repo.Root, filepath.FromSlash(h.RelativePath)))
 	}
 	snap := map[string]fileSnap{}
@@ -872,7 +921,7 @@ func TestUninstallRespectsCoreHooksPath(t *testing.T) {
 			t.Errorf("hook %s not removed from core.hooksPath dir (err=%v)", name, err)
 		}
 	}
-	if !strings.Contains(joinedUninstallActions(res), "remove managed review skill") {
+	if !strings.Contains(joinedUninstallActions(res), "remove managed skill") {
 		t.Errorf("skill removal missing from actions: %v", res.Actions)
 	}
 }
@@ -1130,7 +1179,7 @@ func TestUninstallConfigAddFailureValueFreePartialActionsAndRerun(t *testing.T) 
 		}
 	}
 	actions := joinedUninstallActions(res)
-	for _, want := range []string{"remove managed commit-msg hook shim", "remove managed review skill at .opencode/skills/promptpacket-review/SKILL.md", "remove committed .promptpacket.json", "remove canonical notes fetch refspec from remote.origin.fetch"} {
+	for _, want := range []string{"remove managed commit-msg hook shim", "remove managed skill at .opencode/skills/promptpacket-review/SKILL.md", "remove committed .promptpacket.json", "remove canonical notes fetch refspec from remote.origin.fetch"} {
 		if !strings.Contains(actions, want) {
 			t.Errorf("partial result missing applied action %q: %v", want, res.Actions)
 		}

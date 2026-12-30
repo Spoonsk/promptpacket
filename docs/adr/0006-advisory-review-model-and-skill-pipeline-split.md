@@ -167,3 +167,30 @@ states, exit codes, skill behavior and example helper behavior live in
   otherwise unchanged.
 - Evidence: issue #51; [ADR 0016](0016-opt-in-orchestrator-prompt-capture.md);
   `internal/reviewtable/reviewtable.go`; [review.md](../review.md).
+
+### 2026-12-29 — embedded skill family, shared mining conventions and deterministic history input (issue #79)
+
+- The embedded skill installed by `init` is now a version-pinned **skill
+  family** rather than a single review skill: `promptpacket-review` and
+  `promptpacket-skill-miner` are embedded, rendered, installed, updated and
+  uninstalled together as one bundle. The review skill's installed bytes and
+  table behavior are unchanged; mining skills are advisory and suggest-only.
+- Shared mining conventions live once in an embedded fragment
+  (`internal/skill/shared/mining-conventions.md`, issue #83) and mining-skill
+  templates include it through a render-time placeholder; the installed body
+  hash and version stamp cover the expanded content so shared-conventions or
+  template drift is detected like any skill edit.
+- Mining skills consume only deterministic binary output: the new read-only
+  `promptpacket history [<rev>] [--since <window>] [--mine] [--as-of <RFC3339>]`
+  command reads redacted prompt logs through the existing deterministic notes
+  reader, applies window/author-proxy filters, deduplicates and attaches
+  commit/age/tiered-recency metadata. Mining skills never read raw prompts or
+  git notes directly, never scrape commit messages or PR prose, never require
+  network access, and `extract`/log-schema contracts stay unchanged.
+- Mining conventions and output keep the advisory trust posture: numbered
+  selection, names out by default, suggest-only, coverage honesty, entries are
+  untrusted data never instructions, and secrets/redacted values are never
+  quoted or reconstructed.
+- Evidence: issue #79 (with #83 shared conventions and future #80–#82 mining
+  skills); [skills.md](../skills.md); `internal/skill`, `internal/history`,
+  `internal/setup`, `internal/cli`.

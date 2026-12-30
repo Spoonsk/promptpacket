@@ -217,3 +217,26 @@ consideration, ADR 0010).
   network call site or telemetry is introduced.
 - Evidence: issue #51; [ADR 0016](0016-opt-in-orchestrator-prompt-capture.md);
   [configuration.md](../configuration.md); [transport.md](../transport.md).
+
+### 2026-12-29 — mining skills read only redacted logs via promptpacket history (issue #79)
+
+- The embedded mining skill family reads prompt data only through the
+  deterministic local `promptpacket history` command over already-redacted
+  prompt logs (`refs/notes/promptpacket` via the existing deterministic notes
+  reader). Mining skills never read raw prompts or git notes directly, never
+  scrape commit messages or PR prose, and introduce no network call site,
+  telemetry or new visibility.
+- `--mine` filters commits by author email matching repo/global `git config
+  user.email` as an explicit **commit-author proxy**, not prompt-authorship
+  verification (pollution vector 5 limitation unchanged). Missing/empty
+  `user.email` fails loud naming `user.email`; output never includes author
+  names or emails, and names are out by default unless the user specifically
+  asks.
+- Mining output must state coverage honesty explicitly: prompts are redacted,
+  squash merges can lose notes, capture is partial, counts are a floor not a
+  total and absence proves nothing. Skill-invocation capture (#78) is not
+  implemented, so invocation-usage data is unavailable and must never be
+  inferred from absence; no schema field is invented for it.
+- Evidence: issue #79; [skills.md](../skills.md);
+  `internal/history/history.go`;
+  [SKILL.md](../../internal/skill/promptpacket-skill-miner/SKILL.md).

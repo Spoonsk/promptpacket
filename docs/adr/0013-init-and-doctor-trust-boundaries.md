@@ -1,6 +1,6 @@
 # ADR 0013: Init and doctor trust boundaries
 
-Status: Accepted (2026-12-28); amended (2026-12-28)
+Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-29)
 
 ## Context
 
@@ -40,8 +40,8 @@ Details live in [init-design.md](../init-design.md), [doctor.md](../doctor.md),
 - It refuses to run outside a git work tree; respects `core.hooksPath` and
   worktrees; installs hooks per clone and wires notes config per clone
   (forced fetch refspec, rewriteRef, concatenate); never overwrites unknown
-  user files or locally modified managed review skills (preserved with a
-  warning); never installs example pipelines; never reads or writes prompt
+  user files or locally modified managed embedded skill files (preserved with
+  a warning); never installs example pipelines; never reads or writes prompt
   content; never stores secrets or credentials in config.
 - Committed repo config is validated before applying changes: invalid repo
   rules, malformed `orgRules`/`orgPolicy` pointers or malformed committed config
@@ -232,3 +232,20 @@ Details live in [init-design.md](../init-design.md), [doctor.md](../doctor.md),
   [doctor.md](../doctor.md#uninstalled-clean-state); `internal/setup/uninstall.go`,
   `internal/setup/uninstall_test.go`, `internal/setup/doctor.go`,
   `internal/cli/uninstall_e2e_test.go`, CLI help/README command docs.
+
+### 2026-12-29 — embedded skill family install/uninstall/doctor scope (issue #79)
+
+- `init` installs/updates every embedded skill (`promptpacket-review` and
+  `promptpacket-skill-miner`, plus future mining skills) across all supported
+  harness paths under the existing `reviewSkill` opt-out/policy semantics.
+  Per-file unmanaged or locally modified/invalid-header skill files are
+  preserved with a warning naming the relative path, and `--dry-run` still
+  plans without applying.
+- `uninstall` removes only unmodified promptpacket-managed skill files for
+  every embedded skill × harness target plus each now-empty skill directory;
+  unmanaged and locally modified skill files are preserved with warnings.
+- Clean-state detection for `doctor` inspects all embedded skill targets (no
+  unmodified managed skill file at any embedded skill/harness path qualifies
+  as clean), and `doctor --fix` still never writes skill files.
+- Evidence: issue #79; [skills.md](../skills.md);
+  [init-design.md](../init-design.md); `internal/setup`, `internal/skill`.

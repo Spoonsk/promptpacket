@@ -103,7 +103,7 @@ func snapshotDoctorRepo(t *testing.T, r *testRepo) map[string]string {
 	}
 	snap["gitconfig"] = r.git("config", "--local", "--list")
 	snap["notesrefs"] = r.git("for-each-ref", "refs/notes")
-	for _, h := range skill.Harnesses {
+	for _, h := range skill.Targets() {
 		readOptional("skill:"+h.RelativePath, filepath.Join(r.dir, filepath.FromSlash(h.RelativePath)))
 	}
 	return snap
@@ -366,7 +366,7 @@ func TestE2EDoctorReadOnlyNoWritesAndFixAnnouncedReversible(t *testing.T) {
 			t.Errorf("doctor --fix changed %s (must not touch config/prompt data/notes)", key)
 		}
 	}
-	for _, h := range skill.Harnesses {
+	for _, h := range skill.Targets() {
 		key := "skill:" + h.RelativePath
 		if before[key] != afterFix[key] {
 			t.Errorf("doctor --fix changed review skill file %s", h.RelativePath)

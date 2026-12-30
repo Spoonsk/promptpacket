@@ -57,6 +57,10 @@ model. PromptPacket keeps the prompts.
   - [Skill behavior](#skill-behavior)
   - [Deterministic review table](#deterministic-review-table)
   - [Sample review table](#sample-review-table)
+- [Embedded skills, Skill Miner and prompt history](#embedded-skills-skill-miner-and-prompt-history)
+  - [Embedded skill family and harness paths](#embedded-skill-family-and-harness-paths)
+  - [Deterministic history mining input (`promptpacket history`)](#deterministic-history-mining-input-promptpacket-history)
+  - [Skill Miner behavior and limits](#skill-miner-behavior-and-limits)
 - [Example PR pipelines (copy and own)](#example-pr-pipelines-copy-and-own)
   - [Available examples](#available-examples)
   - [How they work](#how-they-work)
@@ -91,14 +95,15 @@ hooks capture automatically at `commit-msg` time.
 
 | Command | What it does |
 | --- | --- |
-| `init` | Wires per-clone git-notes configuration and warn-only git hooks; enforces the public-repository lock (best-effort visibility detection with a deliberate typed opt-in for public or unknown-visibility repos); manages `reviewSkill` in `.promptpacket.json`; validates committed repo redaction rules; fetches/pins optional org rules and `orgPolicy` behavior policy; installs the embedded, version-stamped review skill into supported harnesses (opt-out). |
-| `uninstall` | Safely and idempotently reverses only what `init` installed: managed hook shims (restoring preserved pre-existing hooks), unmodified managed review skill files, init-managed config fields leaving unrelated fields, and per-clone notes wiring (preserving other config). Notes and `refs/notes/promptpacket` are never deleted by default (`--delete-notes` explicitly deletes only the local ref, with caveats); supports `--dry-run` and value-free `--json`. After a clean uninstall, `doctor` reports the uninstalled clean state honestly. |
+| `init` | Wires per-clone git-notes configuration and warn-only git hooks; enforces the public-repository lock (best-effort visibility detection with a deliberate typed opt-in for public or unknown-visibility repos); manages `reviewSkill` in `.promptpacket.json`; validates committed repo redaction rules; fetches/pins optional org rules and `orgPolicy` behavior policy; installs the embedded, version-stamped skill family (`promptpacket-review` and `promptpacket-skill-miner`) into supported harnesses (opt-out governs the whole bundle). |
+| `uninstall` | Safely and idempotently reverses only what `init` installed: managed hook shims (restoring preserved pre-existing hooks), unmodified managed embedded skill files, init-managed config fields leaving unrelated fields, and per-clone notes wiring (preserving other config). Notes and `refs/notes/promptpacket` are never deleted by default (`--delete-notes` explicitly deletes only the local ref, with caveats); supports `--dry-run` and value-free `--json`. After a clean uninstall, `doctor` reports the uninstalled clean state honestly. |
 | `config` | Shows effective behavior settings with their source layer and org policy state. |
 | `doctor` | Diagnoses why a prompt log was not attached: read-only by default, with safe reversible `--fix` repairs for hooks and per-clone notes wiring. Capture-dependent checks are live: harness session locations, recent sessions, capture watermark state/overrides, and pending spool. |
 | `capture` | Reads local OpenCode, VS Code/Copilot (legacy `workspaceStorage` chat sessions and the Copilot CLI session store used by newer agent-host sessions) and Claude Code (`~/.claude/projects` JSONL session transcripts, read-only) session data at hook time and writes only redacted entries into the per-worktree pending spool. |
 | `backfill` | Reconstructs missing prompt-log notes for existing commits from local harness sessions (notes only, no history rewrite; see [`docs/backfill.md`](docs/backfill.md)). |
 | `redact` | Applies the capture-time redaction engine to stdin. |
 | `extract` | Reads the prompt log for a commit range. |
+| `history` | Builds deterministic, weighted, window-filtered redacted prompt-log mining input from a revision's reachable history (`promptpacket history`; see [docs/skills.md](docs/skills.md)). |
 | `review-table` | Renders the prompt/model table or list view and explicit review states. |
 | `rules` | Validates and tests custom redaction rules files, and regression-tests org/repo-supplied synthetic corpus cases against the effective redaction stack. |
 | `hook` | Internal hook entry point the installed shims call. |
@@ -134,6 +139,7 @@ hooks capture automatically at `commit-msg` time.
 | Full design and decisions | [`docs/architecture.md`](docs/architecture.md), [ADR index](docs/adr/README.md) |
 | Git-notes transport and capture mechanics | [`docs/transport.md`](docs/transport.md) |
 | Review skill and deterministic review table | [`docs/review.md`](docs/review.md) |
+| Embedded skills, shared mining conventions, `history` and Skill Miner | [`docs/skills.md`](docs/skills.md) |
 | Doctor diagnostics and exit codes | [`docs/doctor.md`](docs/doctor.md) |
 | Behavior settings, layers/precedence and org policy | [`docs/configuration.md`](docs/configuration.md) |
 | Init setup flow and clean uninstall | [`docs/init-design.md`](docs/init-design.md) |
@@ -252,14 +258,15 @@ go test ./...
 
 Implemented commands are listed in [Implemented commands](#implemented-commands).
 `init` handles git-notes wiring, hooks, the public-repo lock, `reviewSkill`
-config, review skill and redaction-layer/org-policy validation and pinning;
+config, embedded review and mining skills and redaction-layer/org-policy
+validation and pinning;
 `config` shows effective settings and source layers; `doctor` runs read-only
 diagnostics with safe reversible `--fix` repairs and live capture checks;
 `capture` reads hook-time OpenCode/Copilot/Claude Code sessions into the redacted pending
 spool; `backfill` reconstructs missing prompt-log notes for existing commits
 from local sessions; `redact` redacts stdin; `rules` validates/tests rules
-files and runs synthetic corpus regression cases; and `extract`, `review-table`
-and `hook` are implemented.
+files and runs synthetic corpus regression cases; and `history`, `extract`,
+`review-table` and `hook` are implemented.
 
 ### CI and release workflow
 
@@ -496,8 +503,8 @@ promptpacket init --dry-run
 
 - **Detectable private repository:** `promptpacket init` applies the
   per-clone git-notes wiring and warn-only hooks and writes committed
-  `.promptpacket.json` plus review-skill files (pass `--no-review-skill` to
-  skip the skill files).
+  `.promptpacket.json` plus embedded skill-family files (pass
+  `--no-review-skill` to skip the skill files).
 - **Public repository, or visibility unknown** (offline, missing token, no
   remote, unrecognized host): `init` stops before changing anything and prints
   the exact expected displayed repository name and a command like
@@ -955,7 +962,7 @@ promptpacket doctor --fix    # safe, reversible, announced repairs
   rewire per-clone git notes configuration.
 - **No side effects beyond repairs.** Repair steps never use the network (no
   org rules/policy fetch; the read-only visibility check above still runs during
-  diagnosis), never write committed config, org caches, review skill files,
+  diagnosis), never write committed config, org caches, embedded skill files,
   public-repo acknowledgment or visibility state, and never change prompt data,
   the spool, notes or history.
 - **Announced and idempotent.** Each repair is announced and numbered; reruns
@@ -980,26 +987,33 @@ fixtures are in [docs/doctor.md](docs/doctor.md).
 
 ### Review skill
 
-The review skill ships in this repository
-([internal/skill/promptpacket-review/SKILL.md](internal/skill/promptpacket-review/SKILL.md)),
-is embedded in the binary and is installed by `init` version-stamped to the
-binary (opt-out). `init` installs it for:
+The review skill is one member of the embedded version-stamped **skill
+family** (`promptpacket-review` plus `promptpacket-skill-miner`; see
+[docs/skills.md](docs/skills.md) for the family overview, shared mining
+conventions and every path). It ships in this repository
+([internal/skill/promptpacket-review/SKILL.md](internal/skill/promptpacket-review/SKILL.md))
+and `init` installs every embedded skill for each supported harness:
 
-| Harness | Skill path |
-| --- | --- |
-| OpenCode | `.opencode/skills/promptpacket-review/SKILL.md` |
-| Claude Code | `.claude/skills/promptpacket-review/SKILL.md` |
-| VS Code/Copilot | `.github/skills/promptpacket-review/SKILL.md` |
+| Skill | Harness | Skill path |
+| --- | --- | --- |
+| `promptpacket-review` | OpenCode | `.opencode/skills/promptpacket-review/SKILL.md` |
+| `promptpacket-review` | Claude Code | `.claude/skills/promptpacket-review/SKILL.md` |
+| `promptpacket-review` | VS Code/Copilot | `.github/skills/promptpacket-review/SKILL.md` |
+| `promptpacket-skill-miner` | OpenCode | `.opencode/skills/promptpacket-skill-miner/SKILL.md` |
+| `promptpacket-skill-miner` | Claude Code | `.claude/skills/promptpacket-skill-miner/SKILL.md` |
+| `promptpacket-skill-miner` | VS Code/Copilot | `.github/skills/promptpacket-skill-miner/SKILL.md` |
 
-Installation records `"reviewSkill"` in `.promptpacket.json`.
+Installation records `"reviewSkill"` in `.promptpacket.json`; the existing
+boolean/`--no-review-skill`/`--review-skill` flags govern the whole embedded
+skill bundle with no new config keys.
 
 ### Installing or opting out
 
 ```bash
-promptpacket init                   # install/update; reviewSkill defaults true
-promptpacket init --no-review-skill # opt out; records reviewSkill=false, leaves existing files untouched
-promptpacket init --review-skill    # re-enable/install, overriding an opt-out
-promptpacket uninstall              # remove unmodified managed skill files; modified/unmanaged preserved with warning
+promptpacket init                   # install/update embedded skills; reviewSkill defaults true
+promptpacket init --no-review-skill # opt out; records reviewSkill=false, leaves all existing skill files untouched
+promptpacket init --review-skill    # re-enable/install the whole family, overriding an opt-out
+promptpacket uninstall              # remove unmodified managed embedded skill files; modified/unmanaged preserved with warning
 ```
 
 ### Skill behavior
@@ -1089,6 +1103,77 @@ conditional **Origin** column labelling `orchestrator` / `human` / `—` rows as
 data so reviewers can tell them apart; human-only logs such as the sample above
 omit the column.
 
+## Embedded skills, Skill Miner and prompt history
+
+### Embedded skill family and harness paths
+
+PromptPacket embeds a version-stamped **skill family** installed together by
+`init` (governed by the existing `reviewSkill` opt-out; no new configuration
+keys): `promptpacket-review` and `promptpacket-skill-miner` today, with future
+mining skills sharing the same foundation. Every skill installs to each
+supported harness root:
+
+| Harness skill root | Installed path pattern |
+| --- | --- |
+| `.opencode/skills` | `.opencode/skills/<skill>/SKILL.md` |
+| `.claude/skills` | `.claude/skills/<skill>/SKILL.md` |
+| `.github/skills` | `.github/skills/<skill>/SKILL.md` |
+
+Mining skills include one shared conventions fragment
+([internal/skill/shared/mining-conventions.md](internal/skill/shared/mining-conventions.md))
+through a render-time include placeholder; the installed body hash covers the
+expanded content. Locally modified or unmanaged skill files are preserved per
+file with a warning naming the relative path; `uninstall` removes only
+unmodified managed files and `doctor --fix` never writes skills. Full details
+and the shared conventions summary are in [docs/skills.md](docs/skills.md).
+
+### Deterministic history mining input (`promptpacket history`)
+
+Mining skills read redacted prompt logs only through the deterministic binary
+command, never by reading git notes directly or scraping commit/PR prose:
+
+```bash
+promptpacket history [<rev>] [--since <window>] [--mine] [--as-of <RFC3339>]
+```
+
+- `<rev>` defaults to `HEAD` (accepts any commit-ish/branch; pass `main` for
+  main history); commits are walked oldest to newest.
+- `--since` supports `all` (default), `Nd`, `Nmo` (calendar months), `Ny`,
+  `YYYY-MM-DD` and RFC3339; relative windows resolve against `--as-of`
+  (default now, RFC3339; pass it for reproducible runs). Commit dates and
+  entry timestamps are filtered at the cutoff.
+- Output is deterministic JSON (2-space indent, no HTML escaping): `rev`,
+  `branch` (`detached HEAD` marker when detached), `since`, `asOf`, `state`
+  (`present`/`empty`/`missing`), `commitsConsidered`, `commitsWithoutNotes`,
+  `notesFound`, `warnings` and `entries`. Each entry carries the exact redacted
+  `logschema.Entry` plus `commit`, `commitShort`, `commitDate`, `ageDays`
+  (floor of `asOf` minus entry timestamp, future clamps to 0 with warning) and
+  `recencyWeight` (tiered 30-day buckets: 0-30 days 1, 31-60 days 0.5, 61-90
+  days 0.25, halving every 30 days; bucketed, not continuous).
+- `--mine` filters commits by author email matching repo/global
+  `git config user.email` (case-insensitive) as a **commit-author proxy**, not
+  prompt-authorship verification (ADR 0008); missing `user.email` fails exit 1
+  naming `user.email`, and output never includes author names or emails.
+- Exit codes: `0` valid states including missing/empty logs, `1` git/note/
+  malformed-note/config error, `2` usage error. Redacted logs only; no network;
+  `extract` output and the log schema are unchanged.
+
+### Skill Miner behavior and limits
+
+`promptpacket-skill-miner` mines six months of prompt history (`--since 6mo`)
+for repeated instructions, corrections and multi-step workflows, using human
+prompts primarily and the command's tiered `recencyWeight`. It is skills-only
+and suggest-only: it reads the repo's existing skills first and never suggests
+one that exists, asks at run time all prompts vs just mine (default all; never
+a setting), and presents a **numbered candidate table** (user replies with
+numbers only, e.g. `"1, 3, 5"`). Names are out by default; counts are a floor
+and absence proves nothing; skill-invocation capture (#78) is not implemented,
+so invocation-usage data is unavailable and the skill never claims a skill
+never fires from absence. After selection it drafts only the chosen skills as
+`SKILL.md` files into an existing unambiguous skill root (asking which harness
+path when none/ambiguous) as drafts for user review and commit. Full behavior
+and safety limits: [docs/skills.md](docs/skills.md).
+
 ## Example PR pipelines (copy and own)
 
 Copy-and-own example pipelines under [`examples/`](examples/README.md) render the
@@ -1168,7 +1253,7 @@ npx promptpacket init   # adds the dev dependency, wires hooks, writes config
 - See [docs/init-design.md](docs/init-design.md) for what `init` will install
   overall (the wrapper/pin per ecosystem, warn-only git hooks, git-notes
   refspec and `notes.rewriteRef` wiring, committed repository config, and the
-  version-pinned review skill with opt-out).
+  version-pinned embedded skill family with umbrella opt-out).
 
 ### What init automates now
 
@@ -1187,13 +1272,15 @@ npx promptpacket init   # adds the dev dependency, wires hooks, writes config
   (private repos proceed without it; existing valid acknowledgment lets reruns
   proceed; dry-run respects the same gate). See
   [Public-repository lock](#public-repository-lock).
-- **Review skill / config:** writes/updates `"reviewSkill"` in
+- **Embedded skill family / config:** writes/updates `"reviewSkill"` in
   `.promptpacket.json` (preserving other fields; default `true`, `false` on
   `--no-review-skill`, `true` on `--review-skill`) and installs the embedded
-  review skill at all supported harness paths stamped with the binary version.
-  Re-running `init` after an upgrade updates unmodified skill files; locally
-  modified managed skills and unrelated user files are preserved with a
-  warning. Opt-out leaves existing skill files untouched.
+  skill family (`promptpacket-review` and `promptpacket-skill-miner`) at all
+  supported harness paths stamped with the binary version. Re-running `init`
+  after an upgrade updates unmodified skill files; locally modified managed
+  skills and unrelated user files are preserved per file with a warning
+  naming the relative path. Opt-out leaves existing skill files untouched.
+  See [docs/skills.md](docs/skills.md).
 - **Redaction layers:** validates committed `.promptpacket-rules.json`
   strictly before changes (invalid file fails init; match-nothing warns),
   validates the optional `orgRules` include in `.promptpacket.json`, and
@@ -1295,9 +1382,10 @@ promptpacket uninstall --delete-notes  # explicit opt-in: delete ONLY the local 
   and preserves mode; leaves foreign/unrecognized hooks and conflicting extra
   backups untouched with warnings; respects `core.hooksPath` and linked
   worktrees.
-- **Review skill:** removes only unmodified promptpacket-managed skill files
-  installed by `init` (plus the now-empty skill directory); unmanaged and
-  locally modified skills are preserved with warnings.
+- **Embedded skills:** removes only unmodified promptpacket-managed skill
+  files installed by `init` for every embedded skill and supported harness
+  (plus each now-empty skill directory); unmanaged and locally modified
+  skills are preserved with warnings naming the relative path.
 - **`.promptpacket.json`:** removes the init-managed fields `reviewSkill` and
   `publicRepoAcknowledgment`; unrelated fields (`version`, `ecosystem`,
   `harnesses`, `settings`, `orgRules`, `orgPolicy`, custom fields) are
@@ -1334,9 +1422,10 @@ promptpacket uninstall --delete-notes  # explicit opt-in: delete ONLY the local 
 
 The per-clone git settings are not committable, so every clone (developer or CI)
 applies them. `init` now automates the git-notes configuration and hook
-installation below, plus the public-repository lock, review skill and
-`reviewSkill` config (see [Public-repository lock](#public-repository-lock) and
-[Review skill and review table](#review-skill-and-review-table)); `uninstall`
+installation below, plus the public-repository lock, embedded skill family and
+`reviewSkill` config (see [Public-repository lock](#public-repository-lock),
+[Review skill and review table](#review-skill-and-review-table) and
+[docs/skills.md](docs/skills.md)); `uninstall`
 reverses that wiring safely (see [Uninstall (clean removal)](#uninstall-clean-removal)).
 These manual commands remain valid equivalents:
 

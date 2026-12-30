@@ -2,10 +2,10 @@
 // init`: per-clone git-notes configuration (notes fetch refspec, rewrite
 // ref/mode), warn-only hook installation, the public-repository lock
 // (best-effort visibility detection and typed acknowledgment), committed
-// reviewSkill/publicRepoAcknowledgment config and version-stamped review-skill
-// installation. It also implements the read-only `promptpacket doctor`
-// diagnostics and their safe, reversible hook/git-notes repairs. Wrapper/pin
-// installation remains planned.
+// reviewSkill/publicRepoAcknowledgment config and version-stamped embedded
+// skill family installation (review and mining skills). It also implements the
+// read-only `promptpacket doctor` diagnostics and their safe, reversible
+// hook/git-notes repairs. Wrapper/pin installation remains planned.
 package setup
 
 import (
@@ -41,8 +41,8 @@ type Options struct {
 	Remote           string
 	DryRun           bool
 	Executable       string // binary path embedded in hook shims; defaults to os.Executable()
-	NoReviewSkill    bool   // opt out of review-skill installation; recorded in .promptpacket.json
-	ReviewSkill      bool   // explicitly re-enable/install the review skill, overriding an opt-out
+	NoReviewSkill    bool   // opt out of the embedded skill family installation; recorded in .promptpacket.json
+	ReviewSkill      bool   // explicitly re-enable/install the embedded skill family, overriding an opt-out
 	Version          string // product version stamped into the skill; defaults to version.Version
 	AcceptPublicRepo string // explicit typed acknowledgment matching the displayed repository name
 
@@ -371,8 +371,8 @@ func Init(r gitutil.Repo, opts Options) (Result, error) {
 		return res, err
 	}
 	res.ReviewSkillVersion = productVersion
-	for _, h := range skill.Harnesses {
-		res.ReviewSkillPaths = append(res.ReviewSkillPaths, h.RelativePath)
+	for _, rel := range skill.TargetPaths() {
+		res.ReviewSkillPaths = append(res.ReviewSkillPaths, rel)
 	}
 	exePath := opts.Executable
 	if exePath == "" {

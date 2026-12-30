@@ -101,7 +101,8 @@ func TestE2EUninstallFullRestoreJSONDryRunAndDoctorClean(t *testing.T) {
 		"remove managed post-commit hook shim",
 		"restore preserved pre-existing post-commit hook",
 		"remove managed pre-push hook shim",
-		"remove managed review skill at .opencode/skills/promptpacket-review/SKILL.md",
+		"remove managed skill at .opencode/skills/promptpacket-review/SKILL.md",
+		"remove managed skill at .opencode/skills/promptpacket-skill-miner/SKILL.md",
 		"remove committed .promptpacket.json",
 		"remove canonical notes fetch refspec from remote.origin.fetch",
 		"remove refs/notes/promptpacket from notes.rewriteRef",
@@ -136,7 +137,7 @@ func TestE2EUninstallFullRestoreJSONDryRunAndDoctorClean(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(r.dir, ".promptpacket.json")); !os.IsNotExist(err) {
 		t.Errorf("config still present (err=%v)", err)
 	}
-	for _, h := range skill.Harnesses {
+	for _, h := range skill.Targets() {
 		if _, err := os.Stat(filepath.Join(r.dir, filepath.FromSlash(h.RelativePath))); !os.IsNotExist(err) {
 			t.Errorf("skill %s still present (err=%v)", h.RelativePath, err)
 		}
@@ -350,7 +351,7 @@ func TestE2EUninstallPartialFailureReportsAppliedActionsValueFree(t *testing.T) 
 		if failed.code != 1 {
 			t.Fatalf("partial uninstall code = %d, want 1\nstdout:\n%s\nstderr:\n%s", failed.code, failed.stdout, failed.stderr)
 		}
-		if !strings.Contains(failed.stdout, "remove managed commit-msg hook shim") || !strings.Contains(failed.stdout, "remove managed review skill at .opencode/skills/promptpacket-review/SKILL.md") || !strings.Contains(failed.stdout, "remove committed .promptpacket.json") {
+		if !strings.Contains(failed.stdout, "remove managed commit-msg hook shim") || !strings.Contains(failed.stdout, "remove managed skill at .opencode/skills/promptpacket-review/SKILL.md") || !strings.Contains(failed.stdout, "remove committed .promptpacket.json") {
 			t.Errorf("failure plain output did not report applied actions:\n%s", failed.stdout)
 		}
 		if strings.Contains(failed.stdout, "Already clean; no changes made.") {
@@ -417,7 +418,7 @@ func TestE2EUninstallPartialFailureReportsAppliedActionsValueFree(t *testing.T) 
 			}
 		}
 		joinedActions := strings.Join(rep.Actions, "\n")
-		if !strings.Contains(joinedActions, "remove managed commit-msg hook shim") || !strings.Contains(joinedActions, "remove managed review skill at .opencode/skills/promptpacket-review/SKILL.md") || !strings.Contains(joinedActions, "remove committed .promptpacket.json") {
+		if !strings.Contains(joinedActions, "remove managed commit-msg hook shim") || !strings.Contains(joinedActions, "remove managed skill at .opencode/skills/promptpacket-review/SKILL.md") || !strings.Contains(joinedActions, "remove committed .promptpacket.json") {
 			t.Errorf("failure JSON actions did not report applied actions: %v", rep.Actions)
 		}
 		for _, leak := range []string{sentinelRewrite, "could not lock config file", "fatal:"} {

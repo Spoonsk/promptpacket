@@ -199,6 +199,13 @@ renderer treats every entry as data:
 
 ## Review skill
 
+The review skill is one member of PromptPacket's embedded **skill family**
+(together with `promptpacket-skill-miner` and future mining skills); see
+[skills.md](skills.md) for the family overview, the shared mining-conventions
+fragment and every skill × harness path. The review skill uses the
+deterministic `extract`/`review-table` tools above, not `promptpacket
+history`.
+
 The skill payload lives at
 [`internal/skill/promptpacket-review/SKILL.md`](../internal/skill/promptpacket-review/SKILL.md)
 and is embedded into the binary with `go:embed`. `init` renders it with two
@@ -247,7 +254,9 @@ The skill defines:
 
 ## `init` installation, version stamping and opt-out
 
-Supported harness skill paths (installed and committed by `init`):
+Supported harness skill paths for the review skill (the full embedded skill
+family table, including `promptpacket-skill-miner`, is in
+[skills.md](skills.md)):
 
 | Harness | Path |
 | --- | --- |
@@ -255,23 +264,28 @@ Supported harness skill paths (installed and committed by `init`):
 | Claude Code | `.claude/skills/promptpacket-review/SKILL.md` |
 | VS Code / Copilot | `.github/skills/promptpacket-review/SKILL.md` |
 
-- `promptpacket init` installs/updates the skill at all supported harness
-  paths, stamped with the binary version.
+- `promptpacket init` installs/updates the whole embedded skill family
+  (review + mining skills) at all supported harness paths, stamped with the
+  binary version.
 - `promptpacket init --no-review-skill` opts out: records
   `"reviewSkill": false` in `.promptpacket.json` and skips installing or
-  updating the skill, leaving any existing skill files untouched.
-- `promptpacket init --review-skill` re-enables and installs the skill,
-  overriding a committed opt-out and recording `"reviewSkill": true`.
+  updating all embedded skills, leaving any existing skill files untouched.
+- `promptpacket init --review-skill` re-enables and installs the embedded
+  skill family, overriding a committed opt-out and recording `"reviewSkill":
+  true`. The existing `reviewSkill` boolean and flags govern the whole bundle
+  with no new config keys; org-policy force/lock semantics are unchanged
+  ([skills.md](skills.md)).
 - With no flags, `init` respects committed `"reviewSkill": false`; default is
   `true`. `.promptpacket.json` updates preserve other fields; unrelated
   fields are left for wrapper/pin work.
 - `--dry-run` plans config and skill writes without applying them.
-- Existing files that are not promptpacket-managed review skills, and
-  locally modified managed skills, are preserved with a warning rather than
-  overwritten.
-- `promptpacket uninstall` removes only unmodified managed skill files installed
-  by `init` (and their now-empty skill directory); unmanaged or locally
-  modified skills are preserved with a warning (see
+- Existing files that are not promptpacket-managed skills, and locally
+  modified managed skills, are preserved with a warning naming the relative
+  path rather than overwritten.
+- `promptpacket uninstall` removes only unmodified managed skill files
+  installed by `init` for every embedded skill and harness (and each now-empty
+  skill directory); unmanaged or locally modified skills are preserved with a
+  warning (see
   [init-design.md §8](init-design.md#8-uninstall-implemented-issue-64)).
 
 Installation mechanics, wrapper/pin remainder and repository config details are

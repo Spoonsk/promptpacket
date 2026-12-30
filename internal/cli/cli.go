@@ -1,13 +1,14 @@
 // Package cli implements the promptpacket command-line interface.
 //
-// init (git-notes wiring, hooks, public-repo lock, reviewSkill config and
-// review skill), uninstall (safe reversal of init-installed hooks, notes
-// wiring, review skill and managed config fields; notes preserved by default),
-// config (effective settings/source layers), doctor (read-only diagnostics
-// with safe reversible --fix repairs), capture (manual hook-time
-// OpenCode/Copilot/Claude Code session capture into the redacted pending spool), redact
-// (apply the redaction engine to prompt text), extract, review-table, rules
-// and the internal hook entry point are implemented.
+// init (git-notes wiring, hooks, public-repo lock, reviewSkill config and the
+// embedded skill family), uninstall (safe reversal of init-installed hooks,
+// notes wiring, embedded skill files and managed config fields; notes
+// preserved by default), config (effective settings/source layers), doctor
+// (read-only diagnostics with safe reversible --fix repairs), capture (manual
+// hook-time OpenCode/Copilot/Claude Code session capture into the redacted
+// pending spool), redact (apply the redaction engine to prompt text), history
+// (deterministic redacted-log mining input), extract, review-table, rules and
+// the internal hook entry point are implemented.
 package cli
 
 import (
@@ -26,6 +27,7 @@ import (
 	"github.com/Spoonsk/promptpacket/internal/config"
 	"github.com/Spoonsk/promptpacket/internal/extract"
 	"github.com/Spoonsk/promptpacket/internal/gitutil"
+	"github.com/Spoonsk/promptpacket/internal/history"
 	"github.com/Spoonsk/promptpacket/internal/logschema"
 	"github.com/Spoonsk/promptpacket/internal/orchestrator"
 	"github.com/Spoonsk/promptpacket/internal/redaction"
@@ -51,10 +53,10 @@ type command struct {
 var commands = []command{
 	{
 		name:        "init",
-		summary:     "Wire git hooks, git-notes config, public-repo lock, reviewSkill config and install the review skill",
+		summary:     "Wire git hooks, git-notes config, public-repo lock, reviewSkill config and install the embedded skills",
 		docs:        "docs/init-design.md",
 		implemented: true,
-		help: `promptpacket init — wire per-clone git hooks/git-notes config, check public-repo lock, validate redaction layers/org rules and install the review skill
+		help: `promptpacket init — wire per-clone git hooks/git-notes config, check public-repo lock, validate redaction layers/org rules and install the embedded skill family
 
 Usage:
   promptpacket init [--dry-run] [--remote <name>] [--accept-public-repo <name>] [--no-review-skill | --review-skill]
@@ -62,9 +64,11 @@ Usage:
 Wires per-clone git config (notes fetch refspec, notes.rewriteRef,
 notes.rewriteMode=concatenate) and installs warn-only commit-msg, post-commit
 and pre-push hook shims, preserving existing user hooks. Writes/updates
-.promptpacket.json reviewSkill and installs the embedded review skill for
-OpenCode, Claude Code and VS Code/Copilot stamped with the binary's version.
-Idempotent and safe to re-run.
+.promptpacket.json reviewSkill and installs the embedded promptpacket skill
+family (promptpacket-review and promptpacket-skill-miner) for OpenCode, Claude
+Code and VS Code/Copilot stamped with the binary's version. The existing
+reviewSkill boolean governs the whole embedded skill bundle. Idempotent and
+safe to re-run.
 
 Custom redaction layers (docs/redaction-rules.md): validates committed repo
 rules in .promptpacket-rules.json strictly before applying changes (an
@@ -107,8 +111,8 @@ Flags:
   --dry-run                        Print planned git config changes, writes and hook installs without applying them
   --remote <name>                  Remote whose notes fetch refspec is wired (default: current branch remote, else origin)
   --accept-public-repo <name>      Explicit typed acknowledgment for a public/unknown-visibility repository; must match the displayed repository name
-  --no-review-skill                Do not install/update the review skill; records reviewSkill=false in .promptpacket.json
-  --review-skill                   Re-enable and install the review skill, overriding an existing opt-out
+  --no-review-skill                Do not install/update the embedded skill family (review + mining skills); records reviewSkill=false in .promptpacket.json
+  --review-skill                   Re-enable and install the embedded skill family, overriding an existing opt-out
   -h, --help                       Show this help
 
 Behavior settings (docs/configuration.md): .promptpacket.json may carry a
@@ -124,14 +128,14 @@ Unavailable/stale/invalid org policy warns loudly ORG POLICY IS NOT IN FORCE
 and init stays warn-only. Use "promptpacket config" to inspect effective
 values and source layers.
 
-Review skill and table: docs/review.md
+Review skill and embedded skill family: docs/skills.md, docs/review.md
 Redaction layers and rules files: docs/redaction-rules.md
 Configuration: docs/configuration.md
 Transport details: docs/transport.md`,
 	},
 	{
 		name:        "uninstall",
-		summary:     "Reverse init-installed hooks, notes wiring, review skill and managed config fields (notes preserved by default)",
+		summary:     "Reverse init-installed hooks, notes wiring, embedded skills and managed config fields (notes preserved by default)",
 		docs:        "docs/init-design.md",
 		implemented: true,
 		help: `promptpacket uninstall — safely reverse what promptpacket init installed
@@ -148,9 +152,11 @@ already-clean repositories, and reports exactly what it did (or would do in
     is free, preserving file mode; leaves foreign/user hooks and conflicting
     extra backups untouched with warnings. Respects core.hooksPath and linked
     worktrees.
-  - Review skill: removes only unmodified promptpacket-managed skill files
-    installed by init (and their now-empty skill directory); locally modified
-    or unmanaged files are preserved with warnings.
+  - Embedded skills: removes only unmodified promptpacket-managed skill files
+    installed by init for every embedded skill (promptpacket-review and
+    promptpacket-skill-miner) and supported harness (and their now-empty skill
+    directories); locally modified or unmanaged files are preserved with
+    warnings naming the relative path.
   - Committed .promptpacket.json: removes init-managed fields reviewSkill and
     publicRepoAcknowledgment; unrelated fields (orgRules, orgPolicy, settings,
     version, ecosystem, harnesses, custom fields) are preserved. Malformed
@@ -187,7 +193,7 @@ After a clean uninstall, "promptpacket doctor" reports the uninstalled clean
 state honestly (exit 0 healthy when no other issues exist) without suggesting
 reinstall as broken; it still diagnoses partial/broken installed setups.
 
-Details: docs/init-design.md (uninstall section), docs/doctor.md, docs/transport.md`,
+Details: docs/init-design.md (uninstall section), docs/skills.md, docs/doctor.md, docs/transport.md`,
 	},
 	{
 		name:        "config",
@@ -280,7 +286,7 @@ reinstall/repair managed hooks (preserving existing user hooks as
 configuration (fetch refspec, notes.rewriteRef, notes.rewriteMode). The repair
 steps never use the network and never fetch org rules or org policy (the
 read-only visibility check described above still runs during diagnosis).
---fix never writes committed config, org caches, review skill files,
+--fix never writes committed config, org caches, embedded skill files,
 public-repo acknowledgment or visibility state, and never changes prompt data,
 spool, notes or history. Unsupported fixes are named but not applied (the
 output says no auto-fixable repairs remain).
@@ -421,6 +427,56 @@ Exit codes: 0 for a valid range (including missing/empty log), 1 for a Git or
 malformed-note error, 2 for usage errors.
 
 Transport details: docs/transport.md`,
+	},
+	{
+		name:        "history",
+		summary:     "Build the deterministic redacted prompt-log mining input for a revision's history",
+		docs:        "docs/skills.md",
+		implemented: true,
+		help: `promptpacket history — deterministic redacted prompt-log mining input for a revision's history
+
+Usage:
+  promptpacket history [<rev>] [--since <window>] [--mine] [--as-of <RFC3339>]
+
+<rev> is any commit-ish or branch (default HEAD). Reachable commits are walked
+oldest to newest (git rev-list --reverse <rev>). Prompt logs are read only from
+refs/notes/promptpacket notes through the deterministic reader; no raw prompt is
+read, no network is used, and extract/review-table output and the log schema
+are unchanged.
+
+--since accepts all (default), Nd (calendar days), Nmo (calendar months via
+AddDate(0,-N,0)), Ny (calendar years), an absolute YYYY-MM-DD (UTC midnight) or
+an RFC3339 timestamp. Relative windows are computed against --as-of (default
+now, RFC3339; pass --as-of for reproducible runs). With a cutoff, considered
+commits are those whose commit date (UTC) is >= the cutoff, and entries are
+kept when their prompt timestamp (falling back to the commit date with a
+warning when missing/unparseable) is >= the cutoff.
+
+--mine filters considered commits to those whose author email matches the
+current repo/global git config user.email (case-insensitive); it is a
+commit-author proxy, not prompt-authorship verification (ADR 0008). Output
+never includes author names or emails. Missing/empty user.email fails exit 1.
+
+Output is deterministic JSON (2-space indent, no HTML escaping) with fields:
+rev, branch (git rev-parse --abbrev-ref <rev>; "detached HEAD" for a detached
+HEAD), since (resolved RFC3339 cutoff or "all"), asOf (RFC3339), state
+(present | empty | missing over the considered range after the window filter),
+commitsConsidered, commitsWithoutNotes (full SHAs), notesFound, warnings,
+entries. Entries are ordered by oldest-to-newest commit and deduplicated on
+(conversation.source, conversation.id, entryId) keeping the first occurrence.
+Each entry carries the exact log entry (redacted prompt and metadata) plus
+commit, commitShort (7 chars), commitDate (RFC3339 UTC), ageDays (non-negative
+floor of asOf minus entry timestamp; future clamps to 0 with a warning) and
+recencyWeight.
+
+recencyWeight uses bucketed tiered recency: 0-30 days weight 1, 31-60 days weight 0.5,
+61-90 days weight 0.25, halving every further 30 days (bucketed, not continuous).
+Warnings go to stderr; JSON goes to stdout.
+
+Exit codes: 0 valid states including missing/empty logs, 1 git/note/
+malformed-note/config error, 2 usage error (invalid flag/window/as-of/rev).
+
+Details: docs/skills.md`,
 	},
 	{
 		name:        "review-table",
@@ -645,6 +701,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 			return runRedact(args[1:], stdout, stderr)
 		case "extract":
 			return runExtract(args[1:], stdout, stderr)
+		case "history":
+			return runHistory(args[1:], stdout, stderr)
 		case "review-table":
 			return runReviewTable(args[1:], stdout, stderr)
 		case "rules":
@@ -704,7 +762,7 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 		case arg == "--review-skill":
 			opts.ReviewSkill = true
 		case arg == "--ecosystem" || strings.HasPrefix(arg, "--ecosystem="):
-			fmt.Fprintf(stderr, "%s init: flag %q is not implemented yet (this build wires git-notes config, hooks, reviewSkill config and the review skill; wrapper/ecosystem pin installation is not implemented yet)\n", binaryName, arg)
+			fmt.Fprintf(stderr, "%s init: flag %q is not implemented yet (this build wires git-notes config, hooks, reviewSkill config and the embedded skills; wrapper/ecosystem pin installation is not implemented yet)\n", binaryName, arg)
 			return 2
 		case arg == "--remote":
 			if i+1 >= len(args) {
@@ -793,9 +851,9 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "Hooks: commit-msg, post-commit, pre-push (warn-only; existing hooks preserved and chained)\n")
 	if res.ReviewSkillEnabled {
-		fmt.Fprintf(stdout, "Review skill: enabled (version %s) — target paths: %s\n", res.ReviewSkillVersion, strings.Join(res.ReviewSkillPaths, ", "))
+		fmt.Fprintf(stdout, "PromptPacket skills: enabled (version %s) — target paths: %s\n", res.ReviewSkillVersion, strings.Join(res.ReviewSkillPaths, ", "))
 	} else {
-		fmt.Fprintf(stdout, "Review skill: opted out (.promptpacket.json reviewSkill=false); existing skill files left untouched\n")
+		fmt.Fprintf(stdout, "PromptPacket skills: opted out (.promptpacket.json reviewSkill=false); existing skill files left untouched\n")
 	}
 	if res.RepoRulesPresent {
 		fmt.Fprintf(stdout, "Redaction rules: committed %s valid (%d rule(s))\n", rulelayers.RepoRulesFile, res.RepoRulesCount)
@@ -1616,6 +1674,105 @@ func runExtract(args []string, stdout, stderr io.Writer) int {
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(res); err != nil {
 		fmt.Fprintf(stderr, "%s extract: failed to write output: %v\n", binaryName, err)
+		return 1
+	}
+	return 0
+}
+
+func runHistory(args []string, stdout, stderr io.Writer) int {
+	var (
+		spec    string
+		specSet bool
+		since   string
+		asOf    string
+		mine    bool
+	)
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "-h" || arg == "--help":
+			cmd, _ := lookup("history")
+			printCommandHelp(stdout, cmd)
+			return 0
+		case arg == "--mine":
+			mine = true
+		case arg == "--since":
+			if i+1 >= len(args) {
+				fmt.Fprintf(stderr, "%s history: --since requires a window value (all, Nd, Nmo, Ny, YYYY-MM-DD or RFC3339)\n", binaryName)
+				return 2
+			}
+			i++
+			since = args[i]
+			if strings.TrimSpace(since) == "" {
+				fmt.Fprintf(stderr, "%s history: --since requires a window value (all, Nd, Nmo, Ny, YYYY-MM-DD or RFC3339)\n", binaryName)
+				return 2
+			}
+		case strings.HasPrefix(arg, "--since="):
+			since = strings.TrimPrefix(arg, "--since=")
+			if strings.TrimSpace(since) == "" {
+				fmt.Fprintf(stderr, "%s history: --since requires a window value (all, Nd, Nmo, Ny, YYYY-MM-DD or RFC3339)\n", binaryName)
+				return 2
+			}
+		case arg == "--as-of":
+			if i+1 >= len(args) {
+				fmt.Fprintf(stderr, "%s history: --as-of requires an RFC3339 timestamp\n", binaryName)
+				return 2
+			}
+			i++
+			asOf = args[i]
+			if strings.TrimSpace(asOf) == "" {
+				fmt.Fprintf(stderr, "%s history: --as-of requires an RFC3339 timestamp\n", binaryName)
+				return 2
+			}
+		case strings.HasPrefix(arg, "--as-of="):
+			asOf = strings.TrimPrefix(arg, "--as-of=")
+			if strings.TrimSpace(asOf) == "" {
+				fmt.Fprintf(stderr, "%s history: --as-of requires an RFC3339 timestamp\n", binaryName)
+				return 2
+			}
+		case strings.HasPrefix(arg, "-"):
+			fmt.Fprintf(stderr, "%s history: unknown flag %q\n", binaryName, arg)
+			return 2
+		default:
+			if specSet {
+				fmt.Fprintf(stderr, "%s history: unexpected argument %q\n", binaryName, arg)
+				return 2
+			}
+			spec = arg
+			specSet = true
+		}
+	}
+	if specSet && strings.TrimSpace(spec) == "" {
+		fmt.Fprintf(stderr, "%s history: revision must not be empty\n", binaryName)
+		return 2
+	}
+	repo, err := gitutil.Discover("")
+	if err != nil {
+		fmt.Fprintf(stderr, "%s history: not a git work tree\n", binaryName)
+		return 1
+	}
+	res, err := history.Run(repo, history.Options{
+		Rev:   spec,
+		Since: since,
+		Mine:  mine,
+		AsOf:  asOf,
+	})
+	if err != nil {
+		if history.IsUsageError(err) {
+			fmt.Fprintf(stderr, "%s history: %v\n", binaryName, err)
+			return 2
+		}
+		fmt.Fprintf(stderr, "%s history: %v\n", binaryName, err)
+		return 1
+	}
+	for _, w := range res.Warnings {
+		fmt.Fprintf(stderr, "%s: warning: %s\n", binaryName, w)
+	}
+	enc := json.NewEncoder(stdout)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(res); err != nil {
+		fmt.Fprintf(stderr, "%s history: failed to write output: %v\n", binaryName, err)
 		return 1
 	}
 	return 0
@@ -2456,7 +2613,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintf(w, "\nFlags:\n")
 	fmt.Fprintf(w, "  -h, --help     Show this help\n")
 	fmt.Fprintf(w, "  -v, --version  Print the version\n")
-	fmt.Fprintf(w, "\ninit (git-notes wiring, hooks, public-repo lock, reviewSkill config, review skill, redaction layers, org policy pinning), uninstall (safe reversal of init-installed hooks, notes config, review skill and managed config fields; notes preserved by default), config (effective settings and source layers), doctor (read-only diagnostics with safe reversible --fix repairs), capture (hook-time OpenCode/Copilot/Claude Code capture into the redacted pending spool), redact (capture-time redaction engine on stdin), rules (rules-file validation/test), extract, review-table and hook are implemented. Wrapper/version-pin installation (init --ecosystem) remains planned per docs/init-design.md.\n")
+	fmt.Fprintf(w, "\ninit (git-notes wiring, hooks, public-repo lock, reviewSkill config, embedded review and mining skills, redaction layers, org policy pinning), uninstall (safe reversal of init-installed hooks, notes config, embedded skills and managed config fields; notes preserved by default), config (effective settings and source layers), doctor (read-only diagnostics with safe reversible --fix repairs), capture (hook-time OpenCode/Copilot/Claude Code capture into the redacted pending spool), redact (capture-time redaction engine on stdin), rules (rules-file validation/test), history (deterministic redacted-log mining input), extract, review-table and hook are implemented. Wrapper/version-pin installation (init --ecosystem) remains planned per docs/init-design.md.\n")
 }
 
 func printCommandHelp(w io.Writer, cmd command) {

@@ -171,31 +171,32 @@ func removeEmptySkillDir(dir string) error {
 }
 
 // planUninstallReviewSkills removes only unmodified promptpacket-managed skill
-// files installed by init, cleaning up the now-empty skill directory. Unmanaged
-// and locally modified skill files are preserved with warnings.
+// files installed by init across every embedded skill and harness, cleaning up
+// each now-empty skill directory. Unmanaged and locally modified skill files
+// are preserved with warnings.
 func planUninstallReviewSkills(root string, warnings *[]string, actions *[]plannedAction) error {
-	for _, h := range skill.Harnesses {
-		rel := h.RelativePath
+	for _, t := range skill.Targets() {
+		rel := t.RelativePath
 		target := filepath.Join(root, filepath.FromSlash(rel))
 		content, err := os.ReadFile(target)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
-			return fmt.Errorf("reading review skill %s: file could not be read", rel)
+			return fmt.Errorf("reading skill %s: file could not be read", rel)
 		}
 		inst := skill.Inspect(content)
 		switch {
 		case !inst.Managed:
-			*warnings = append(*warnings, fmt.Sprintf("existing file %s is not a promptpacket-managed review skill; left untouched", rel))
+			*warnings = append(*warnings, fmt.Sprintf("existing file %s is not a promptpacket-managed skill; left untouched", rel))
 			continue
 		case !inst.ValidHeader || !inst.BodyMatches:
-			*warnings = append(*warnings, fmt.Sprintf("review skill %s has local modifications or an invalid managed header; left untouched", rel))
+			*warnings = append(*warnings, fmt.Sprintf("skill %s has local modifications or an invalid managed header; left untouched", rel))
 			continue
 		}
 		path := target
 		*actions = append(*actions, plannedAction{
-			description: fmt.Sprintf("remove managed review skill at %s", rel),
+			description: fmt.Sprintf("remove managed skill at %s", rel),
 			apply: func() error {
 				if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 					return err
@@ -207,7 +208,7 @@ func planUninstallReviewSkills(root string, warnings *[]string, actions *[]plann
 		if entries, derr := os.ReadDir(dir); derr == nil && len(entries) == 1 && !entries[0].IsDir() && entries[0].Name() == filepath.Base(target) {
 			dirRel := filepath.ToSlash(filepath.Dir(filepath.FromSlash(rel)))
 			*actions = append(*actions, plannedAction{
-				description: fmt.Sprintf("remove empty review skill directory at %s", dirRel),
+				description: fmt.Sprintf("remove empty skill directory at %s", dirRel),
 				apply:       func() error { return removeEmptySkillDir(dir) },
 			})
 		}
@@ -566,8 +567,8 @@ func repoLooksInstalled(r gitutil.Repo) bool {
 	if len(modes) == 1 && strings.TrimSpace(modes[0]) == notesRewriteMode {
 		return true
 	}
-	for _, h := range skill.Harnesses {
-		data, serr := os.ReadFile(filepath.Join(r.Root, filepath.FromSlash(h.RelativePath)))
+	for _, t := range skill.Targets() {
+		data, serr := os.ReadFile(filepath.Join(r.Root, filepath.FromSlash(t.RelativePath)))
 		if serr == nil {
 			inst := skill.Inspect(data)
 			if inst.Managed && inst.ValidHeader && inst.BodyMatches {
