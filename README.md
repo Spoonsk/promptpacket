@@ -103,7 +103,7 @@ hooks capture automatically at `commit-msg` time.
 | `config` | Shows effective behavior settings with their source layer and org policy state. |
 | `doctor` | Diagnoses why a prompt log was not attached: read-only by default, with safe reversible `--fix` repairs for hooks and per-clone notes wiring. Capture-dependent checks are live: harness session locations, recent sessions, capture watermark state/overrides, and pending spool. |
 | `capture` | Reads local OpenCode, VS Code/Copilot (legacy `workspaceStorage` chat sessions and the Copilot CLI session store used by newer agent-host sessions) and Claude Code (`~/.claude/projects` JSONL session transcripts, read-only) session data at hook time and writes only redacted entries into the per-worktree pending spool. |
-| `backfill` | Reconstructs missing prompt-log notes for existing commits from local harness sessions (notes only, no history rewrite; see [`docs/backfill.md`](docs/backfill.md)). |
+| `backfill` | Reconstructs missing prompt-log notes for existing commits from local harness sessions (notes only, no history rewrite or forge comment posts; `--range` or explicit `--branch <branch> --base <base-ref>` targeting, optional `--include-stale` staleness-cutoff override; see [`docs/backfill.md`](docs/backfill.md)). |
 | `redact` | Applies the capture-time redaction engine to stdin. |
 | `extract` | Reads the prompt log for a commit range. |
 | `history` | Builds deterministic, weighted, window-filtered redacted prompt-log mining input from a revision's reachable history (`promptpacket history`; see [docs/skills.md](docs/skills.md)). |
@@ -179,7 +179,7 @@ verified release binary from GitHub Releases on first run (see below).
 | **`doctor` visibility check** | Same repository/project path and optional tokens as `init`. | Read-only best-effort query with the effective `visibilityCheckTimeoutSeconds`, only to compare with the committed public-repo acknowledgment. Never sends prompt data, never writes an acknowledgment; offline/timed-out/unknown is treated as public. The other doctor checks are local reads only; `doctor` never fetches org rules/policy (refresh stays in `init`). |
 | **`init` org rules / org policy fetch** | `git fetch` against the configured source using your existing git credentials. | Only when the committed `orgRules` or `orgPolicy` pointer is configured and the per-clone cache does not already match the pin. Bounded by `orgRulesFetchTimeoutSeconds` (default 30s); `--dry-run` plans it without fetching. Hooks read the per-clone caches only and never fetch. |
 | **Pre-push notes push** | Pushes `refs/notes/promptpacket` to the remote you are pushing to. | Warn-only; skip one push with `PROMPTPACKET_PRE_PUSH_ACTIVE=1`. |
-| **Explicit `backfill --push`** | Pushes `refs/notes/promptpacket` to the selected remote. | Only when `promptpacket backfill --push` is explicitly requested (not with `--dry-run`); non-force `git push` using existing git credentials. Never sends prompt data outside the git notes ref. |
+| **Explicit `backfill --push`** | Pushes `refs/notes/promptpacket` to the selected remote. | Only when `promptpacket backfill --push` is explicitly requested (not with `--dry-run`); non-force `git push` using existing git credentials. Never sends prompt data outside the git notes ref. The binary stays notes-only: it never posts forge comments or takes forge tokens; PR comments stay pipeline-owned after the push and a pipeline rerun. |
 | **Example pipelines and canary** | Forge APIs when you run them. | Copy-and-own CI examples and test tooling, not part of the binary's runtime. |
 | **npm/pip thin wrapper first-run download** | Public release asset path (`SHA256SUMS` and the matching platform binary) fetched from the GitHub Release of the pinned tag over HTTPS (`github.com` redirecting to `objects.githubusercontent.com`). No prompt, repository, credential or telemetry data. | Only when the verified binary is not already in the per-user cache (first run for a version/target, or after cache corruption). The download is verified against `SHA256SUMS` before caching or execution; cache hits and offline-with-cache are local-only; offline without a valid cache fails closed. The wrappers never contact the npm registry or PyPI (the npm/pip CLI fetches the package on install). See [npm and pip wrappers](#npm-and-pip-wrappers). |
 
@@ -267,7 +267,8 @@ validation and pinning;
 diagnostics with safe reversible `--fix` repairs and live capture checks;
 `capture` reads hook-time OpenCode/Copilot/Claude Code sessions into the redacted pending
 spool; `backfill` reconstructs missing prompt-log notes for existing commits
-from local sessions; `redact` redacts stdin; `rules` validates/tests rules
+from local sessions (notes only; optional `--branch`/`--base` targeting and
+`--include-stale` cutoff override); `redact` redacts stdin; `rules` validates/tests rules
 files and runs synthetic corpus regression cases; and `history`, `extract`,
 `review-table` and `hook` are implemented.
 

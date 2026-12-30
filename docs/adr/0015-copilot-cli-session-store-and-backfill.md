@@ -1,6 +1,6 @@
 # ADR 0015: Copilot CLI session-store capture and git-notes backfill
 
-Status: Accepted (2026-12-28); amended (2026-12-28)
+Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-30)
 
 ## Context
 
@@ -108,6 +108,53 @@ cannot attach to the already-created commits).
   local session-state events exist. Evidence: `internal/capture/copilot_events.go`,
   `internal/capture/copilot_store.go`, `internal/capture/copilot_store_test.go`;
   details in [backfill.md](../backfill.md) and [configuration.md](../configuration.md).
+
+### 2026-12-30 — Branch targeting, stale-window override, notes-only pipeline comment (issue #63)
+
+- **Branch/base targeting sugar.** `promptpacket backfill --branch <branch>
+  --base <base-ref>` resolves the target range deterministically to
+  `<base-ref>..<branch>` using the existing `--range` semantics (chronological
+  committer-timestamp sort, merge skips, parent-time lower bound, existing
+  notes preserved) and reports the resolved range in human and JSON output.
+  `--base` is required with `--branch` (no default base branch is inferred);
+  `--branch` combined with `--range` and `--base` without `--branch` are usage
+  errors (exit 2). Values must be non-empty, non-option-like valid git ref
+  names (literal `HEAD` accepted; revision syntax belongs in `--range`) and
+  are validated without trimming: leading/trailing or internal whitespace,
+  control characters and invalid syntax fail with value-free errors. No
+  PR-number resolution, forge lookup, `--pr` flag, forge token or comment POST
+  exists.
+- **Explicit stale-window override.** `--include-stale` bypasses only the
+  effective `attachStaleWindowDays` entry cutoff for that backfill run
+  (default still skips stale entries), emitting a loud value-free warning with
+  the effective N-day value and an additive `includeStale` boolean in the
+  `promptpacket-backfill/0.1` JSON report. It works with `--dry-run` (writes
+  nothing) and explicit `--push`; existing notes are never overwritten, local
+  exclusions still apply, and the watermark-advance gate is unchanged (advance
+  only when no entries were skipped and the newest scanned entry is not newer
+  than the last processed commit). Normal capture/hooks never bypass the
+  cutoff. `--include-stale` is an explicit manual repair override for that one
+  backfill run and bypasses the effective `attachStaleWindowDays` cutoff even
+  when config layers or an org policy clamp or lock the setting; it is not a
+  config override, and normal capture/hooks still enforce the effective policy.
+- **Watermark-passed entries clarified (no new flag).** `capture.FullScan`
+  already ignores capture-watermark cursors, so entries behind the capture
+  watermark are eligible whenever local session data still exists. No separate
+  watermark override flag is added; the hard limits remain that local harness
+  session data must still exist, existing notes are never overwritten, and
+  commit-message trailers cannot be added without rewriting history.
+- **Binary stays notes-only; PR comment update remains pipeline-owned.**
+  `backfill --push` publishes `refs/notes/promptpacket`; refreshing a PR
+  comment stays with the copy-and-own PR pipeline/upsert helper on rerun
+  ([examples/README.md](../../examples/README.md)). No forge API call,
+  comment POST or token config is added, so there is no new network call site
+  and the [ADR 0008](0008-privacy-visibility-and-network-boundary.md) network
+  enumeration is unchanged.
+- Evidence: `internal/backfill/backfill.go`,
+  `internal/backfill/backfill_test.go`, `internal/cli/cli.go`,
+  `internal/cli/backfill_e2e_test.go`; details in
+  [backfill.md](../backfill.md) and
+  [examples/README.md](../../examples/README.md).
 
 ## Decision record
 

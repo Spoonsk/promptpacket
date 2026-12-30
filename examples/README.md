@@ -58,6 +58,19 @@ upsert helpers use the Python 3 standard library only.
 - **Notes must be pushed:** authors or CI must push `refs/notes/promptpacket`
   (the `promptpacket init` pre-push helper does this alongside branch
   pushes). The pipeline fetches that ref; it never creates notes.
+- **Backfilling an existing PR (binary notes-only):** `promptpacket backfill`
+  never posts forge comments and takes no forge token or `--pr` flag. To repair
+  an existing branch/PR, publish notes with
+  `promptpacket backfill --branch <branch> --base <base-ref> --push` (or
+  `promptpacket backfill --range <range> --push`); it attaches redacted
+  `promptpacket-log/0.2` notes only to commits missing them, never overwrites
+  existing notes, and skips entries older than `attachStaleWindowDays` unless
+  `--include-stale` is passed (loud value-free warning with the effective N-day
+  value; existing notes and the watermark-advance gate are unchanged). Local
+  harness session data must still exist; backfill already ignores
+  capture-watermark cursors. Then rerun this pipeline (or its
+  `upsert-pr-comment.py` helper) so it fetches the notes ref and updates the
+  existing marker comment in place — the binary itself never posts to forges.
 - **Do not edit the marker** in your copy: changing it would create a second
   comment instead of updating the existing one.
 - **Advisory only:** keep prompt review non-blocking; do not turn the prompt/model

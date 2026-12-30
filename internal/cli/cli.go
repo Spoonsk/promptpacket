@@ -356,7 +356,8 @@ Details: docs/architecture.md, docs/transport.md, docs/configuration.md`,
 		help: `promptpacket backfill — reconstruct missing prompt-log notes for existing commits
 
 Usage:
-  promptpacket backfill [--range <range>] [--dry-run] [--json] [--push] [--remote <name>]
+  promptpacket backfill [--range <range>] [--include-stale] [--dry-run] [--json] [--push] [--remote <name>]
+  promptpacket backfill --branch <branch> --base <base-ref> [--include-stale] [--dry-run] [--json] [--push] [--remote <name>]
 
 Reads available local harness session data through the same capture providers
 and redaction layers as normal capture, including the Copilot CLI session store
@@ -367,16 +368,40 @@ are missing. Use it to repair commits made while hooks were not active or a
 session storage format was not yet readable.
 
 --range defaults to HEAD (one commit). Use a range such as main..HEAD to cover a
-branch. Existing notes are never overwritten; commits that already have a note
-are counted and left unchanged. Prompt observations are matched to the next
-ordinary commit after their timestamp (merge commits are skipped like live
-transport). Backfill attaches notes only; existing commit messages are not
+branch. --branch <branch> with an explicit --base <base-ref> resolves
+<base-ref>..<branch> with the same range semantics; --base is required with
+--branch (no default base branch is inferred) and cannot be combined with
+--range. There is no PR-number or forge lookup and no --pr flag; pass the ref
+names yourself. Existing notes are never overwritten; commits that already
+have a note are counted and left unchanged. Prompt observations are matched to
+the next ordinary commit after their timestamp (merge commits are skipped like
+live transport). Backfill attaches notes only; existing commit messages are not
 rewritten, so PromptPacket-* trailers are absent on backfilled commits.
+
+--include-stale bypasses only the attachStaleWindowDays entry cutoff for this
+run (default: stale entries are skipped) and warns loudly; the JSON report
+records includeStale. It works with either targeting form, for example
+'promptpacket backfill --range main..HEAD --include-stale'. It is an explicit
+manual repair override for that one run: it bypasses the effective cutoff even
+when config layers or an org policy clamp or lock attachStaleWindowDays; it is
+not a config override, and normal capture/hooks still enforce the effective
+policy. Existing notes are never overwritten and the watermark-advance gate is
+unchanged. Backfill already performs a full scan that ignores capture-watermark
+cursors, so entries behind the capture watermark are eligible whenever local
+session data still exists; there is no separate watermark override flag.
 
 --dry-run reads, redacts and plans without writing notes, the watermark or
 pushing. --push pushes refs/notes/promptpacket to the selected remote (default
-origin) after writing notes so a PR pipeline can fetch it. --json prints a
-value-free report (no prompt text).
+origin) after writing notes so a PR pipeline can fetch it; the binary never
+posts forge comments, so rerun your copy-and-own PR pipeline (or its upsert
+helper) to update the PR comment. --json prints a value-free report (no prompt
+text).
+
+Hard limits: local harness session data must still exist on this machine;
+entries older than the effective attachStaleWindowDays window are skipped unless
+--include-stale is passed; existing notes are never overwritten; commit-message
+trailers cannot be added without rewriting history; PR comment updates remain
+pipeline-owned.
 
 Exit codes: 0 success (including nothing to do), 1 repository/git/backfill
 error, 2 usage errors.
@@ -1422,7 +1447,13 @@ type backfillReport struct {
 }
 
 func runBackfill(args []string, stdout, stderr io.Writer) int {
-	rangeSpec := "HEAD"
+	rangeSpec := ""
+	rangeSet := false
+	branch := ""
+	branchSet := false
+	base := ""
+	baseSet := false
+	includeStale := false
 	dryRun := false
 	jsonOutput := false
 	push := false
@@ -1440,6 +1471,8 @@ func runBackfill(args []string, stdout, stderr io.Writer) int {
 			jsonOutput = true
 		case arg == "--push":
 			push = true
+		case arg == "--include-stale":
+			includeStale = true
 		case arg == "--range":
 			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
 				fmt.Fprintf(stderr, "%s backfill: --range requires a value\n", binaryName)
@@ -1447,8 +1480,32 @@ func runBackfill(args []string, stdout, stderr io.Writer) int {
 			}
 			i++
 			rangeSpec = args[i]
+			rangeSet = true
 		case strings.HasPrefix(arg, "--range="):
 			rangeSpec = strings.TrimPrefix(arg, "--range=")
+			rangeSet = true
+		case arg == "--branch":
+			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+				fmt.Fprintf(stderr, "%s backfill: --branch requires a value\n", binaryName)
+				return 2
+			}
+			i++
+			branch = args[i]
+			branchSet = true
+		case strings.HasPrefix(arg, "--branch="):
+			branch = strings.TrimPrefix(arg, "--branch=")
+			branchSet = true
+		case arg == "--base":
+			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+				fmt.Fprintf(stderr, "%s backfill: --base requires a value\n", binaryName)
+				return 2
+			}
+			i++
+			base = args[i]
+			baseSet = true
+		case strings.HasPrefix(arg, "--base="):
+			base = strings.TrimPrefix(arg, "--base=")
+			baseSet = true
 		case arg == "--remote":
 			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
 				fmt.Fprintf(stderr, "%s backfill: --remote requires a value\n", binaryName)
@@ -1466,8 +1523,39 @@ func runBackfill(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 	}
-	if strings.TrimSpace(rangeSpec) == "" || strings.HasPrefix(strings.TrimSpace(rangeSpec), "-") {
-		fmt.Fprintf(stderr, "%s backfill: --range must be a non-empty git range or commit\n", binaryName)
+	if rangeSet {
+		trimmedRange := strings.TrimSpace(rangeSpec)
+		if trimmedRange == "" || strings.HasPrefix(trimmedRange, "-") {
+			fmt.Fprintf(stderr, "%s backfill: --range must be a non-empty git range or commit\n", binaryName)
+			return 2
+		}
+	}
+	if branchSet {
+		if err := backfill.ValidateTargetRef(branch, "--branch"); err != nil {
+			fmt.Fprintf(stderr, "%s backfill: %v\n", binaryName, err)
+			return 2
+		}
+	}
+	if baseSet {
+		if err := backfill.ValidateTargetRef(base, "--base"); err != nil {
+			fmt.Fprintf(stderr, "%s backfill: %v\n", binaryName, err)
+			return 2
+		}
+	}
+	rangeArg := ""
+	if rangeSet {
+		rangeArg = rangeSpec
+	}
+	branchArg := ""
+	if branchSet {
+		branchArg = branch
+	}
+	baseArg := ""
+	if baseSet {
+		baseArg = base
+	}
+	if _, err := backfill.ResolveTargetRange(rangeArg, branchArg, baseArg); err != nil {
+		fmt.Fprintf(stderr, "%s backfill: %v\n", binaryName, err)
 		return 2
 	}
 	if remote != "" && !push {
@@ -1512,9 +1600,12 @@ func runBackfill(args []string, stdout, stderr io.Writer) int {
 		Repo:                repo,
 		CommonGitDir:        repo.CommonGitDir(),
 		Range:               rangeSpec,
+		Branch:              branch,
+		Base:                base,
 		RuleSets:            loadedRules.RuleSets,
 		ReasoningTailLength: reasoningLen,
 		StaleWindowDays:     staleDays,
+		IncludeStale:        includeStale,
 		OrchestratorMatcher: matcher,
 		DryRun:              dryRun,
 		Push:                push,
@@ -1552,6 +1643,9 @@ func runBackfill(args []string, stdout, stderr io.Writer) int {
 	default:
 		fmt.Fprintf(stdout, "%s backfill%s: no redacted prompts to attach in %s (skipped %d entr(y/ies); capture-excluded %d record(s); commits already logged: %d)\n",
 			binaryName, map[bool]string{true: " (dry run)", false: ""}[dryRun], res.Range, res.EntriesSkipped, res.ExcludedCount, res.CommitsAlreadyLogged)
+	}
+	if res.IncludeStale {
+		fmt.Fprintf(stdout, "%s backfill: --include-stale bypassed the attachStaleWindowDays cutoff for this run; stale entries were eligible (existing notes never overwritten; watermark-advance gate unchanged)\n", binaryName)
 	}
 	if res.Pushed {
 		fmt.Fprintf(stdout, "%s backfill: pushed %s to %s\n", binaryName, logschema.NoteRef, res.PushRemote)

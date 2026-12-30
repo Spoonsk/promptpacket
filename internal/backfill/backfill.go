@@ -7,6 +7,7 @@ package backfill
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -25,11 +26,14 @@ import (
 type Options struct {
 	Repo                gitutil.Repo
 	CommonGitDir        string
-	Range               string // git range (e.g. main..HEAD) or single commit-ish (default HEAD)
+	Range               string // git range (e.g. main..HEAD) or single commit-ish (default HEAD); mutually exclusive with Branch/Base
+	Branch              string // optional target branch for <base>..<branch> targeting; requires Base and excludes Range
+	Base                string // optional explicit base ref for <base>..<branch> targeting; requires Branch and excludes Range
 	RuleSets            []*redaction.RuleSet
 	ReasoningTailLength int
 	OrchestratorMatcher orchestrator.Matcher
 	StaleWindowDays     int
+	IncludeStale        bool // bypass only the attachStaleWindowDays entry cutoff for this run (existing notes/watermark gate unchanged)
 	Now                 time.Time
 	DryRun              bool
 	Push                bool
@@ -50,6 +54,7 @@ type Attachment struct {
 type Result struct {
 	Range                string       `json:"range"`
 	DryRun               bool         `json:"dryRun"`
+	IncludeStale         bool         `json:"includeStale"`
 	CommitsConsidered    int          `json:"commitsConsidered"`
 	CommitsAttached      int          `json:"commitsAttached"`
 	EntriesAttached      int          `json:"entriesAttached"`
@@ -86,11 +91,11 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	if opts.Now.IsZero() {
 		opts.Now = time.Now().UTC()
 	}
-	rng := strings.TrimSpace(opts.Range)
-	if rng == "" {
-		rng = "HEAD"
+	rng, rerr := ResolveTargetRange(opts.Range, opts.Branch, opts.Base)
+	if rerr != nil {
+		return Result{}, rerr
 	}
-	res := Result{Range: rng, DryRun: opts.DryRun}
+	res := Result{Range: rng, DryRun: opts.DryRun, IncludeStale: opts.IncludeStale}
 	commonGitDir := strings.TrimSpace(opts.CommonGitDir)
 	if commonGitDir == "" {
 		commonGitDir = opts.Repo.CommonGitDirContext(ctx)
@@ -98,6 +103,9 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	commits, err := resolveCommits(ctx, opts.Repo, rng)
 	if err != nil {
 		return res, err
+	}
+	if opts.IncludeStale {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("--include-stale bypassed the %d-day attachStaleWindowDays staleness cutoff for this run; stale entries were eligible for attachment (existing notes are never overwritten; watermark-advance gate unchanged)", opts.StaleWindowDays))
 	}
 	res.CommitsConsidered = len(commits)
 	if len(commits) == 0 {
@@ -233,7 +241,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 				res.EntriesSkipped++
 				continue
 			}
-			if opts.StaleWindowDays > 0 && c.time.Sub(te.ts) > time.Duration(opts.StaleWindowDays)*24*time.Hour {
+			if !opts.IncludeStale && opts.StaleWindowDays > 0 && c.time.Sub(te.ts) > time.Duration(opts.StaleWindowDays)*24*time.Hour {
 				res.EntriesSkipped++
 				continue
 			}
@@ -328,6 +336,55 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	return res, nil
 }
 
+// ValidateTargetRef checks an explicit --branch/--base targeting value:
+// non-empty, not option-like and shaped like a valid git ref name (or literal
+// HEAD; arbitrary revision expressions belong in --range). Leading/trailing
+// whitespace is rejected rather than trimmed. Errors are value-free: they name
+// the option and the rule but never echo the value.
+func ValidateTargetRef(value, option string) error {
+	if value == "" || strings.HasPrefix(value, "-") || (value != "HEAD" && !logschema.IsValidBranchName(value)) {
+		return fmt.Errorf("%s must be a non-empty, non-option-like valid git ref name (no whitespace, control characters or revision syntax)", option)
+	}
+	return nil
+}
+
+// ResolveTargetRange resolves the effective commit range for a run. Explicit
+// branch targeting requires both branch and base (no default base branch is
+// inferred) and resolves deterministically to "<base>..<branch>"; it is
+// mutually exclusive with an explicit range. Branch/base values are validated
+// as-is (no whitespace trimming). Errors are value-free.
+func ResolveTargetRange(rangeSpec, branch, base string) (string, error) {
+	r := strings.TrimSpace(rangeSpec)
+	if branch != "" || base != "" {
+		if r != "" {
+			if branch != "" {
+				return "", errors.New("--branch cannot be combined with --range")
+			}
+			return "", errors.New("--base cannot be combined with --range")
+		}
+		if branch == "" {
+			return "", errors.New("--base requires --branch")
+		}
+		if base == "" {
+			return "", errors.New("--branch requires --base")
+		}
+		if err := ValidateTargetRef(branch, "--branch"); err != nil {
+			return "", err
+		}
+		if err := ValidateTargetRef(base, "--base"); err != nil {
+			return "", err
+		}
+		return base + ".." + branch, nil
+	}
+	if r == "" {
+		return "HEAD", nil
+	}
+	if strings.HasPrefix(r, "-") {
+		return "", errors.New("--range must be a non-empty git range or commit")
+	}
+	return r, nil
+}
+
 func resolveCommits(ctx context.Context, r gitutil.Repo, spec string) ([]commitInfo, error) {
 	spec = strings.TrimSpace(spec)
 	if spec == "" {
@@ -337,7 +394,7 @@ func resolveCommits(ctx context.Context, r gitutil.Repo, spec string) ([]commitI
 	if strings.Contains(spec, "..") {
 		out, _, err := r.RunContext(ctx, "rev-list", "--reverse", spec)
 		if err != nil {
-			return nil, fmt.Errorf("invalid commit range %q", spec)
+			return nil, errors.New("invalid commit range")
 		}
 		for _, line := range strings.Split(string(out), "\n") {
 			if sha := strings.TrimSpace(line); sha != "" {
@@ -347,7 +404,7 @@ func resolveCommits(ctx context.Context, r gitutil.Repo, spec string) ([]commitI
 	} else {
 		sha, err := r.RunStringContext(ctx, "rev-parse", "--verify", "--quiet", spec+"^{commit}")
 		if err != nil || sha == "" {
-			return nil, fmt.Errorf("invalid commit %q", spec)
+			return nil, errors.New("invalid commit")
 		}
 		shas = append(shas, sha)
 	}

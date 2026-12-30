@@ -27,22 +27,30 @@ the capture providers.
 ```bash
 promptpacket backfill --range main..HEAD --dry-run --json
 promptpacket backfill --range main..HEAD
-promptpacket backfill --range main..HEAD --push
+promptpacket backfill --range main..HEAD --include-stale
+promptpacket backfill --branch feature/my-branch --base main --dry-run --json
+promptpacket backfill --branch feature/my-branch --base main --include-stale
+promptpacket backfill --branch feature/my-branch --base main --push
 ```
 
 Options:
 
 | Option | Meaning |
 | --- | --- |
-| `--range <range>` | Commits to consider: a git range such as `main..HEAD` (recommended) resolved with `git rev-list --reverse`, or a single commit-ish such as `HEAD` (default) resolved with `git rev-parse`. The lower time bound is the first range commit's parent committer time; for a parentless root commit there is no lower time bound, so all scanned prompts up to its committer time are eligible. If the range base has a parent but its timestamp cannot be read (for example a shallow clone with a missing parent object), backfill fails loudly rather than applying an unbounded window. |
+| `--range <range>` | Commits to consider: a git range such as `main..HEAD` (recommended) resolved with `git rev-list --reverse`, or a single commit-ish such as `HEAD` (default) resolved with `git rev-parse`. Cannot be combined with `--branch`/`--base`. The lower time bound is the first range commit's parent committer time; for a parentless root commit there is no lower time bound, so all scanned prompts up to its committer time are eligible. If the range base has a parent but its timestamp cannot be read (for example a shallow clone with a missing parent object), backfill fails loudly rather than applying an unbounded window. |
+| `--branch <branch>` | Target branch for explicit `<base-ref>..<branch>` targeting with the same range resolution semantics as `--range`. Requires `--base`; no default base branch is inferred and there is no PR-number or forge resolution (`--pr`, forge API lookup, comment POST and forge tokens do not exist in the binary). Mutually exclusive with `--range`. The value must be a non-empty, non-option-like git ref name (or literal `HEAD`; arbitrary revision expressions belong in `--range`); leading/trailing or internal whitespace, control characters, invalid/empty/option-like values are rejected with value-free errors and never trimmed. The resolved `<base-ref>..<branch>` range is reported in human and JSON output. |
+| `--base <ref>` | Explicit base ref required with `--branch` for `<base-ref>..<branch>` targeting (for example `main`, `origin/main`, a tag or a ref name); no default is inferred. Same value validation (whitespace rejected, not trimmed) and value-free errors as `--branch`. |
+| `--include-stale` | Bypasses **only** the effective `attachStaleWindowDays` entry cutoff for this backfill run. Default remains skip stale entries. When active, backfill emits a loud value-free warning naming the override and the effective N-day value, and the JSON report carries `includeStale: true`. Works with `--range` or `--branch`/`--base`, with `--dry-run` (still writes nothing) and explicit `--push`. It is an explicit manual repair override for that one run: it bypasses the effective cutoff even when config layers or an org policy clamp or lock the setting; it is not a config override, and normal capture/hooks still enforce the effective policy. Existing notes are never overwritten; capture exclusions still apply; the watermark-advance gate is unchanged. |
 | `--dry-run` | Read, redact and plan without writing notes, updating the capture watermark or pushing. Cannot be combined with `--push`. |
-| `--json` | Value-free JSON report (`promptpacket-backfill/0.1`): `schemaVersion` plus `range`, `dryRun`, `commitsConsidered`, `commitsAttached`, `entriesAttached`, `commitsAlreadyLogged`, `entriesSkipped`, `excludedCount`, `attachments` (commit SHA/short SHA and entry count), `warnings`, and `pushed`/`pushRemote` when pushed — counts, SHAs, warning text and flags only, never prompt text. |
-| `--push` | After writing notes, push `refs/notes/promptpacket` to the selected remote so a PR pipeline can fetch it. This is the only network operation in `backfill`; it is non-force and uses existing git credentials. Push failures are reported value-free (remote arguments/credentials are not echoed). |
+| `--json` | Value-free JSON report (`promptpacket-backfill/0.1`): `schemaVersion` plus `range` (the resolved `<base-ref>..<branch>` when branch-targeting), `dryRun`, `includeStale` (additive boolean field; always present), `commitsConsidered`, `commitsAttached`, `entriesAttached`, `commitsAlreadyLogged`, `entriesSkipped`, `excludedCount`, `attachments` (commit SHA/short SHA and entry count), `warnings`, and `pushed`/`pushRemote` when pushed — counts, SHAs, warning text and flags only, never prompt text. |
+| `--push` | After writing notes, push `refs/notes/promptpacket` to the selected remote so a PR pipeline can fetch it. This is the only network operation in `backfill`; it is non-force and uses existing git credentials. Push failures are reported value-free (remote arguments/credentials are not echoed). The binary stays notes-only and never posts forge comments or takes forge tokens; to refresh a PR comment, rerun your copy-and-own PR pipeline (or its upsert helper) after the push. |
 | `--remote <name>` | Remote for `--push` (default `origin`). Requires `--push`; names beginning with `-` or containing whitespace are rejected. |
 
 Exit codes: `0` success (including nothing to do), `1` repository/git/backfill
 error (including `--push` when no local `refs/notes/promptpacket` ref exists or
-the non-force push fails/diverges), `2` usage error.
+the non-force push fails/diverges), `2` usage error (including `--branch`
+combined with `--range`, `--base` without `--branch`, `--branch` without
+`--base`, and empty/option-like/invalid ref values).
 
 ## What it does
 
@@ -56,17 +64,21 @@ the non-force push fails/diverges), `2` usage error.
    Prompts and reasoning text are redacted with the
    current built-in plus repo/org/local rule layers before they leave the
    capture package; raw prompt/reasoning text is never written to notes.
-2. Considers commits in `--range` ordered chronologically by committer
-   timestamp (stable tie-break for equal times; a value-free warning is emitted
-   if `git rev-list --reverse` order was not chronological). For each ordinary
-   commit, prompts whose timestamps fall after the previous commit and up to
-   this commit's committer time form that commit's bucket. Merge commits are
-   skipped with their prompts left pending for the next ordinary commit.
+2. Considers commits in the requested range (`--range`, or the resolved
+   `<base-ref>..<branch>` for `--branch`/`--base` targeting) ordered
+   chronologically by committer timestamp (stable tie-break for equal times; a
+   value-free warning is emitted if `git rev-list --reverse` order was not
+   chronological). For each ordinary commit, prompts whose timestamps fall
+   after the previous commit and up to this commit's committer time form that
+   commit's bucket. Merge commits are skipped with their prompts left pending
+   for the next ordinary commit.
 3. Skips commits that already have a `refs/notes/promptpacket` note without
    modifying them (every ordinary commit with a note is counted in
    `commitsAlreadyLogged`), and honours local
    `promptpacket.excludeConversation` exclusions and the effective
-   `attachStaleWindowDays` window (measured against each commit's time).
+   `attachStaleWindowDays` window (measured against each commit's time) unless
+   `--include-stale` explicitly overrides only that entry cutoff for the run.
+   Exclusions and existing-note preservation are never bypassed.
 4. Attributes branches with this worktree's reflog at each prompt timestamp
    using the same branch-attribution algorithm as the hooks, then runs the same
    transport defensive redaction/normalization pass as live attach (built-in
@@ -80,12 +92,65 @@ the non-force push fails/diverges), `2` usage error.
    accounted for (no skipped pre-range/existing-note/excluded/stale entries)
    and no scanned prompt is newer than the last commit processed, so neither a
    skipped prompt nor a future commit's prompt is silently marked consumed.
+   This gate is unchanged under `--include-stale`: stale entries attached by
+   the override count as attached, while any skipped entry (including an
+   existing note's bucket) still keeps the watermark untouched.
    `--push` then pushes the notes ref (non-force; a diverged remote notes ref
    fails loudly).
 
-The PR pipeline and review table read notes, so once the notes ref is pushed
-and the pipeline runs again the prompt table appears for the backfilled
-commits.
+## Branch and base targeting (`--branch`/`--base`)
+
+`--branch <branch> --base <base-ref>` is sugar for the range
+`<base-ref>..<branch>`: both are required (there is no default base branch),
+the pair cannot be combined with `--range`, and the resolved range is reported
+in human and JSON output. Both values must be non-empty, non-option-like git ref names (for example
+`feature/my-branch` and `main`/`origin/main`; literal `HEAD` is accepted,
+arbitrary revision syntax like `HEAD~1` belongs in `--range`), validated
+without trimming: leading/trailing or internal whitespace, control characters,
+empty/option-like values and revision syntax are rejected with value-free
+errors that do not echo the values.
+Resolution uses the same `git rev-list --reverse` range semantics, chronological
+commit sort, merge skips, parent-time lower bound and existing-note preservation
+as `--range`. There is no PR-number resolution, forge lookup, `--pr` flag,
+forge token or comment POST: the binary remains notes-only and adds no network
+call site.
+
+## Stale-window override and watermark-passed entries
+
+By default backfill applies the effective `attachStaleWindowDays` cutoff
+(measured against each commit's committer time) and skips stale entries, just
+like hook-time attach. `--include-stale` bypasses **only** that entry cutoff
+for the current backfill run: stale entries become eligible, a loud value-free
+warning names the override and the effective N-day value, and `--json` reports
+`includeStale: true` (additive to `promptpacket-backfill/0.1`). It works with
+`--dry-run` (still writes no note/watermark) and with explicit `--push`.
+Existing notes are never overwritten, local conversation exclusions still
+apply, and the watermark-advance gate is unchanged (advance only when no entries
+were skipped and the newest scanned entry is not newer than the last processed
+commit). Normal capture/hooks never bypass the cutoff. `--include-stale` is an
+explicit manual repair override for that one backfill run and bypasses the
+effective `attachStaleWindowDays` cutoff even when config layers or an org
+policy clamp or lock the setting; it is not a config override, and normal
+capture/hooks still enforce the effective policy.
+
+**Watermark-passed entries need no override:** backfill performs a full scan
+through `capture.FullScan`, which already ignores capture-watermark cursors, so
+entries behind the capture watermark are eligible whenever the local session
+data still exists on this machine. There is no separate watermark override flag
+(and none is added); the hard limits are that the local harness session data
+must still exist, existing notes are never overwritten, and commit-message
+trailers cannot be added without rewriting history.
+
+## Pipeline-owned PR comment after `--push`
+
+Backfill is notes-only and never posts to forges (no forge API call, comment
+POST, token config or `--pr`; ADR 0008's network call site list is unchanged —
+only the explicit `--push` notes push). The repair flow for an existing PR is:
+run `promptpacket backfill ... --push` to publish `refs/notes/promptpacket`,
+then rerun your copy-and-own PR pipeline (or its upsert helper) so it fetches
+the notes ref and updates the existing marker PR comment in place rather than
+creating a duplicate. The review table reads notes, so the prompt table appears
+for the backfilled commits after the pipeline rerun.
 
 ## Copilot CLI session store support
 
@@ -168,21 +233,25 @@ Backfill is a repair path, not identical to live hook-time capture:
 | --- | --- | --- |
 | Commit trailers | `commit-msg` writes `PromptPacket-*` trailers; `post-commit` hash matches the note | **No trailers.** Existing commit messages are history; backfill only adds notes and never rewrites commits. The pipeline/table works from notes; `doctor` reports a note-without-trailer HEAD as broken (missing/mismatched trailer), so treat that as expected for a backfilled commit rather than a hook failure. |
 | Prompt timestamp | Capture stores the prompt timestamp available in the session record | Copilot CLI turns are timestamped when the turn record completes (assistant response time), not exact keystroke time. A commit made before the turn finishes or right at a boundary can be bucketed to a neighbouring commit. |
-| Commit assignment | Pending prompts attach to the next ordinary commit at real time | Assigned by committer timestamp windows inside `--range`, ordered chronologically by committer timestamp (stable tie-break; value-free warning if rev-list order was not chronological); prompts outside the range, after the last commit, or before the range base parent time are skipped (and prompt buckets for merge commits wait for the next ordinary commit by timestamp order). A shallow/missing range-base parent fails loudly rather than opening an unbounded window. |
+| Commit assignment | Pending prompts attach to the next ordinary commit at real time | Assigned by committer timestamp windows inside the requested range (`--range`, or `<base-ref>..<branch>`), ordered chronologically by committer timestamp (stable tie-break; value-free warning if rev-list order was not chronological); prompts outside the range, after the last commit, or before the range base parent time are skipped (and prompt buckets for merge commits wait for the next ordinary commit by timestamp order). A shallow/missing range-base parent fails loudly rather than opening an unbounded window. |
 | Optional fields | Reasoning tail/usage/outcomes where the provider exposes them | Copilot CLI capture maps prompt, model, `reasoningEffort`, `filesChanged` and timestamp; `reasoningTail` comes from the sibling `session-state/<session-id>/events.jsonl` `assistant.message.reasoningText` when available (redacted then truncated). Token `usage` and `outcomes` remain unavailable from the session-store tables and omitted. |
 | Reasoning source | Hook-time reasoning text from the harness | Decoded `assistant.message.reasoningText` from `session-state/<session-id>/events.jsonl` when present; absent/opaque-only reasoning leaves the optional tail out. `turns.assistant_response` is the final assistant answer, not reasoning, and is never substituted. |
 | Multi-root attribution | New Copilot provider classifies by file evidence too; legacy workspace metadata lists workspace folders | The session-store DB records the session cwd, not workspace folder membership. A session whose cwd is this repo with no file evidence outside it is treated as direct; a session that touched files outside is evidence-required, so evidence-less prompts (questions/analysis) can be skipped instead of guessed. |
 | Branch attribution | Reflog at commit time | Reflog at backfill time; trimmed/expired reflog, branch renames, detached/orphan switches and future-skew guards still resolve conservatively to `unknown` as documented in [transport.md](transport.md#branch-attribution-schema-v02-issue-25). |
 | Redaction rules | Rules in force when the prompt was captured | Current built-in plus repo/org/local rules in force when backfill runs (stronger/newer rules apply; old rule versions are not replayed). |
-| Existing notes | Hooks append/update carefully | Never overwritten; commits with a note are counted and skipped (non-force note add also refuses a concurrently appearing note). A note created before a newly supported optional field existed (for example Copilot CLI `reasoningTail`) is not upgraded on rerun unless that note is deliberately removed and backfilled again. |
+| Existing notes | Hooks append/update carefully | Never overwritten (even with `--include-stale`); commits with a note are counted and skipped (non-force note add also refuses a concurrently appearing note). A note created before a newly supported optional field existed (for example Copilot CLI `reasoningTail`) is not upgraded on rerun unless that note is deliberately removed and backfilled again. |
+| Stale window | Pending entries older than `attachStaleWindowDays` are skipped; hooks never bypass | Same default skip by effective `attachStaleWindowDays` against each commit's time; `--include-stale` bypasses only that entry cutoff for the backfill run with a loud value-free warning naming the effective N-day value and `includeStale: true` in JSON. Local exclusions, existing-note preservation and the watermark gate are unchanged; normal capture/hooks never bypass the cutoff. |
 | Redaction enforcement | Capture redaction then transport defensive pass before attach | Backfill entries pass the same capture redaction plus the same transport defensive redaction/normalization pass (built-in + effective repo/org/local rules) before encoding/writing the note; any replacement is warned value-free. |
-| Capture watermark | Advances on hook capture | Advanced only if no scanned entry was skipped (pre-range, existing-note bucket, excluded or stale) and no scanned prompt is newer than the last backfilled range commit; otherwise it is left untouched so skipped/newer prompts are not silently consumed (subsequent normal capture may re-emit prompts; transport deduplicates). |
+| Capture watermark | Advances on hook capture | `capture.FullScan` ignores capture-watermark cursors, so watermark-passed entries are already eligible whenever local session data exists (no separate override flag). The normal watermark advances only if no scanned entry was skipped (pre-range, existing-note bucket, excluded or stale) and no scanned prompt is newer than the last backfilled range commit; otherwise it is left untouched so skipped/newer prompts are not silently consumed (subsequent normal capture may re-emit prompts; transport deduplicates). Under `--include-stale`, entries attached by the override count as attached and the same gate applies. |
 | Push | Pre-push helper runs on branch push | `--push` pushes `refs/notes/promptpacket` explicitly, non-force; a diverged remote notes ref fails loudly. |
+| PR comment | Pipeline renders the prompt table from notes it fetches on the PR event | The binary never posts forge comments, takes no forge token and has no `--pr`. After `backfill --push` publishes the notes ref, rerun the copy-and-own PR pipeline (or its upsert helper) to update the existing marker comment in place. |
 
 Backfill never stores raw prompt text and never changes code, commits or
 working-tree files; it writes local git notes, may update the local capture
 watermark under the conditions above, and (with `--push`) publishes the notes
-ref. Writes are one note per commit: if a run fails mid-way, earlier notes
+ref. It never posts forge comments or takes forge tokens: PR-comment refresh is
+owned by your copy-and-own pipeline after the push and a rerun. Writes are one
+note per commit: if a run fails mid-way, earlier notes
 remain written; re-running backfill is idempotent and skips commits that
 already have notes. To refresh existing notes with newly supported fields,
 remove the affected notes deliberately, re-run backfill, and push the
