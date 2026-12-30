@@ -301,4 +301,4 @@ Tests use real temporary git repositories and `httptest` forge API servers only
 - [configuration.md](configuration.md) — effective settings, layers, org policy.
 - [redaction-rules.md](redaction-rules.md) — built-in/repo/org/local rules layers.
 - [init-design.md](init-design.md) — init wiring, hooks, notes, public-repo lock and clean uninstall.
-- [skills.md](skills.md) — embedded skill family, shared mining conventions, `promptpacket history` and Skill Miner.
+- [skills.md](skills.md) — embedded skill family, shared mining conventions, `promptpacket history`, Skill Miner and Decision Miner.

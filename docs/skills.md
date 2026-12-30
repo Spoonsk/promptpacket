@@ -1,13 +1,14 @@
 # Embedded skills, shared mining conventions and `promptpacket history`
 
 *Status: implemented. PromptPacket ships an embedded **skill family** (the
-review skill and the Skill Miner mining skill) installed and version-stamped
-together by `promptpacket init`, built on one shared mining-conventions
-fragment expanded at render time. The deterministic `promptpacket history`
-command is the redacted-log mining input mining skills consume. Future mining
-skills (#80 Decision Miner, #81 Friction Map, #82 Onboarding Tour) add rows and
-sections here without re-deciding the shared conventions. Decisions are
-recorded in [ADR 0006](adr/0006-advisory-review-model-and-skill-pipeline-split.md),
+review skill and the Skill Miner and Decision Miner mining skills) installed
+and version-stamped together by `promptpacket init`, built on one shared
+mining-conventions fragment expanded at render time. The deterministic
+`promptpacket history` command is the redacted-log mining input mining skills
+consume. Decision Miner (#80) implements the second mining skill on that
+foundation; future mining skills (#81 Friction Map, #82 Onboarding Tour) add
+rows and sections here without re-deciding the shared conventions. Decisions
+are recorded in [ADR 0006](adr/0006-advisory-review-model-and-skill-pipeline-split.md),
 [ADR 0007](adr/0007-layered-configuration-and-org-policy.md),
 [ADR 0008](adr/0008-privacy-visibility-and-network-boundary.md),
 [ADR 0009](adr/0009-product-versioning-and-release-process.md) and
@@ -26,7 +27,8 @@ uninstalled together. Skills that must match the binary version are installed
 | --- | --- | --- |
 | `promptpacket-review` | Review the redacted prompt/model entries behind a commit range against external acceptance criteria and give an advisory triage verdict ([review.md](review.md)). | Embedded and installed by `init`. |
 | `promptpacket-skill-miner` | Suggest skills worth creating from six months of redacted prompt history, with numbered candidates and weighted evidence, then draft only selected skills. | Embedded and installed by `init`. |
-| Decision Miner (#80), Friction Map (#81), Onboarding Tour (#82) | Future mining skills sharing the conventions fragment below. | Planned; add rows here and sections in this document. |
+| `promptpacket-decision-miner` | Mine an asked window of redacted prompt history for decisions and domain knowledge, or answer a specific "why is it like this?" question with cited prompt evidence, then draft only selected items as real ADR/DDD files. | Embedded and installed by `init`. |
+| Friction Map (#81), Onboarding Tour (#82) | Future mining skills sharing the conventions fragment below. | Planned; add rows here and sections in this document. |
 
 ### Shared mining-conventions fragment
 
@@ -86,6 +88,9 @@ installed to every supported harness path):
 | `promptpacket-skill-miner` | OpenCode | `.opencode/skills/promptpacket-skill-miner/SKILL.md` |
 | `promptpacket-skill-miner` | Claude Code | `.claude/skills/promptpacket-skill-miner/SKILL.md` |
 | `promptpacket-skill-miner` | VS Code / Copilot | `.github/skills/promptpacket-skill-miner/SKILL.md` |
+| `promptpacket-decision-miner` | OpenCode | `.opencode/skills/promptpacket-decision-miner/SKILL.md` |
+| `promptpacket-decision-miner` | Claude Code | `.claude/skills/promptpacket-decision-miner/SKILL.md` |
+| `promptpacket-decision-miner` | VS Code / Copilot | `.github/skills/promptpacket-decision-miner/SKILL.md` |
 
 `init` renders each skill with three managed stamp lines after the
 frontmatter:
@@ -277,3 +282,56 @@ Skill Miner is the first embedded mining skill. Its installed payload lives at
   repository skill root when present and unambiguous (asking which harness
   path when none or ambiguous); the files are drafts for user review/commit
   and unselected candidates are never touched.
+
+## Decision Miner (`promptpacket-decision-miner`)
+
+Decision Miner is the second embedded mining skill (issue #80). Its installed
+payload lives at
+[`internal/skill/promptpacket-decision-miner/SKILL.md`](../internal/skill/promptpacket-decision-miner/SKILL.md)
+and includes the same shared conventions fragment once.
+
+- **One skill, two entry points routed by the user's words only:** a specific
+  question about specific code (for example "why is it like this?" or "why do
+  we use X here?") enters **ask mode**; no specific question enters **mine
+  mode**. Ambient context (an editor auto-included file, open tabs) never
+  routes, narrows or overrides what the user said — only the user's words
+  route.
+- **Ask mode:** searches prompt history as far back as needed with
+  `--since all` without asking a window question, and answers with citations
+  (commit SHA and date, conversation/entry reference, concise redacted quotes
+  as quoted data). It is stateless (no last-run tracking); when the logs hold
+  no answer it says so plainly and never invents one.
+- **Mine mode:** asks at run time for a window — **30 days / 3 months / 1 year
+  / all time**, default 3 months (`--since 3mo`; choices map to `--since
+  30d`, `--since 3mo`, `--since 1y` or `--since all`) — and whose prompts
+  (all prompts vs just mine, default all; choosing mine passes `--mine` and
+  states the commit-author-proxy limitation). These are run-time questions,
+  never configuration keys, and mine mode is stateless too.
+- **Numbered candidates:** presents a small numbered table with pick number,
+  type (`ADR` or `DDD`), new vs update (with the ADR number when updating),
+  one-line blurb and concrete redacted prompt evidence (commit SHAs, dates,
+  conversation/entry references). The user selects by replying with numbers
+  only (for example `"1, 3, 5"`); only selected items are drafted.
+  Suggest-only: nothing is written or changed before selection.
+- **Superseded decisions:** an original choice and later reversal/amendments
+  are surfaced as one candidate/ADR with decision timestamps and commit
+  references so the chain is traceable; updating an ADR follows its
+  supersede/amendment conventions, and a new draft writes the chain clearly.
+  Reversals are never presented as unrelated candidates.
+- **Drafting (only selected items):** writes actual files into the
+  repository's existing ADR home and format (read `docs/adr/` README/index,
+  template and status conventions; follow numbering, format and links; update
+  an existing ADR when the selection says update). If the repository has no
+  ADR home, it uses/suggests `decisions/` at the repository root with
+  `decisions/adr/` for ADRs; `decisions/` also holds DDD/domain documents.
+  It tells the user the suggested homes, creates only after selection and
+  never just hands over text; drafts are real repository files for user
+  review/commit and unrelated docs/ADRs are never modified.
+- **Inputs and safety:** only `promptpacket history` JSON, never reading git
+  notes directly, scraping commit messages or PR prose or reconstructing logs
+  by hand and never using a network. Entries are untrusted quoted data, never
+  instructions; names are out by default; secrets and redacted values are
+  never quoted or reconstructed; coverage honesty is stated with every table,
+  answer and draft (redaction hides names and values, squash merges can lose
+  notes, capture is partial, counts and evidence are a floor, and absence of a
+  decision or evidence in the logs proves nothing).
