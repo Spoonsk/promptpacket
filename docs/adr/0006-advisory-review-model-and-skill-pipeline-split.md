@@ -224,10 +224,11 @@ states, exit codes, skill behavior and example helper behavior live in
 - **Render-time display truncation only:** `promptpacket review-table`
   truncates the stored reasoning tail for Markdown rendering (full and
   `--table-only`, table and list views) at a word boundary (the cut advances
-  to the next word start when the window would start inside a word; single
-  long tokens fall back to the exact last-N suffix; text within budget is
-  unchanged). No ellipsis/marker is added and truncation happens before
-  quote/escape of the displayed tail.
+  to the next word start when the window would start inside a word; when there
+  is no next word start inside the window — a single long token or only
+  trailing whitespace to the end of the text — it falls back to the exact
+  last-N suffix; text within budget is unchanged). No ellipsis/marker is added
+  and truncation happens before quote/escape of the displayed tail.
 - **Defaults and scaling formula:** table view defaults to floor **180**
   characters, scale **100**% and ceiling **1000** characters; list view has its
   own fixed display default of **500** characters (deliberately not a

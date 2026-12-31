@@ -74,7 +74,9 @@ evidence live in [schema-proposal.md](../schema-proposal.md).
   redact the full reasoning text in memory first, then keep the last ~180
   characters (`reasoningTailLength`, configurable); omit encrypted-only or
   opaque-only reasoning. Visible narration may populate the tail but is not
-  represented as hidden reasoning.
+  represented as hidden reasoning. (Amended 2026-12-31: capture default is now
+  2000 characters with word-boundary truncation; see the 2026-12-31 amendment
+  below.)
 - **D5 files changed:** per-entry `filesChanged` means written/edited/created/
   deleted files in response to the prompt, repo-relative when the workspace root
   is known; read path hints do not qualify; Entire's session-level list is
@@ -279,9 +281,11 @@ evidence live in [schema-proposal.md](../schema-proposal.md).
   but its built-in default changes `180` -> **2000** so the note stores a
   longer redacted reasoning tail for review and mining. Capture still redacts
   first, then truncates the redacted tail at a word boundary (the cut advances
-  to the next word start instead of starting inside a word; single-token
-  windows fall back to the exact last-N-rune suffix; text at or under N runes
-  is unchanged), still using the bounded raw reasoning suffix
+  to the next word start instead of starting inside a word; when there is no
+  next word start inside the window — a single long token or only trailing
+  whitespace to the end of the text — it falls back to the exact last-N-rune
+  suffix; text at or under N runes is unchanged), still using the bounded raw
+  reasoning suffix
   (`max(2*N+512, 1024)` runes) before redaction; `redact-then-truncate` and the
   never-store-raw rule are unchanged.
 - **Render decides display length:** Markdown rendering (`review-table`) now

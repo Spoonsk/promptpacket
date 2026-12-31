@@ -47,13 +47,18 @@ Rules:
 - **No environment variable overrides behavior settings.** There is no hidden
   environment override layer. Neither repo nor machine config accepts unknown
   settings; a typo that does nothing is a loud validation error, not ignored
-  (the failure mode env-var pointers suffer from). The only render-time
-  environment variables are `promptpacket review-table` display limits for
-  Markdown reasoning-tail truncation (`PROMPTPACKET_TABLE_REASONING_TAIL_FLOOR`,
-  `_CEILING`, `_SCALE`, `PROMPTPACKET_LIST_REASONING_TAIL_LENGTH`); they are
-  pipeline display knobs, not behavior settings, and never enter config
-  resolve, `config`/`doctor` inspection or org policy (see
+  (the failure mode env-var pointers suffer from). PromptPacket-defined
+  render-time **display** environment variables exist for `promptpacket
+  review-table` Markdown reasoning-tail truncation
+  (`PROMPTPACKET_TABLE_REASONING_TAIL_FLOOR`, `_CEILING`, `_SCALE`,
+  `PROMPTPACKET_LIST_REASONING_TAIL_LENGTH`); they are pipeline display knobs,
+  not behavior settings, and never enter config resolve, `config`/`doctor`
+  inspection or org policy (see
   [review.md](review.md#reasoning-tail-display-truncation-pipeline-environment-variables)).
+  Operational/debug environment reads documented elsewhere (for example the
+  local `PROMPTPACKET_RULES_FILE` debug rule override,
+  `PROMPTPACKET_PRE_PUSH_ACTIVE`, and `PROMPTPACKET_VIEW` in the copy-and-own
+  example pipelines) are likewise not behavior-setting overrides.
 - **Security floor:** built-in redaction is immutable and sits below every
   layer. No repo, machine or org-policy setting can disable or weaken it;
   attempts are refused loudly naming the setting/key (see
@@ -131,7 +136,8 @@ Notes on settings with deferred or partial wiring:
   redacted reasoning text at capture time (`redact-then-truncate`, D4),
   moving the cut forward to the next word boundary when the last-N-rune window
   would start inside a word (falling back to the exact last-N suffix when there
-  is no whitespace boundary inside the window); `0` or `-1` keeps the whole
+  is no next word start inside the window — a single long token or only
+  trailing whitespace to the end of the text); `0` or `-1` keeps the whole
   reasoning text untruncated; the range stays `-1..10000`, and values below
   `-1` or above `10000` or non-integers are rejected. Absolute/fixed capture
   length remains available by setting a fixed positive value (for example

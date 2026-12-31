@@ -17,8 +17,9 @@ import "github.com/Spoonsk/promptpacket/internal/reasoningtail"
 // redacted reasoning text. Non-positive lengths keep the whole text; positive
 // lengths keep the last length runes, advancing the cut to the next word
 // boundary when the window would start inside a word (falling back to the
-// exact last-length suffix when no whitespace boundary exists inside the
-// window). Callers must redact before truncating.
+// exact last-length suffix when there is no next word start inside the window,
+// such as a single long token or only trailing whitespace to the end of the
+// text). Callers must redact before truncating.
 func TruncateReasoningTail(text string, length int) string {
 	return reasoningtail.Truncate(text, length)
 }

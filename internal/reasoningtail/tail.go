@@ -12,11 +12,12 @@ import "unicode"
 // When a cut is needed, the cut starts at the last length runes unless that
 // window starts inside a word: the start then advances past the partial
 // leading word to the next word start (and any separating whitespace), so the
-// tail never starts with half a word and never exceeds the budget. If there
-// is no whitespace boundary inside the window (for example a single long
-// token), it falls back to the exact last-length-rune suffix. If the partial
-// word is followed only by trailing whitespace to the end of the text, the
-// tail starts at that whitespace boundary instead of inside the word.
+// tail never starts with half a word and never exceeds the budget. If there is
+// no next word start inside the window — a single long token, or the partial
+// word is followed only by trailing whitespace to the end of the text — it
+// falls back to the exact last-length-rune suffix instead of returning a
+// whitespace-only tail, so capture still keeps a useful tail for e.g. a long
+// unbroken token with a trailing newline.
 //
 // Truncation is rune-based so multi-byte UTF-8 text is never split.
 func Truncate(text string, length int) string {
@@ -33,16 +34,11 @@ func Truncate(text string, length int) string {
 		for j < len(runes) && !unicode.IsSpace(runes[j]) {
 			j++
 		}
+		for j < len(runes) && unicode.IsSpace(runes[j]) {
+			j++
+		}
 		if j < len(runes) {
-			wordBoundary := j
-			for j < len(runes) && unicode.IsSpace(runes[j]) {
-				j++
-			}
-			if j < len(runes) {
-				start = j
-			} else {
-				start = wordBoundary
-			}
+			start = j
 		}
 	}
 	return string(runes[start:])

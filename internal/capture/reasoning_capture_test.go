@@ -99,3 +99,28 @@ func TestMapPromptEntryDefaultCaptureLength2000WordBoundary(t *testing.T) {
 		t.Errorf("fixed 180 reasoningTail = %q, want 180 runes", fixed.ReasoningTail)
 	}
 }
+
+func TestMapPromptEntryLongUnbrokenTokenTrailingNewlineKeepsUsefulTail(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	rec := PromptRecord{
+		Source:         SourceClaudeCode,
+		ConversationID: "ses_reason_unbroken",
+		EntryID:        "entry-1",
+		Sequence:       1,
+		Timestamp:      fixedNow,
+		Prompt:         "Synthetic prompt with unbroken reasoning token",
+		Model:          "claude-sonnet-4-5-20250929",
+		Reasoning:      strings.Repeat("z", 2500) + "\n",
+		PromptOrigin:   PromptOriginHuman,
+	}
+	kept, ok, _, err := mapPromptEntry(rec, nil, Options{ReasoningTailLength: 2000, Now: fixedNow})
+	if err != nil || !ok {
+		t.Fatalf("mapPromptEntry unbroken token = ok %v err %v", ok, err)
+	}
+	if strings.TrimSpace(kept.ReasoningTail) == "" || len([]rune(kept.ReasoningTail)) != 2000 {
+		t.Errorf("unbroken token with trailing newline reasoningTail len=%d, want useful 2000-rune tail", len([]rune(kept.ReasoningTail)))
+	}
+	if strings.TrimSpace(kept.ReasoningTail) != strings.Repeat("z", 1999) {
+		t.Errorf("unbroken token reasoningTail trimmed = %d runes, want 1999 z runes", len([]rune(strings.TrimSpace(kept.ReasoningTail))))
+	}
+}

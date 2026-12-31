@@ -132,6 +132,10 @@ returned by the extractor:
   placeholder, never inferred from the model name or a variant.
 - **reasoning tail** — optional; shown only when an entry carries
   `reasoningTail`, quoted/delimited like the prompt. Absence is not an error.
+  Markdown `review-table` truncates the displayed reasoning tail at render time
+  to table/list view display limits (configurable via pipeline environment
+  variables); the stored note, `--json` report rows and `extract` output retain
+  the full captured stored tail.
 
 ## Sensitive-information detection (a review criterion)
 

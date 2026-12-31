@@ -178,10 +178,12 @@ They apply to both full output and `--table-only` pipeline comments:
   the tail with half a word. If the last-N-rune window would start inside a
   word, the cut advances past the partial leading word to the next word start
   (and separating whitespace); the result is shorter than the budget (it never
-  exceeds it). If there is no whitespace boundary inside the window (for
-  example a single long token), it falls back to the exact last-N-rune suffix.
-  Text already at or under N runes is returned unchanged with no cut. The rule
-  is rune-based (Unicode-safe) and shared by capture and render.
+  exceeds it). If there is no next word start inside the window (for example a
+  single long token, or the partial word is followed only by trailing
+  whitespace to the end of the text), it falls back to the exact last-N-rune
+  suffix rather than returning a whitespace-only tail. Text already at or under
+  N runes is returned unchanged with no cut. The rule is rune-based
+  (Unicode-safe) and shared by capture and render.
 - **Order and invariants:** truncation happens before quote/escape of the
   displayed tail; no ellipsis or marker is added. `redact-before-truncate`
   holds at every length: capture redacts then truncates; render truncates

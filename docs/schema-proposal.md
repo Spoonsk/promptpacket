@@ -422,9 +422,9 @@ versioning choices were approved 2026-12-26 (see §6 and V1 below).
 - **Disagreement/gap:** whether partial/visible narration counts as reasoning
   tail, what to do for encrypted-only reasoning, and redaction/truncation order.
 - **Recommendation:** populate `reasoningTail` only when decoded non-empty
-  reasoning text exists cheaply; take the last ~180 chars (configurable; the
-  current capture default and word-boundary behavior are in the 2026-12-31
-  update above) after
+  reasoning text exists cheaply; take the last ~180 chars (configurable;
+  amended 2026-12-31: default 2000 with word-boundary truncation, see the
+  2026-12-31 update above) after
   redacting the full reasoning text in memory (never store raw or full
   reasoning); omit the field for encrypted-only/opaque-only cases (optionally a
   presence flag without ciphertext, but do not store ciphertext); do not treat

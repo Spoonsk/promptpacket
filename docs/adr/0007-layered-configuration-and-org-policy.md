@@ -52,7 +52,9 @@ in PR #37.
   succeeds (warn-only).
 - Canonical settings currently include `attachStaleWindowDays` (default 30,
   range 1..3650), `hookTimeoutSeconds` (default 5, range 1..300),
-  `reasoningTailLength` (default 180, -1..10000, capture wiring deferred),
+  `reasoningTailLength` (default 180, -1..10000, capture wiring deferred;
+  amended 2026-12-31: default 2000 and capture wired, see the 2026-12-31
+  amendments below),
   `orgRulesFetchTimeoutSeconds` (default 30, range 1..600),
   `visibilityCheckTimeoutSeconds` (default 5, range 1..300),
   `localLogRetentionDays` (default 30, reserved until a local log store exists),
