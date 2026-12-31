@@ -1,6 +1,6 @@
 # ADR 0004: Prompt-log schema and independent schema versioning
 
-Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-29)
+Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-29); amended (2026-12-31)
 
 ## Context
 
@@ -74,7 +74,9 @@ evidence live in [schema-proposal.md](../schema-proposal.md).
   redact the full reasoning text in memory first, then keep the last ~180
   characters (`reasoningTailLength`, configurable); omit encrypted-only or
   opaque-only reasoning. Visible narration may populate the tail but is not
-  represented as hidden reasoning.
+  represented as hidden reasoning. (Amended 2026-12-31: capture default is now
+  2000 characters with word-boundary truncation; see the 2026-12-31 amendment
+  below.)
 - **D5 files changed:** per-entry `filesChanged` means written/edited/created/
   deleted files in response to the prompt, repo-relative when the workspace root
   is known; read path hints do not qualify; Entire's session-level list is
@@ -270,3 +272,34 @@ evidence live in [schema-proposal.md](../schema-proposal.md).
   `internal/logschema` (unchanged validation), `internal/capture/mapper.go`,
   `internal/capture/orchestrator_capture_test.go`;
   [schema-proposal.md](../schema-proposal.md) §5.1/§5.2/§8.
+
+### 2026-12-31 — D4 reasoning-tail capture default 2000 with render-side display truncation (issue #69)
+
+- **D4 capture default changes to 2,000 characters:** `reasoningTailLength`
+  keeps its absolute capture-length semantics and existing `-1..10000` range
+  (`0`/`-1` = whole redacted reasoning text; org policy bounds can cap lower),
+  but its built-in default changes `180` -> **2000** so the note stores a
+  longer redacted reasoning tail for review and mining. Capture still redacts
+  first, then truncates the redacted tail at a word boundary (the cut advances
+  to the next word start instead of starting inside a word; when there is no
+  next word start inside the window — a single long token or only trailing
+  whitespace to the end of the text — it falls back to the exact last-N-rune
+  suffix; text at or under N runes is unchanged), still using the bounded raw
+  reasoning suffix
+  (`max(2*N+512, 1024)` runes) before redaction; `redact-then-truncate` and the
+  never-store-raw rule are unchanged.
+- **Render decides display length:** Markdown rendering (`review-table`) now
+  truncates the already-redacted stored tail further to per-view display
+  limits (table floor 180 / scale 100% / ceiling 1000; list 500), cut at a word
+  boundary, with the deterministic scaling formula and pipeline environment
+  variables recorded in
+  [ADR 0006](0006-advisory-review-model-and-skill-pipeline-split.md) and
+  [review.md](../review.md). The full captured tail stays in the note.
+- **No schema change:** the optional `reasoningTail` field semantics,
+  validation, writer schema version (`promptpacket-log/0.2`) and readers are
+  unchanged; no schema bump. `extract` output and the structured `--json`
+  report keep the full stored tail.
+- Evidence: issue #69; [configuration.md](../configuration.md#canonical-settings-table);
+  [schema-proposal.md](../schema-proposal.md) §5.1/D4/§8;
+  `internal/reasoningtail`, `internal/config`, `internal/capture`,
+  `internal/reviewtable`.

@@ -1059,7 +1059,11 @@ belong to the interactive review, which posts separately.
 - Columns/fields: short conversation identifier, optional Branch column/field
   when at least one entry has a known branch or explicit unknown attribution,
   safely quoted redacted prompt, model display name + version or
-  `(unresolved)`, optional effort in parentheses, optional reasoning tail.
+  `(unresolved)`, optional effort in parentheses, optional reasoning tail. The
+  log stores a longer redacted reasoning tail (capture default 2,000
+  characters); Markdown rendering truncates the displayed tail to per-view
+  display limits (see below), while `--json` reports and `extract` keep the full
+  stored tail.
 - `--view table` (default) renders the markdown table; `--view list` renders
   one bold label/value block per entry, one field per paragraph, with entries
   separated by a single-line horizontal rule `---` (between entries only). Both
@@ -1088,7 +1092,16 @@ promptpacket review-table HEAD --json
   default full output, never followed. Line breaks in prompt/reasoning cells
   render as renderer-emitted `<br>` (prompt `<` stays entity-encoded, so literal
   prompt `<br>` renders as `&lt;br&gt;`), tabs render as a space, and the full
-  redacted prompt is shown without row-level truncation.
+  redacted prompt is shown without row-level truncation. The displayed reasoning
+  tail is truncated at render time to a word-boundary suffix within the display
+  budget: table view defaults to floor `180`, scaling with prompt size toward
+  ceiling `1000` (scale `100`%), list view defaults to `500`. These display
+  limits are pipeline environment variables read by `review-table` —
+  `PROMPTPACKET_TABLE_REASONING_TAIL_FLOOR`,
+  `PROMPTPACKET_TABLE_REASONING_TAIL_CEILING`,
+  `PROMPTPACKET_TABLE_REASONING_TAIL_SCALE` and
+  `PROMPTPACKET_LIST_REASONING_TAIL_LENGTH` — not repo/machine/org configuration
+  settings; invalid values fail loud (exit 2).
 
 Details and exit codes are in [docs/review.md](docs/review.md).
 
@@ -1304,9 +1317,12 @@ DevOps**. They are examples, never installed or managed by `init`.
 - It computes the PR commit range deterministically (`git merge-base` .. head)
   and runs `promptpacket extract` and `promptpacket review-table --table-only
   --view "$view"` (prompt/model-only comment; `PROMPTPACKET_VIEW` selects the
-  `table` default or `list` layout; no acceptance criteria, findings or verdict
-  placeholder sections — the interactive review adds those separately; no
-  criteria are invented, prompt review stays advisory).
+  `table` default or `list` layout; optional reasoning-tail display env vars
+  `PROMPTPACKET_TABLE_REASONING_TAIL_FLOOR/CEILING/SCALE` and
+  `PROMPTPACKET_LIST_REASONING_TAIL_LENGTH` are passed through to `review-table`
+  with defaults 180/1000/100 and 500; no acceptance criteria, findings or
+  verdict placeholder sections — the interactive review adds those separately;
+  no criteria are invented, prompt review stays advisory).
 - It creates or updates **one** PR comment using the hidden marker
   `<!-- promptpacket-pr-comment -->`.
 - When the log is missing or empty, the comment shows an explicit **No prompt

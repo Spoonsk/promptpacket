@@ -142,6 +142,33 @@ deliberately has no YAML variable default, which would shadow a pipeline/UI
 variable of the same name). Editing the example files to change the default is
 fine — they are copy-and-own.
 
+### Reasoning-tail display limits (pipeline environment variables)
+
+The stored reasoning tail is captured longer (default `reasoningTailLength`
+2,000 characters) and `promptpacket review-table` truncates it at render time
+for Markdown display only. The display limits are optional **pipeline
+environment variables** passed through to `review-table` (not repo, machine or
+org-policy configuration settings; no config-layer knobs). Unset or empty
+variables use the defaults, and the CLI validates them loudly (exit 2) naming
+the variable and constraint without echoing the raw value:
+
+| Variable | Default | Allowed | Meaning |
+| --- | --- | --- | --- |
+| `PROMPTPACKET_TABLE_REASONING_TAIL_FLOOR` | `180` | integer `1..10000` | Minimum table tail characters. |
+| `PROMPTPACKET_TABLE_REASONING_TAIL_CEILING` | `1000` | integer `1..10000`, `>= floor` | Maximum table tail characters regardless of prompt size. |
+| `PROMPTPACKET_TABLE_REASONING_TAIL_SCALE` | `100` | integer `0..100` (percent) | Scaling factor vs prompt size; `0` or `floor == ceiling` gives absolute fixed-length display. |
+| `PROMPTPACKET_LIST_REASONING_TAIL_LENGTH` | `500` | integer `1..10000` | List-view tail length. |
+
+Table display length per row is
+`clamp(((max(0, prompt_runes - floor)) * scale) / 100, floor, ceiling)` using
+integer floor division over the newline-normalized prompt rune count; the
+displayed tail is cut at a word boundary. Set the variables in the GitHub
+Actions job `env` block or as Azure DevOps pipeline variables (the example YAML
+files document the defaults in comments and deliberately add no YAML variable
+defaults that would shadow a pipeline/UI variable). `--json` report rows and
+`extract` output keep the full stored tail; the truncation only affects
+Markdown rendering. Full formula and rules: [docs/review.md](../docs/review.md).
+
 Protocol details and exit codes are in [docs/review.md](../docs/review.md).
 
 ## Checking for example updates

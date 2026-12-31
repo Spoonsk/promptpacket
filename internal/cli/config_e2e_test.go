@@ -119,7 +119,7 @@ func TestE2EConfigDefaultsPlainAndJSONInspection(t *testing.T) {
 		"promptpacket config: effective configuration",
 		"attachStaleWindowDays = 30 (source: default)",
 		"hookTimeoutSeconds = 5 (source: default)",
-		"reasoningTailLength = 180 (source: default)",
+		"reasoningTailLength = 2000 (source: default)",
 		"orgRulesFetchTimeoutSeconds = 30 (source: default)",
 		"visibilityCheckTimeoutSeconds = 5 (source: default)",
 		"localLogRetentionDays = 30 (source: default)",

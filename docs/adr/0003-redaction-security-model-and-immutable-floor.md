@@ -1,6 +1,6 @@
 # ADR 0003: Redaction security model and immutable built-in floor
 
-Status: Accepted (2026-12-28); amended (2026-12-28)
+Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-31)
 
 ## Context
 
@@ -211,3 +211,23 @@ mechanics live in [redaction-rules.md](../redaction-rules.md),
 - Evidence: issue #61; [redaction-rules.md](../redaction-rules.md);
   [org-redaction-corpus-example.json](../examples/org-redaction-corpus-example.json);
   `internal/redaction/corpus`, `internal/cli` e2e tests.
+
+### 2026-12-31 — reasoning-tail capture default and word-boundary truncation note (issue #69)
+
+- Status: accepted redaction decision unchanged; this is a dated note for the
+  default/truncation detail in the earlier reasoning paragraph (2026-12-28
+  amendment). For a positive `reasoningTailLength` (capture default now
+  **2000** characters; the bounded raw reasoning suffix is still
+  `max(2*N+512, 1024)` runes, 4512 at the default), capture still redacts the
+  bounded raw suffix in memory before truncating to the last N redacted runes,
+  with the same `redact-then-truncate` invariant and the same documented
+  long-secret-straddling-cut residual. Truncation now moves the cut forward to
+  the next word boundary so a retained tail never starts with half a word;
+  render-time Markdown display truncation (table/list) operates only on already
+  redacted stored text and is recorded in
+  [ADR 0004](0004-prompt-log-schema-and-versioning.md) and
+  [ADR 0006](0006-advisory-review-model-and-skill-pipeline-split.md). No
+  redaction-floor or never-store-raw rule changed. See
+  [configuration.md](../configuration.md#canonical-settings-table).
+- Evidence: issue #69; `internal/reasoningtail`, `internal/capture/mapper.go`,
+  `internal/config/reasoning.go`.

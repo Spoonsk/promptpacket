@@ -419,9 +419,10 @@ Not verified on a real machine (treat as claims only):
 
 ## 11. Reasoning-field cost per harness
 
-In the architecture, reasoning tail (last ~180 chars, configurable, redacted
-like prompts) is optional and included only if cheap; reasoning effort is
-optional.
+In the architecture, reasoning tail (capture default last 2,000 chars,
+configurable, redacted like prompts and truncated at a word boundary; display
+rendering truncates the stored tail further to per-view limits) is optional and
+included only if cheap; reasoning effort is optional.
 
 | Harness | With borrowed SpecStory providers | With Entire | Own parsing cost |
 | --- | --- | --- | --- |
@@ -577,8 +578,9 @@ SpecStory name not used in user-facing branding or to imply endorsement.
 - **OpenCode full reasoning size:** live sessions held ~1.35–1.43M characters
   of reasoning parts per long session (about 45k per prompt). Redacting full
   reasoning on the commit path exceeded the hook time budget, so a positive
-  `reasoningTailLength` redacts a bounded raw suffix (`max(2*N+512, 1024)`
-  runes) before taking the last N redacted runes; leading reasoning could never
+  `reasoningTailLength` (capture default 2000) redacts a bounded raw suffix
+  (`max(2*N+512, 1024)` runes) before taking the last N redacted runes at a
+  word boundary; leading reasoning could never
   be stored and the retained suffix preserves redact-then-truncate. Never
   stores full/raw reasoning.
 - **VS Code/Copilot `copilotide`:** live `workspaceStorage` had `.jsonl`

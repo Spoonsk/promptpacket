@@ -355,12 +355,16 @@ func TestReasoningTailRedactThenTruncateHonorsLength(t *testing.T) {
 		Prompt:    "normal prompt", Model: "gpt-5", PromptOrigin: PromptOriginHuman,
 		Reasoning: "leading text then " + syntheticReasonSecret + " trailing end",
 	}
+	const whole = "leading text then [REDACTED:api-key] trailing end"
 	for _, tc := range []struct {
 		length int
 		want   string
 	}{
-		{0, "leading text then [REDACTED:api-key] trailing end"},
-		{-1, "leading text then [REDACTED:api-key] trailing end"},
+		{0, whole},
+		{-1, whole},
+		{2000, whole},
+		// Window starts inside the [REDACTED:api-key] token; the cut advances
+		// to the next word start ("trailing end") instead of starting mid-word.
 		{30, "trailing end"},
 	} {
 		opts := testOptions(t, gitutil.Repo{}, "", "")
@@ -370,12 +374,11 @@ func TestReasoningTailRedactThenTruncateHonorsLength(t *testing.T) {
 		if err != nil || !ok {
 			t.Fatalf("length %d: mapPromptEntry err=%v ok=%v", tc.length, err, ok)
 		}
-		if tc.length > 0 {
-			if len([]rune(entry.ReasoningTail)) != tc.length {
-				t.Errorf("length %d: tail runes = %d", tc.length, len([]rune(entry.ReasoningTail)))
-			}
-		} else if entry.ReasoningTail != tc.want {
+		if entry.ReasoningTail != tc.want {
 			t.Errorf("length %d: tail = %q, want %q", tc.length, entry.ReasoningTail, tc.want)
+		}
+		if tc.length > 0 && len([]rune(entry.ReasoningTail)) > tc.length {
+			t.Errorf("length %d: tail runes = %d exceeds budget", tc.length, len([]rune(entry.ReasoningTail)))
 		}
 		if strings.Contains(entry.ReasoningTail, syntheticReasonSecret) {
 			t.Errorf("length %d: raw reasoning secret leaked", tc.length)
@@ -542,7 +545,10 @@ func TestOpenCodeSyncCapturesRedactsWatermarksAndSkipsUnchanged(t *testing.T) {
 	if entries[1].MessageModels != nil {
 		t.Errorf("single-model messageModels should be omitted: %+v", entries[1].MessageModels)
 	}
-	if entries[0].ReasoningTail == "" || len([]rune(entries[0].ReasoningTail)) != 180 || !strings.Contains(entries[0].ReasoningTail, "[REDACTED:api-key]") || strings.Contains(entries[0].ReasoningTail, syntheticReasonSecret) {
+	// Default test capture length 180 with word-boundary truncation: the
+	// window starts inside the repeated "r" run, so the tail starts at the
+	// next word boundary (the redacted placeholder) and never mid-word.
+	if entries[0].ReasoningTail != "[REDACTED:api-key] final reasoning tail" || strings.Contains(entries[0].ReasoningTail, syntheticReasonSecret) {
 		t.Errorf("reasoning tail = %q", entries[0].ReasoningTail)
 	}
 	if got := entries[0].FilesChanged; len(got) != 2 || got[0] != "src/login.go" || got[1] != "src/new_file.go" {

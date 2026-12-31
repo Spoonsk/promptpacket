@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Spoonsk/promptpacket/internal/extract"
 	"github.com/Spoonsk/promptpacket/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/reasoningtail"
 )
 
 // Views select the markdown layout of the prompt/model section. The table
@@ -19,6 +21,64 @@ const (
 	ViewTable = "table"
 	ViewList  = "list"
 )
+
+// Reasoning-tail display truncation defaults and allowed ranges. These are
+// markdown display limits read from pipeline environment variables by the CLI
+// at render time; they are not configuration settings or org-policy keys.
+const (
+	DefaultTableReasoningTailFloor   = 180
+	DefaultTableReasoningTailCeiling = 1000
+	DefaultTableReasoningTailScale   = 100
+	DefaultListReasoningTailLength   = 500
+
+	MinTableReasoningTailLength = 1
+	MaxTableReasoningTailLength = 10000
+	MinTableReasoningTailScale  = 0
+	MaxTableReasoningTailScale  = 100
+)
+
+// DisplaySettings controls render-time truncation of the displayed reasoning
+// tail in Markdown output only. The stored tail in the log, extract output and
+// the structured JSON report are never shortened.
+type DisplaySettings struct {
+	TableFloor   int // minimum table tail characters (integer 1..10000)
+	TableCeiling int // maximum table tail characters (integer 1..10000, >= floor)
+	TableScale   int // scaling percent vs prompt size (integer 0..100)
+	ListLength   int // list-view tail characters (integer 1..10000)
+}
+
+// DefaultDisplaySettings returns the documented display-truncation defaults:
+// table floor 180, scale 100%, ceiling 1000, list length 500.
+func DefaultDisplaySettings() DisplaySettings {
+	return DisplaySettings{
+		TableFloor:   DefaultTableReasoningTailFloor,
+		TableCeiling: DefaultTableReasoningTailCeiling,
+		TableScale:   DefaultTableReasoningTailScale,
+		ListLength:   DefaultListReasoningTailLength,
+	}
+}
+
+// Validate checks the display settings ranges and the floor <= ceiling
+// constraint. Errors are value-free (variable-free and value-free; the CLI
+// names the environment variables during parsing).
+func (d DisplaySettings) Validate() error {
+	if d.TableFloor < MinTableReasoningTailLength || d.TableFloor > MaxTableReasoningTailLength {
+		return fmt.Errorf("invalid table reasoning-tail floor (allowed: integer %d..%d)", MinTableReasoningTailLength, MaxTableReasoningTailLength)
+	}
+	if d.TableCeiling < MinTableReasoningTailLength || d.TableCeiling > MaxTableReasoningTailLength {
+		return fmt.Errorf("invalid table reasoning-tail ceiling (allowed: integer %d..%d)", MinTableReasoningTailLength, MaxTableReasoningTailLength)
+	}
+	if d.TableFloor > d.TableCeiling {
+		return errors.New("table reasoning-tail floor must not exceed ceiling")
+	}
+	if d.TableScale < MinTableReasoningTailScale || d.TableScale > MaxTableReasoningTailScale {
+		return fmt.Errorf("invalid table reasoning-tail scale (allowed: integer %d..%d)", MinTableReasoningTailScale, MaxTableReasoningTailScale)
+	}
+	if d.ListLength < MinTableReasoningTailLength || d.ListLength > MaxTableReasoningTailLength {
+		return fmt.Errorf("invalid list reasoning-tail length (allowed: integer %d..%d)", MinTableReasoningTailLength, MaxTableReasoningTailLength)
+	}
+	return nil
+}
 
 // Criteria states.
 const (
@@ -118,6 +178,10 @@ type Input struct {
 	// sections are left out so a PR pipeline comment stays prompt/model-only;
 	// the interactive review adds those separately.
 	TableOnly bool
+	// Display controls render-time reasoning-tail truncation in Markdown only.
+	// Nil uses DefaultDisplaySettings(). It never changes the stored tail in
+	// the structured Report rows or extract output.
+	Display *DisplaySettings
 }
 
 // Result is the structured report plus its markdown rendering.
@@ -145,6 +209,13 @@ func Render(in Input) (Result, error) {
 	hasCriteria := criteria != ""
 	if in.TableOnly && (hasCriteria || strings.TrimSpace(in.Verdict) != "") {
 		return Result{}, errors.New("table-only output cannot be combined with acceptance criteria or a verdict")
+	}
+	display := DefaultDisplaySettings()
+	if in.Display != nil {
+		if err := in.Display.Validate(); err != nil {
+			return Result{}, err
+		}
+		display = *in.Display
 	}
 
 	verdict := ""
@@ -253,7 +324,7 @@ func Render(in Input) (Result, error) {
 		report.VerdictState = VerdictPending
 	}
 
-	md := renderMarkdown(report, criteria, hasCriteria, in.TableOnly, view)
+	md := renderMarkdown(report, criteria, hasCriteria, in.TableOnly, view, display)
 	return Result{Report: report, Markdown: md}, nil
 }
 
@@ -343,6 +414,45 @@ func originCell(row Row) string {
 func normalizeText(s string) string {
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	return strings.ReplaceAll(s, "\r", "\n")
+}
+
+// displayedReasoningTail applies a render-time display budget to an
+// already-redacted stored reasoning tail. Truncation uses the shared
+// word-boundary helper, so the displayed tail never starts mid-word and is
+// never longer than the budget; a stored tail at or under budget is shown in
+// full with no cut.
+func displayedReasoningTail(stored string, limit int) string {
+	if stored == "" {
+		return ""
+	}
+	return reasoningtail.Truncate(stored, limit)
+}
+
+// tableReasoningTailLimit computes the deterministic table-view display
+// budget for one row from the newline-normalized prompt rune count (a
+// renderer-independent proxy for rendered prompt height). The floor acts as
+// the cushion so the tail never dominates the prompt cell:
+//
+//	promptSize = rune count of newline-normalized prompt text
+//	budgetBase = max(0, promptSize - floor)
+//	target     = clamp((budgetBase * scale) / 100, floor, ceiling)
+//
+// using integer floor division. Scale 0 gives the floor; floor == ceiling
+// gives absolute fixed-length display mode.
+func tableReasoningTailLimit(prompt string, display DisplaySettings) int {
+	promptSize := utf8.RuneCountInString(normalizeText(prompt))
+	budgetBase := promptSize - display.TableFloor
+	if budgetBase < 0 {
+		budgetBase = 0
+	}
+	target := (budgetBase * display.TableScale) / 100
+	if target < display.TableFloor {
+		target = display.TableFloor
+	}
+	if target > display.TableCeiling {
+		target = display.TableCeiling
+	}
+	return target
 }
 
 // escapeCell makes untrusted prompt/tail text safe inside a markdown table
@@ -453,7 +563,7 @@ func shortSHAs(shas []string) string {
 // match the table headers and values reuse the same escaping helpers, so
 // prompt/tail text stays quoted data and cannot become labels, separators or
 // markdown structure.
-func renderListView(b *strings.Builder, rows []Row, hasBranch, hasOrchestratorOrigin, hasTail bool) {
+func renderListView(b *strings.Builder, rows []Row, hasBranch, hasOrchestratorOrigin, hasTail bool, display DisplaySettings) {
 	for i, row := range rows {
 		if i > 0 {
 			b.WriteString("\n---\n\n")
@@ -472,7 +582,7 @@ func renderListView(b *strings.Builder, rows []Row, hasBranch, hasOrchestratorOr
 		if hasTail {
 			tail := "—"
 			if row.ReasoningTail != "" {
-				tail = quoteData(row.ReasoningTail)
+				tail = quoteData(displayedReasoningTail(row.ReasoningTail, display.ListLength))
 			}
 			fields = append(fields, "**Reasoning tail:** "+tail)
 		}
@@ -485,7 +595,7 @@ func renderListView(b *strings.Builder, rows []Row, hasBranch, hasOrchestratorOr
 	}
 }
 
-func renderMarkdown(report Report, criteria string, hasCriteria bool, tableOnly bool, view string) string {
+func renderMarkdown(report Report, criteria string, hasCriteria bool, tableOnly bool, view string, display DisplaySettings) string {
 	var b strings.Builder
 	b.WriteString("# promptpacket review table\n\n")
 	fmt.Fprintf(&b, "Range: %s\n", quoteData(report.Range))
@@ -516,7 +626,7 @@ func renderMarkdown(report Report, criteria string, hasCriteria bool, tableOnly 
 			}
 		}
 		if view == ViewList {
-			renderListView(&b, report.Rows, hasBranch, hasOrchestratorOrigin, hasTail)
+			renderListView(&b, report.Rows, hasBranch, hasOrchestratorOrigin, hasTail, display)
 			break
 		}
 		headerCells := []string{"Conversation (short)"}
@@ -548,7 +658,7 @@ func renderMarkdown(report Report, criteria string, hasCriteria bool, tableOnly 
 			if hasTail {
 				tail := "—"
 				if row.ReasoningTail != "" {
-					tail = quoteData(row.ReasoningTail)
+					tail = quoteData(displayedReasoningTail(row.ReasoningTail, tableReasoningTailLimit(row.Prompt, display)))
 				}
 				cells = append(cells, tail)
 			}

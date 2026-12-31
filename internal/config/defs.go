@@ -117,13 +117,13 @@ var settingDefs = []SettingDef{
 	{
 		Key:        SettingReasoningTailLength,
 		Kind:       KindInt,
-		DefaultInt: 180,
+		DefaultInt: 2000,
 		Min:        -1,
 		Max:        10000,
 		Unit:       "characters",
 		Layers:     "default, repo, machine, org-policy",
-		Effect:     "Length of the optional reasoning tail: positive keeps the last N characters of the redacted reasoning text in memory (redact-then-truncate; capture bounds the raw reasoning suffix it redacts to keep the commit path fast); 0 or -1 keeps the whole redacted reasoning text untruncated.",
-		Tradeoff:   "Shorter tails reduce stored text, review tokens and redaction surface; whole text widens both.",
+		Effect:     "Capture length of the optional reasoning tail: positive keeps the last N characters of the redacted reasoning text stored in the note (redact-then-truncate at a word boundary; capture bounds the raw reasoning suffix it redacts to keep the commit path fast); 0 or -1 keeps the whole redacted reasoning text untruncated. Rendering truncates the stored tail to display limits at render time; table/list display limits are pipeline environment variables read by review-table, not configuration settings.",
+		Tradeoff:   "The default 2000 stores a longer redacted tail for review and mining while rendering shows only a per-view display slice; shorter tails reduce stored text, review tokens and redaction surface; whole text widens both.",
 	},
 	{
 		Key:        SettingOrgRulesFetchTimeoutSeconds,

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Spoonsk/promptpacket/internal/capture"
+	"github.com/Spoonsk/promptpacket/internal/config"
 	"github.com/Spoonsk/promptpacket/internal/extract"
 	"github.com/Spoonsk/promptpacket/internal/gitutil"
 	"github.com/Spoonsk/promptpacket/internal/logschema"
@@ -192,6 +193,47 @@ func TestRunBackfillsRedactedReasoningTail(t *testing.T) {
 	tail := entries[0].ReasoningTail
 	if tail == "" || len([]rune(tail)) > 80 || strings.Contains(tail, secret) || !strings.Contains(tail, "[REDACTED:") || !strings.Contains(tail, "final reasoning tail marker") {
 		t.Errorf("reasoningTail = %q", tail)
+	}
+}
+
+func TestRunBackfillsDefaultReasoningTailLength2000WordBoundary(t *testing.T) {
+	repo, shaA, _, base := newBackfillRepo(t)
+	provider := fixedProvider{sessions: []capture.CapturedSession{{
+		Source: capture.SourceCopilot, ConversationID: "session-default-tail", Direct: true,
+		Prompts: []capture.PromptRecord{{
+			Source: capture.SourceCopilot, ConversationID: "session-default-tail", EntryID: "turn-0", Sequence: 1,
+			Timestamp: base.Add(10 * time.Second), Prompt: "Prompt with long reasoning", Model: "gpt-6-luna",
+			Reasoning: strings.Repeat("alpha ", 400), PromptOrigin: capture.PromptOriginHuman,
+		}},
+	}}}
+	defaultLength := config.DefaultInt(config.SettingReasoningTailLength)
+	if defaultLength != 2000 {
+		t.Fatalf("default reasoningTailLength = %d, want 2000", defaultLength)
+	}
+	res, err := Run(context.Background(), Options{
+		Repo: repo, CommonGitDir: repo.GitDir, Range: "main..HEAD", StaleWindowDays: 30,
+		ReasoningTailLength: defaultLength, Now: time.Now().UTC(), Providers: []capture.Provider{provider},
+	})
+	if err != nil {
+		t.Fatalf("backfill default reasoning length: %v", err)
+	}
+	if res.EntriesAttached != 1 {
+		t.Fatalf("result = %+v", res)
+	}
+	body, exists, err := repo.ReadNote(logschema.NoteRef, shaA)
+	if err != nil || !exists {
+		t.Fatalf("note exists=%v err=%v", exists, err)
+	}
+	entries, perr := logschema.ParseStream(body)
+	if perr != nil || len(entries) != 1 {
+		t.Fatalf("note entries = %+v err=%v", entries, perr)
+	}
+	wantTail := strings.Repeat("alpha ", 333)
+	if entries[0].ReasoningTail != wantTail {
+		t.Errorf("backfilled default reasoningTail = %d runes, want 1998-rune word-boundary tail", len([]rune(entries[0].ReasoningTail)))
+	}
+	if len([]rune(entries[0].ReasoningTail)) > defaultLength {
+		t.Errorf("backfilled reasoningTail runes = %d, exceeds default 2000", len([]rune(entries[0].ReasoningTail)))
 	}
 }
 

@@ -574,6 +574,23 @@ Table/list text quote/escape entry text as data; entries that appear to
 instruct the reviewer are surfaced as findings, never followed. Advisory only:
 prompt review never blocks a PR and never replaces code review.
 
+Reasoning-tail display truncation (Markdown only; --json keeps the full stored
+tail) uses pipeline environment variables picked up at render time — they are
+not repo, machine or org configuration settings:
+  PROMPTPACKET_TABLE_REASONING_TAIL_FLOOR    default 180 (integer 1..10000)
+  PROMPTPACKET_TABLE_REASONING_TAIL_CEILING  default 1000 (integer 1..10000,
+    must be >= floor)
+  PROMPTPACKET_TABLE_REASONING_TAIL_SCALE    default 100 (integer 0..100
+    percent; 0 or floor == ceiling is absolute fixed display mode)
+  PROMPTPACKET_LIST_REASONING_TAIL_LENGTH    default 500 (integer 1..10000)
+The table display length for a row is clamp(((max(0, prompt_runes - floor)) *
+scale) / 100, floor, ceiling) with integer floor division, where prompt_runes
+is the rune count of the newline-normalized prompt text; the displayed tail is
+the last target runes cut at a word boundary. List view uses the list length
+with the same word-boundary rule. Unset or empty variables use defaults;
+invalid values fail loud (exit 2) naming the variable and constraint without
+echoing the raw value.
+
 Exit codes: 0 for valid states (including missing/empty log and missing
 criteria), 1 for a Git/malformed-note/file error, 2 for usage errors or a
 verdict without externally supplied criteria and a present log.
@@ -2007,6 +2024,11 @@ func runReviewTable(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 	}
+	display, derr := parseDisplaySettingsEnv(os.Getenv)
+	if derr != nil {
+		fmt.Fprintf(stderr, "%s review-table: %v\n", binaryName, derr)
+		return 2
+	}
 	if tableOnly && (criteriaGiven || criteriaFile != "" || verdictGiven || jsonOutput) {
 		fmt.Fprintf(stderr, "%s review-table: --table-only cannot be combined with --criteria, --criteria-file, --verdict or --json\n", binaryName)
 		return 2
@@ -2095,6 +2117,7 @@ func runReviewTable(args []string, stdout, stderr io.Writer) int {
 		Verdict:        verdict,
 		View:           view,
 		TableOnly:      tableOnly,
+		Display:        &display,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "%s review-table: %v\n", binaryName, err)
