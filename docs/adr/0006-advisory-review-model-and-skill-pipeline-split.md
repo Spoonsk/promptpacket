@@ -1,6 +1,6 @@
 # ADR 0006: Advisory review model, prompt-injection safety and skill/pipeline split
 
-Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-29)
+Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-29); amended (2026-12-31)
 
 ## Context
 
@@ -194,3 +194,27 @@ states, exit codes, skill behavior and example helper behavior live in
 - Evidence: issue #79 (with #83 shared conventions and future #80–#82 mining
   skills); [skills.md](../skills.md); `internal/skill`, `internal/history`,
   `internal/setup`, `internal/cli`.
+
+### 2026-12-31 — configured reviewCriteria default and additive org required baseline (issue #65)
+
+- The full `promptpacket review-table` output now consults layered
+  configuration for a configured acceptance-criteria default
+  (`reviewCriteria`, string; source reported as
+  `config: reviewCriteria (source: <layer>)`) when neither `--criteria` nor
+  `--criteria-file` is supplied, and always includes an in-force org policy
+  `required` baseline first, ahead of repo/machine additions (newline-separated,
+  identical text after trailing-whitespace comparison deduplicated).
+- Explicit `--criteria`/`--criteria-file` remains external context but cannot
+  bypass the org baseline: the in-force baseline is prepended and the criteria
+  source records that. Criteria still come **only** from outside the log
+  (flags or layered configuration), never from log content, the PR description
+  or the diff; the advisory review model, injection safety and
+  secret-handling posture are unchanged.
+- `--table-only` pipeline comments are unchanged: they skip config criteria
+  entirely, stay prompt/model-only, and keep the existing flag-conflict usage
+  errors. Config errors fail the full output loud (exit 1); org policy
+  not-in-force warnings print value-free to stderr. The embedded review skill
+  and [review.md](../review.md) document the configured default and baseline.
+- Evidence: issue #65; [configuration.md](../configuration.md);
+  [review.md](../review.md); `internal/cli`, `internal/config`,
+  `internal/skill/promptpacket-review/SKILL.md`.

@@ -1,6 +1,6 @@
 # ADR 0010: Notes retention — keep forever by default
 
-Status: Accepted (2026-12-28); amended (2026-12-28)
+Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-31)
 
 ## Context
 
@@ -127,3 +127,25 @@ Gentlest first:
   `internal/setup/uninstall_test.go`, `internal/cli/uninstall_e2e_test.go`;
   [init-design.md](../init-design.md#8-uninstall-implemented-issue-64);
   [transport.md](../transport.md#removing-init-wiring-promptpacket-uninstall).
+
+### 2026-12-31 — keep-forever-aware retention policy bounds (issue #65)
+
+- The reserved `notesRetentionDays` setting still performs **no** pruning,
+  archive or fetch-side cleanup; the keep-forever default `0` and the
+  no-v1-cleanup decision above are unchanged. Its org policy bounds semantics
+  are fixed for `0` = keep forever: `max` is a cap (must delete after no more
+  than N days) and `min` is a floor (must keep at least N days); `0` sits
+  **above any finite `max` cap** and **satisfies any `min` floor**.
+- Explicit repo/machine `0` under a `max` bound fails loud naming the setting
+  and org policy maximum (keep-forever exceeds the cap; never silently
+  clamped); positive values below `min` or above `max` fail loud; in-bounds
+  values keep their layer source plus constraint. Built-in default `0` under a
+  `max` bound tightens to the cap (or locked value when `min==max`) with source
+  `org-policy` and clamped/locked constraint; under a `min`-only floor the
+  default `0` stays `default` with the bounds constraint (not clamped up to
+  `min`). Out-of-policy explicit fallback uses the default then the same
+  bounding. Worked examples (`max` 180 / `min` 30 / lock 30) live in
+  [configuration.md](../configuration.md#retention-policy-bounds-notesretentiondays).
+- Evidence: issue #65; [configuration.md](../configuration.md);
+  [ADR 0007](0007-layered-configuration-and-org-policy.md) 2026-12-31 amendment;
+  `internal/config`.

@@ -297,6 +297,16 @@ func filterPendingEntriesWithDays(raw []logschema.Entry, excluded map[Conversati
 // count/source-id warning, so default exclusion is unchanged. Both hooks pass
 // the same flag value so trailer hash and note body match.
 func filterPendingEntriesWithOptions(raw []logschema.Entry, excluded map[ConversationKey]bool, now time.Time, staleWindowDays int, includeOrchestrator bool) ([]logschema.Entry, FilterReport) {
+	return filterPendingEntriesWithTailOptions(raw, excluded, now, staleWindowDays, includeOrchestrator, false)
+}
+
+// filterPendingEntriesWithTailOptions is
+// filterPendingEntriesWithOptions with the reasoningTailCapture opt-out. When
+// omitReasoningTail is true, any pre-existing reasoningTail already sitting in
+// the pending spool is stripped during filtering, before normalization and
+// trailer hashing, so a spooled tail written under an earlier config cannot
+// bypass an in-force force-off. Both hooks pass the same effective setting.
+func filterPendingEntriesWithTailOptions(raw []logschema.Entry, excluded map[ConversationKey]bool, now time.Time, staleWindowDays int, includeOrchestrator bool, omitReasoningTail bool) ([]logschema.Entry, FilterReport) {
 	if staleWindowDays <= 0 {
 		staleWindowDays = config.DefaultInt(config.SettingAttachStaleWindowDays)
 	}
@@ -332,6 +342,9 @@ func filterPendingEntriesWithOptions(raw []logschema.Entry, excluded map[Convers
 			if ts.After(now) {
 				report.FutureSkewEntries++
 			}
+		}
+		if omitReasoningTail {
+			e.ReasoningTail = ""
 		}
 		kept = append(kept, e)
 	}

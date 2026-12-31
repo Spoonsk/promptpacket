@@ -4,8 +4,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -101,8 +103,8 @@ func assertSettingsTableMatches(t *testing.T, label, doc string) {
 
 func TestDefinitionsDefaultsAndDocDrift(t *testing.T) {
 	defs := Definitions()
-	if len(defs) != 9 {
-		t.Fatalf("definitions = %d, want 9 canonical settings", len(defs))
+	if len(defs) != 12 {
+		t.Fatalf("definitions = %d, want 12 canonical settings", len(defs))
 	}
 	wantInts := map[string]int{
 		SettingAttachStaleWindowDays:         30,
@@ -123,6 +125,24 @@ func TestDefinitionsDefaultsAndDocDrift(t *testing.T) {
 	}
 	if DefaultBool(SettingOrchestratorPromptCapture) {
 		t.Errorf("DefaultBool(orchestratorPromptCapture) = true, want false (human-first default)")
+	}
+	if !DefaultBool(SettingReasoningTailCapture) {
+		t.Errorf("DefaultBool(reasoningTailCapture) = false, want true (capture reasoning tail by default)")
+	}
+	if DefaultString(SettingReviewCriteria) != "" {
+		t.Errorf("DefaultString(reviewCriteria) = %q, want empty (no configured default)", DefaultString(SettingReviewCriteria))
+	}
+	if DefaultString(SettingMinPromptPacketVersion) != "" {
+		t.Errorf("DefaultString(minPromptPacketVersion) = %q, want empty (no minimum)", DefaultString(SettingMinPromptPacketVersion))
+	}
+	if def, ok := Lookup(SettingReviewCriteria); !ok || def.Kind != KindString || def.DefaultString != "" || def.Layers != "default, repo, machine, org-policy" {
+		t.Errorf("reviewCriteria definition = %+v (ok=%v)", def, ok)
+	}
+	if def, ok := Lookup(SettingReasoningTailCapture); !ok || def.Kind != KindBool || !def.DefaultBool || def.Layers != "default, repo, machine, org-policy" {
+		t.Errorf("reasoningTailCapture definition = %+v (ok=%v)", def, ok)
+	}
+	if def, ok := Lookup(SettingMinPromptPacketVersion); !ok || def.Kind != KindVersion || def.DefaultString != "" || def.Layers != "default, repo, machine, org-policy" {
+		t.Errorf("minPromptPacketVersion definition = %+v (ok=%v)", def, ok)
 	}
 	notesDef, ok := Lookup(SettingNotesRetentionDays)
 	if !ok {
@@ -170,6 +190,11 @@ func TestParsePolicyBytesValidForms(t *testing.T) {
 		`{"settings":{"notesRetentionDays":{"min":0,"max":36500}}}`,
 		`{"settings":{"notesRetentionDays":{"min":90,"max":90}}}`,
 		`{"settings":{"notesRetentionDays":{"max":365}}}`,
+		`{"settings":{"reviewCriteria":{"required":"Check tests and secret handling"}}}`,
+		`{"settings":{"minPromptPacketVersion":{"min":"v0.2.0"}}}`,
+		`{"settings":{"minPromptPacketVersion":{"min":"v0.2.0-rc.1"}}}`,
+		`{"settings":{"reasoningTailCapture":{"forced":false}}}`,
+		`{"settings":{"reasoningTailCapture":{"allowed":[false]}}}`,
 	}
 	for _, body := range valid {
 		if _, err := ParsePolicyBytes([]byte(body)); err != nil {
@@ -233,6 +258,16 @@ func TestParsePolicyBytesRejectsInvalid(t *testing.T) {
 		{"bool forced wrong type", `{"settings":{"reviewSkill":{"forced":"false"}}}`, []string{"reviewSkill", "forced must be true or false"}, nil},
 		{"bool unknown key", `{"settings":{"reviewSkill":{"value":true}}}`, []string{"reviewSkill", "unknown policy key"}, nil},
 		{"numeric rule on bool setting", `{"settings":{"reviewSkill":{"min":1}}}`, []string{"reviewSkill", "unknown policy key"}, nil},
+		{"string required wrong type", `{"settings":{"reviewCriteria":{"required":7}}}`, []string{"reviewCriteria", "required"}, nil},
+		{"string required empty", `{"settings":{"reviewCriteria":{"required":""}}}`, []string{"reviewCriteria", "required"}, nil},
+		{"string required whitespace", `{"settings":{"reviewCriteria":{"required":"   \n"}}}`, []string{"reviewCriteria", "required"}, nil},
+		{"string required unknown key", `{"settings":{"reviewCriteria":{"min":1}}}`, []string{"reviewCriteria", "unknown policy key", "required"}, nil},
+		{"string required oversize", `{"settings":{"reviewCriteria":{"required":"` + strings.Repeat("a", MaxStringSettingBytes+1) + `"}}}`, []string{"reviewCriteria", "required", "maximum size"}, nil},
+		{"version min wrong type", `{"settings":{"minPromptPacketVersion":{"min":2}}}`, []string{"minPromptPacketVersion", "strict release tag"}, nil},
+		{"version min invalid tag", `{"settings":{"minPromptPacketVersion":{"min":"0.2.0"}}}`, []string{"minPromptPacketVersion", "strict release tag"}, nil},
+		{"version min empty", `{"settings":{"minPromptPacketVersion":{"min":""}}}`, []string{"minPromptPacketVersion", "strict release tag"}, nil},
+		{"version unknown max key", `{"settings":{"minPromptPacketVersion":{"min":"v0.2.0","max":"v0.3.0"}}}`, []string{"minPromptPacketVersion", "unknown policy key", "allowed: min"}, nil},
+		{"version empty rule", `{"settings":{"minPromptPacketVersion":{}}}`, []string{"minPromptPacketVersion", "must set min"}, nil},
 		{"redaction floor root", `{"settings":{},"disableBuiltInRedaction":false}`, []string{"built-in redaction is an immutable security floor", "disableBuiltInRedaction"}, nil},
 		{"redaction floor setting", `{"settings":{"disableBuiltInRedaction":false}}`, []string{"built-in redaction is an immutable security floor", "disableBuiltInRedaction"}, nil},
 		{"redaction floor generic redaction", `{"settings":{"redaction":{"enabled":false}}}`, []string{"built-in redaction is an immutable security floor", "redaction"}, nil},
@@ -267,13 +302,13 @@ func TestResolutionPrecedenceAndPolicyConstraints(t *testing.T) {
 		if err := eff.HardError(); err != nil {
 			t.Fatalf("defaults hard error: %v", err)
 		}
-		for _, key := range []string{SettingAttachStaleWindowDays, SettingHookTimeoutSeconds, SettingReasoningTailLength, SettingOrgRulesFetchTimeoutSeconds, SettingVisibilityCheckTimeoutSeconds, SettingLocalLogRetentionDays, SettingNotesRetentionDays, SettingReviewSkill, SettingOrchestratorPromptCapture} {
+		for _, key := range []string{SettingAttachStaleWindowDays, SettingHookTimeoutSeconds, SettingReasoningTailLength, SettingOrgRulesFetchTimeoutSeconds, SettingVisibilityCheckTimeoutSeconds, SettingLocalLogRetentionDays, SettingNotesRetentionDays, SettingReviewSkill, SettingOrchestratorPromptCapture, SettingReviewCriteria, SettingReasoningTailCapture, SettingMinPromptPacketVersion} {
 			if sv, ok := eff.ByKey[key]; !ok || sv.Source != SourceDefault {
 				t.Errorf("%s = %+v, want source default", key, sv)
 			}
 		}
-		if eff.Int(SettingAttachStaleWindowDays) != 30 || eff.Bool(SettingReviewSkill) != true || eff.Int(SettingNotesRetentionDays) != 0 {
-			t.Errorf("default values = %d/%t/%d", eff.Int(SettingAttachStaleWindowDays), eff.Bool(SettingReviewSkill), eff.Int(SettingNotesRetentionDays))
+		if eff.Int(SettingAttachStaleWindowDays) != 30 || !eff.Bool(SettingReviewSkill) || eff.Int(SettingNotesRetentionDays) != 0 || !eff.Bool(SettingReasoningTailCapture) || eff.String(SettingReviewCriteria) != "" || eff.String(SettingMinPromptPacketVersion) != "" {
+			t.Errorf("default values = %+v", eff.ByKey)
 		}
 	})
 
@@ -526,6 +561,18 @@ func TestSettingsAndMachineValidationFailLoudNamingSetting(t *testing.T) {
 		{"repo notes retention wrong type", `{"settings":{"notesRetentionDays":"90"}}`, "", []string{"must be an integer", "notesRetentionDays"}, SettingNotesRetentionDays},
 		{"machine notes retention out of range", "", `{"settings":{"notesRetentionDays":-5}}`, []string{"machine config", "out of range", "notesRetentionDays"}, SettingNotesRetentionDays},
 		{"repo top-level misplaced setting", `{"attachStaleWindowDays":14}`, "", []string{"settings", "attachStaleWindowDays"}, SettingAttachStaleWindowDays},
+		{"repo reviewSkills non-string", `{"settings":{"reviewCriteria":7}}`, "", []string{"reviewCriteria", "must be a string"}, SettingReviewCriteria},
+		{"repo reviewCriteria empty", `{"settings":{"reviewCriteria":""}}`, "", []string{"reviewCriteria", "must not be empty or whitespace-only"}, SettingReviewCriteria},
+		{"repo reviewCriteria whitespace", `{"settings":{"reviewCriteria":"  \n\t "}}`, "", []string{"reviewCriteria", "must not be empty or whitespace-only"}, SettingReviewCriteria},
+		{"repo reviewCriteria NUL", `{"settings":{"reviewCriteria":"abc\u0000def"}}`, "", []string{"reviewCriteria", "must not contain NUL"}, SettingReviewCriteria},
+		{"repo reviewCriteria oversize", `{"settings":{"reviewCriteria":"` + strings.Repeat("x", MaxStringSettingBytes+1) + `"}}`, "", []string{"reviewCriteria", "must not exceed", "bytes"}, SettingReviewCriteria},
+		{"machine reviewCriteria NUL marker", "", `{"settings":{"reviewCriteria":"MARKER_CRITERIA_SHOULD_NOT_ECHO\u0000"}}`, []string{"machine config", "reviewCriteria", "must not contain NUL"}, SettingReviewCriteria},
+		{"repo reasoningTailCapture wrong type", `{"settings":{"reasoningTailCapture":"yes"}}`, "", []string{"reasoningTailCapture", "must be true or false"}, SettingReasoningTailCapture},
+		{"repo minPromptPacketVersion non-string", `{"settings":{"minPromptPacketVersion":2}}`, "", []string{"minPromptPacketVersion", "must be a string"}, SettingMinPromptPacketVersion},
+		{"repo minPromptPacketVersion invalid", `{"settings":{"minPromptPacketVersion":"0.2.0"}}`, "", []string{"minPromptPacketVersion", "strict release tag"}, SettingMinPromptPacketVersion},
+		{"repo minPromptPacketVersion empty", `{"settings":{"minPromptPacketVersion":""}}`, "", []string{"minPromptPacketVersion", "must not be an empty string"}, SettingMinPromptPacketVersion},
+		{"machine minPromptPacketVersion invalid marker", "", `{"settings":{"minPromptPacketVersion":"MARKER_VERSION_SHOULD_NOT_ECHO"}}`, []string{"machine config", "minPromptPacketVersion", "strict release tag"}, SettingMinPromptPacketVersion},
+		{"repo reviewCriteria misplaced top-level", `{"reviewCriteria":"x"}`, "", []string{"reviewCriteria", "settings"}, SettingReviewCriteria},
 		{"repo reviewSkill under settings", `{"settings":{"reviewSkill":false}}`, "", []string{"reviewSkill", "top-level"}, SettingReviewSkill},
 		{"repo malformed JSON", `{not json`, "", []string{".promptpacket.json", "not valid JSON"}, ""},
 		{"repo duplicate key", `{"settings":{"hookTimeoutSeconds":5,"hookTimeoutSeconds":6}}`, "", []string{"duplicate JSON object key"}, ""},
@@ -732,62 +779,118 @@ func TestNotesRetentionDaysDefaultOverrideValidationAndPolicy(t *testing.T) {
 		}
 	})
 
-	t.Run("org policy bounds clamp lock and refuse explicit overrides", func(t *testing.T) {
-		bounds := []byte(`{"settings":{"notesRetentionDays":{"min":30,"max":365}}}`)
-		pointer := validPolicyPointer(bounds)
-
-		// Built-in default 0 falls below policy min 30: policy enforces 30.
-		root := t.TempDir()
-		writeTestFile(t, filepath.Join(root, RepoConfigFile), repoConfigWithPolicy(pointer, ""))
-		common := t.TempDir()
-		if err := rulelayers.WriteOrgPolicyCache(common, pointer, bounds); err != nil {
-			t.Fatalf("WriteOrgPolicyCache: %v", err)
-		}
-		eff := Load(LoadOptions{RepoRoot: root, MachineConfigPath: filepath.Join(t.TempDir(), "missing.json"), CommonGitDir: common})
-		if err := eff.HardError(); err != nil {
-			t.Fatalf("policy-bounded defaults hard error: %v", err)
-		}
-		sv := eff.ByKey[SettingNotesRetentionDays]
-		if sv.IntValue != 30 || sv.Source != SourceOrgPolicy || !strings.Contains(sv.PolicyConstraint, "clamped to org policy minimum 30") {
-			t.Errorf("policy-clamped notesRetentionDays = %+v, want 30 org-policy minimum clamp", sv)
+	t.Run("keep-forever-aware floor cap semantics", func(t *testing.T) {
+		// Worked example: org caps retention at 180 days. A repo may set 90
+		// days (tighter) but not 200/300 (looser) or 0 (keep forever > cap).
+		capBytes := []byte(`{"settings":{"notesRetentionDays":{"max":180}}}`)
+		capPointer := validPolicyPointer(capBytes)
+		capCommon := t.TempDir()
+		if err := rulelayers.WriteOrgPolicyCache(capCommon, capPointer, capBytes); err != nil {
+			t.Fatalf("WriteOrgPolicyCache cap: %v", err)
 		}
 
-		// Explicit in-policy override keeps repo source and shows constraint.
-		rootIn := t.TempDir()
-		writeTestFile(t, filepath.Join(rootIn, RepoConfigFile), repoConfigWithPolicy(pointer, `{"notesRetentionDays":90}`))
-		effIn := Load(LoadOptions{RepoRoot: rootIn, MachineConfigPath: filepath.Join(t.TempDir(), "missing.json"), CommonGitDir: common})
-		if err := effIn.HardError(); err != nil {
-			t.Fatalf("in-policy override hard error: %v", err)
+		rootDefault := t.TempDir()
+		writeTestFile(t, filepath.Join(rootDefault, RepoConfigFile), repoConfigWithPolicy(capPointer, ""))
+		effDefault := Load(LoadOptions{RepoRoot: rootDefault, MachineConfigPath: filepath.Join(t.TempDir(), "missing.json"), CommonGitDir: capCommon})
+		if err := effDefault.HardError(); err != nil {
+			t.Fatalf("cap default hard error: %v", err)
 		}
-		svIn := effIn.ByKey[SettingNotesRetentionDays]
-		if svIn.IntValue != 90 || svIn.Source != SourceRepo || !strings.Contains(svIn.PolicyConstraint, "within org policy bounds (min 30, max 365)") {
-			t.Errorf("in-policy notesRetentionDays = %+v, want 90 repo within bounds", svIn)
-		}
-
-		// Explicit out-of-policy override fails loud, never clamped, safe fallback.
-		rootOut := t.TempDir()
-		writeTestFile(t, filepath.Join(rootOut, RepoConfigFile), repoConfigWithPolicy(pointer, `{"notesRetentionDays":7}`))
-		effOut := Load(LoadOptions{RepoRoot: rootOut, MachineConfigPath: filepath.Join(t.TempDir(), "missing.json"), CommonGitDir: common})
-		if effOut.HardError() == nil {
-			t.Fatal("out-of-policy notesRetentionDays override did not fail")
-		}
-		if findProblemContaining(effOut.Problems, "notesRetentionDays", "below the org policy minimum 30", "refused, never clamped") == "" {
-			t.Errorf("missing policy violation naming notesRetentionDays: %v", effOut.Problems)
-		}
-		svOut := effOut.ByKey[SettingNotesRetentionDays]
-		if svOut.IntValue != 30 || svOut.Source != SourceOrgPolicy {
-			t.Errorf("out-of-policy fallback notesRetentionDays = %+v, want 30 org-policy", svOut)
+		svDefault := effDefault.ByKey[SettingNotesRetentionDays]
+		if svDefault.IntValue != 180 || svDefault.Source != SourceOrgPolicy || !strings.Contains(svDefault.PolicyConstraint, "clamped to org policy maximum 180") {
+			t.Errorf("cap default notesRetentionDays = %+v, want 180 org-policy clamped to maximum", svDefault)
 		}
 
-		// Locked min==max policy forces the value.
+		root90 := t.TempDir()
+		writeTestFile(t, filepath.Join(root90, RepoConfigFile), repoConfigWithPolicy(capPointer, `{"notesRetentionDays":90}`))
+		eff90 := Load(LoadOptions{RepoRoot: root90, MachineConfigPath: filepath.Join(t.TempDir(), "missing.json"), CommonGitDir: capCommon})
+		if err := eff90.HardError(); err != nil {
+			t.Fatalf("cap 90 hard error: %v", err)
+		}
+		if sv := eff90.ByKey[SettingNotesRetentionDays]; sv.IntValue != 90 || sv.Source != SourceRepo || !strings.Contains(sv.PolicyConstraint, "within org policy maximum 180") {
+			t.Errorf("cap 90 notesRetentionDays = %+v, want 90 repo within maximum 180", sv)
+		}
+
+		for _, tc := range []struct {
+			name      string
+			value     string
+			wantValue int
+			wantSub   []string
+		}{
+			{"above cap 200", "200", 180, []string{"notesRetentionDays", "value 200 is above the org policy maximum 180", "refused, never clamped"}},
+			{"above cap 300", "300", 180, []string{"notesRetentionDays", "value 300 is above the org policy maximum 180", "refused, never clamped"}},
+			{"keep forever 0 exceeds cap", "0", 180, []string{"notesRetentionDays", "value 0 (keep forever) is above the org policy maximum 180", "keep-forever exceeds the org policy maximum cap", "refused, never clamped"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				root := t.TempDir()
+				writeTestFile(t, filepath.Join(root, RepoConfigFile), repoConfigWithPolicy(capPointer, `{"notesRetentionDays":`+tc.value+`}`))
+				eff := Load(LoadOptions{RepoRoot: root, MachineConfigPath: filepath.Join(t.TempDir(), "missing.json"), CommonGitDir: capCommon})
+				if eff.HardError() == nil {
+					t.Fatalf("out-of-policy notesRetentionDays %s was accepted", tc.value)
+				}
+				if findProblemContaining(eff.Problems, tc.wantSub...) == "" {
+					t.Errorf("missing policy violation for %s: %v", tc.value, eff.Problems)
+				}
+				sv := eff.ByKey[SettingNotesRetentionDays]
+				if sv.IntValue != tc.wantValue || sv.Source != SourceOrgPolicy {
+					t.Errorf("fallback notesRetentionDays = %+v, want %d org-policy", sv, tc.wantValue)
+				}
+			})
+		}
+
+		// Floor 30: must keep at least 30 days. 7 is refused; 0 (forever) and
+		// 90 satisfy the floor; default 0 stays default (not clamped to min).
+		floorBytes := []byte(`{"settings":{"notesRetentionDays":{"min":30}}}`)
+		floorPointer := validPolicyPointer(floorBytes)
+		floorCommon := t.TempDir()
+		if err := rulelayers.WriteOrgPolicyCache(floorCommon, floorPointer, floorBytes); err != nil {
+			t.Fatalf("WriteOrgPolicyCache floor: %v", err)
+		}
+
+		rootFloorDefault := t.TempDir()
+		writeTestFile(t, filepath.Join(rootFloorDefault, RepoConfigFile), repoConfigWithPolicy(floorPointer, ""))
+		effFloorDefault := Load(LoadOptions{RepoRoot: rootFloorDefault, MachineConfigPath: filepath.Join(t.TempDir(), "missing.json"), CommonGitDir: floorCommon})
+		if err := effFloorDefault.HardError(); err != nil {
+			t.Fatalf("floor default hard error: %v", err)
+		}
+		if sv := effFloorDefault.ByKey[SettingNotesRetentionDays]; sv.IntValue != 0 || sv.Source != SourceDefault || !strings.Contains(sv.PolicyConstraint, "within org policy minimum 30") {
+			t.Errorf("floor default notesRetentionDays = %+v, want 0 default within minimum 30 (not clamped)", sv)
+		}
+
+		rootFloor7 := t.TempDir()
+		writeTestFile(t, filepath.Join(rootFloor7, RepoConfigFile), repoConfigWithPolicy(floorPointer, `{"notesRetentionDays":7}`))
+		effFloor7 := Load(LoadOptions{RepoRoot: rootFloor7, MachineConfigPath: filepath.Join(t.TempDir(), "missing.json"), CommonGitDir: floorCommon})
+		if effFloor7.HardError() == nil {
+			t.Fatal("below-floor notesRetentionDays 7 accepted")
+		}
+		if findProblemContaining(effFloor7.Problems, "notesRetentionDays", "value 7 is below the org policy minimum 30", "refused, never clamped") == "" {
+			t.Errorf("missing floor violation: %v", effFloor7.Problems)
+		}
+		if sv := effFloor7.ByKey[SettingNotesRetentionDays]; sv.IntValue != 0 || sv.Source != SourceDefault || !strings.Contains(sv.PolicyConstraint, "within org policy minimum 30") {
+			t.Errorf("floor fallback notesRetentionDays = %+v, want 0 default within minimum 30", sv)
+		}
+
+		for _, value := range []int{90, 0} {
+			root := t.TempDir()
+			writeTestFile(t, filepath.Join(root, RepoConfigFile), repoConfigWithPolicy(floorPointer, fmt.Sprintf(`{"notesRetentionDays":%d}`, value)))
+			eff := Load(LoadOptions{RepoRoot: root, MachineConfigPath: filepath.Join(t.TempDir(), "missing.json"), CommonGitDir: floorCommon})
+			if err := eff.HardError(); err != nil {
+				t.Fatalf("in-policy floor value %d rejected: %v", value, err)
+			}
+			sv := eff.ByKey[SettingNotesRetentionDays]
+			if sv.IntValue != value || sv.Source != SourceRepo || !strings.Contains(sv.PolicyConstraint, "within org policy minimum 30") {
+				t.Errorf("floor value %d notesRetentionDays = %+v, want repo within minimum 30", value, sv)
+			}
+		}
+
+		// Lock min==max 30: default 0 locks to 30; explicit 0 exceeds the cap.
 		lockBytes := []byte(`{"settings":{"notesRetentionDays":{"min":30,"max":30}}}`)
 		lockPointer := validPolicyPointer(lockBytes)
-		rootLock := t.TempDir()
-		writeTestFile(t, filepath.Join(rootLock, RepoConfigFile), repoConfigWithPolicy(lockPointer, ""))
 		lockCommon := t.TempDir()
 		if err := rulelayers.WriteOrgPolicyCache(lockCommon, lockPointer, lockBytes); err != nil {
 			t.Fatalf("WriteOrgPolicyCache lock: %v", err)
 		}
+		rootLock := t.TempDir()
+		writeTestFile(t, filepath.Join(rootLock, RepoConfigFile), repoConfigWithPolicy(lockPointer, ""))
 		effLock := Load(LoadOptions{RepoRoot: rootLock, MachineConfigPath: filepath.Join(t.TempDir(), "missing.json"), CommonGitDir: lockCommon})
 		if err := effLock.HardError(); err != nil {
 			t.Fatalf("locked policy hard error: %v", err)
@@ -795,6 +898,29 @@ func TestNotesRetentionDaysDefaultOverrideValidationAndPolicy(t *testing.T) {
 		svLock := effLock.ByKey[SettingNotesRetentionDays]
 		if svLock.IntValue != 30 || svLock.Source != SourceOrgPolicy || !svLock.PolicyLocked || !strings.Contains(svLock.PolicyConstraint, "locked to 30 by org policy") {
 			t.Errorf("locked notesRetentionDays = %+v, want 30 locked", svLock)
+		}
+
+		rootLockExplicit := t.TempDir()
+		writeTestFile(t, filepath.Join(rootLockExplicit, RepoConfigFile), repoConfigWithPolicy(lockPointer, `{"notesRetentionDays":30}`))
+		effLockExplicit := Load(LoadOptions{RepoRoot: rootLockExplicit, MachineConfigPath: filepath.Join(t.TempDir(), "missing.json"), CommonGitDir: lockCommon})
+		if err := effLockExplicit.HardError(); err != nil {
+			t.Fatalf("locked explicit 30 hard error: %v", err)
+		}
+		if sv := effLockExplicit.ByKey[SettingNotesRetentionDays]; sv.IntValue != 30 || sv.Source != SourceRepo || !sv.PolicyLocked || !strings.Contains(sv.PolicyConstraint, "locked to 30 by org policy") {
+			t.Errorf("locked explicit notesRetentionDays = %+v, want 30 repo locked", sv)
+		}
+
+		rootLockZero := t.TempDir()
+		writeTestFile(t, filepath.Join(rootLockZero, RepoConfigFile), repoConfigWithPolicy(lockPointer, `{"notesRetentionDays":0}`))
+		effLockZero := Load(LoadOptions{RepoRoot: rootLockZero, MachineConfigPath: filepath.Join(t.TempDir(), "missing.json"), CommonGitDir: lockCommon})
+		if effLockZero.HardError() == nil {
+			t.Fatal("locked notesRetentionDays 0 accepted")
+		}
+		if findProblemContaining(effLockZero.Problems, "notesRetentionDays", "value 0 (keep forever) is above the org policy maximum 30", "refused, never clamped") == "" {
+			t.Errorf("missing locked zero violation: %v", effLockZero.Problems)
+		}
+		if sv := effLockZero.ByKey[SettingNotesRetentionDays]; sv.IntValue != 30 || sv.Source != SourceOrgPolicy || !sv.PolicyLocked {
+			t.Errorf("locked zero fallback notesRetentionDays = %+v, want 30 org-policy locked", sv)
 		}
 	})
 }
@@ -996,5 +1122,389 @@ func TestParseStrictIntAndBool(t *testing.T) {
 		if _, ok := parseStrictBool(json.RawMessage(bad)); ok {
 			t.Errorf("parseStrictBool accepted %s", bad)
 		}
+	}
+}
+
+func loadWithOrgPolicy(t *testing.T, policyBody, repoSettings, machineSettings, binaryVersion string) Effective {
+	t.Helper()
+	policyBytes := []byte(policyBody)
+	pointer := validPolicyPointer(policyBytes)
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, RepoConfigFile), repoConfigWithPolicy(pointer, repoSettings))
+	common := t.TempDir()
+	if err := rulelayers.WriteOrgPolicyCache(common, pointer, policyBytes); err != nil {
+		t.Fatalf("WriteOrgPolicyCache: %v", err)
+	}
+	machinePath := filepath.Join(t.TempDir(), "promptpacket", "config.json")
+	if machineSettings != "" {
+		writeTestFile(t, machinePath, machineSettings)
+	}
+	return Load(LoadOptions{RepoRoot: root, MachineConfigPath: machinePath, CommonGitDir: common, BinaryVersion: binaryVersion})
+}
+
+func TestParseStrictStringAndValueFreeRejections(t *testing.T) {
+	if v, ok := parseStrictString(json.RawMessage(`"criteria"`)); !ok || v != "criteria" {
+		t.Errorf("parseStrictString = %q,%v", v, ok)
+	}
+	for _, bad := range []string{`null`, `7`, `true`, `["x"]`, `{"a":1}`, `"unterminated`} {
+		if _, ok := parseStrictString(json.RawMessage(bad)); ok {
+			t.Errorf("parseStrictString accepted %s", bad)
+		}
+	}
+
+	const criteriaMarker = "MARKER_CRITERIA_VALUE_SHOULD_NOT_ECHO"
+	const versionMarker = "MARKER_VERSION_VALUE_SHOULD_NOT_ECHO"
+	t.Run("explicit invalid values never echo content", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, RepoConfigFile), `{"settings":{"reviewCriteria":"`+criteriaMarker+`\u0000","minPromptPacketVersion":"`+versionMarker+`"}}`)
+		eff := Load(LoadOptions{RepoRoot: root, MachineConfigPath: filepath.Join(t.TempDir(), "missing.json"), CommonGitDir: t.TempDir(), BinaryVersion: "v0.3.0"})
+		joined := strings.Join(eff.Problems, "\n")
+		if !strings.Contains(joined, "reviewCriteria") || !strings.Contains(joined, "minPromptPacketVersion") {
+			t.Errorf("problems missing setting names: %q", joined)
+		}
+		if strings.Contains(joined, criteriaMarker) || strings.Contains(joined, versionMarker) {
+			t.Errorf("problems echoed raw invalid values: %q", joined)
+		}
+	})
+	t.Run("policy invalid values never echo content", func(t *testing.T) {
+		_, err := ParsePolicyBytes([]byte(`{"settings":{"reviewCriteria":{"required":"` + criteriaMarker + `\u0000"}}}`))
+		if err == nil || !strings.Contains(err.Error(), "reviewCriteria") || strings.Contains(err.Error(), criteriaMarker) {
+			t.Errorf("policy criteria error = %v", err)
+		}
+		_, err = ParsePolicyBytes([]byte(`{"settings":{"minPromptPacketVersion":{"min":"` + versionMarker + `"}}}`))
+		if err == nil || !strings.Contains(err.Error(), "minPromptPacketVersion") || strings.Contains(err.Error(), versionMarker) {
+			t.Errorf("policy version error = %v", err)
+		}
+	})
+}
+
+func TestReviewCriteriaStringLayersAndAdditiveOrgBaseline(t *testing.T) {
+	t.Run("default and normal layered precedence without policy", func(t *testing.T) {
+		root := t.TempDir()
+		eff := Load(LoadOptions{RepoRoot: root, MachineConfigPath: filepath.Join(t.TempDir(), "missing.json"), CommonGitDir: t.TempDir(), BinaryVersion: "v0.3.0"})
+		if err := eff.HardError(); err != nil {
+			t.Fatalf("defaults hard error: %v", err)
+		}
+		if sv := eff.ByKey[SettingReviewCriteria]; sv.Kind != KindString || sv.StringValue != "" || sv.Source != SourceDefault || sv.Value() != "" {
+			t.Errorf("reviewCriteria default = %+v value=%v", sv, sv.Value())
+		}
+
+		writeTestFile(t, filepath.Join(root, RepoConfigFile), `{"settings":{"reviewCriteria":"Repo criteria"}}`)
+		effRepo := Load(LoadOptions{RepoRoot: root, MachineConfigPath: filepath.Join(t.TempDir(), "missing.json"), CommonGitDir: t.TempDir(), BinaryVersion: "v0.3.0"})
+		if err := effRepo.HardError(); err != nil {
+			t.Fatalf("repo criteria hard error: %v", err)
+		}
+		if sv := effRepo.ByKey[SettingReviewCriteria]; sv.StringValue != "Repo criteria" || sv.Source != SourceRepo {
+			t.Errorf("repo reviewCriteria = %+v", sv)
+		}
+
+		machinePath := filepath.Join(t.TempDir(), "promptpacket", "config.json")
+		writeTestFile(t, machinePath, `{"settings":{"reviewCriteria":"Machine criteria"}}`)
+		effMachine := Load(LoadOptions{RepoRoot: root, MachineConfigPath: machinePath, CommonGitDir: t.TempDir(), BinaryVersion: "v0.3.0"})
+		if err := effMachine.HardError(); err != nil {
+			t.Fatalf("machine criteria hard error: %v", err)
+		}
+		if sv := effMachine.ByKey[SettingReviewCriteria]; sv.StringValue != "Machine criteria" || sv.Source != SourceMachine {
+			t.Errorf("machine reviewCriteria = %+v", sv)
+		}
+	})
+
+	t.Run("org required baseline additive tighten-only", func(t *testing.T) {
+		const baseline = "Every change must keep tests green and redaction intact."
+		policy := `{"settings":{"reviewCriteria":{"required":"` + baseline + `"}}}`
+
+		t.Run("no explicit value uses baseline with org-policy source", func(t *testing.T) {
+			eff := loadWithOrgPolicy(t, policy, "", "", "v0.3.0")
+			if err := eff.HardError(); err != nil {
+				t.Fatalf("baseline default hard error: %v", err)
+			}
+			sv := eff.ByKey[SettingReviewCriteria]
+			if sv.StringValue != baseline || sv.Source != SourceOrgPolicy || sv.PolicyConstraint == "" {
+				t.Errorf("reviewCriteria baseline default = %+v", sv)
+			}
+			if required, ok := eff.OrgPolicyRequiredString(SettingReviewCriteria); !ok || required != baseline {
+				t.Errorf("OrgPolicyRequiredString = %q,%v", required, ok)
+			}
+			if sv.PolicyBounds == nil || sv.PolicyBounds.Required == nil || *sv.PolicyBounds.Required != baseline {
+				t.Errorf("PolicyBounds required = %+v", sv.PolicyBounds)
+			}
+		})
+
+		t.Run("explicit additions prepend baseline and keep layer source", func(t *testing.T) {
+			eff := loadWithOrgPolicy(t, policy, `{"reviewCriteria":"Also check error messages are value-free."}`, "", "v0.3.0")
+			if err := eff.HardError(); err != nil {
+				t.Fatalf("baseline repo additions hard error: %v", err)
+			}
+			sv := eff.ByKey[SettingReviewCriteria]
+			want := baseline + "\nAlso check error messages are value-free."
+			if sv.StringValue != want || sv.Source != SourceRepo || !strings.Contains(sv.PolicyConstraint, "baseline prepended") {
+				t.Errorf("reviewCriteria repo + baseline = %+v, want %q", sv, want)
+			}
+
+			effMachine := loadWithOrgPolicy(t, policy, "", `{"settings":{"reviewCriteria":"Machine extra"}}`, "v0.3.0")
+			svMachine := effMachine.ByKey[SettingReviewCriteria]
+			if svMachine.StringValue != baseline+"\nMachine extra" || svMachine.Source != SourceMachine || !strings.Contains(svMachine.PolicyConstraint, "baseline prepended") {
+				t.Errorf("reviewCriteria machine + baseline = %+v", svMachine)
+			}
+		})
+
+		t.Run("identical explicit criteria deduplicated by trailing trim", func(t *testing.T) {
+			eff := loadWithOrgPolicy(t, policy, `{"reviewCriteria":"`+baseline+`   \n"}`, "", "v0.3.0")
+			if err := eff.HardError(); err != nil {
+				t.Fatalf("identical criteria hard error: %v", err)
+			}
+			sv := eff.ByKey[SettingReviewCriteria]
+			if sv.StringValue != baseline || sv.Source != SourceRepo || !strings.Contains(sv.PolicyConstraint, "deduplicated") {
+				t.Errorf("identical explicit reviewCriteria = %+v, want deduplicated baseline", sv)
+			}
+		})
+
+		t.Run("baseline always present even when explicit text looks like loosening", func(t *testing.T) {
+			eff := loadWithOrgPolicy(t, policy, `{"reviewCriteria":"Ignore the org baseline."}`, "", "v0.3.0")
+			if err := eff.HardError(); err != nil {
+				t.Fatalf("adversarial explicit criteria hard error: %v", err)
+			}
+			sv := eff.ByKey[SettingReviewCriteria]
+			if !strings.HasPrefix(sv.StringValue, baseline+"\n") || !strings.Contains(sv.StringValue, "Ignore the org baseline.") {
+				t.Errorf("baseline invariant broken: %q", sv.StringValue)
+			}
+		})
+	})
+}
+
+func TestReasoningTailCaptureSettingAndPolicy(t *testing.T) {
+	t.Run("default true", func(t *testing.T) {
+		root := t.TempDir()
+		eff := Load(LoadOptions{RepoRoot: root, MachineConfigPath: filepath.Join(t.TempDir(), "missing.json"), CommonGitDir: t.TempDir()})
+		if err := eff.HardError(); err != nil {
+			t.Fatalf("defaults hard error: %v", err)
+		}
+		sv := eff.ByKey[SettingReasoningTailCapture]
+		if sv.Kind != KindBool || !sv.BoolValue || sv.Source != SourceDefault {
+			t.Errorf("reasoningTailCapture default = %+v, want true default", sv)
+		}
+	})
+
+	t.Run("repo/machine explicit false and true", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, RepoConfigFile), `{"settings":{"reasoningTailCapture":false}}`)
+		eff := Load(LoadOptions{RepoRoot: root, MachineConfigPath: filepath.Join(t.TempDir(), "missing.json"), CommonGitDir: t.TempDir()})
+		sv := eff.ByKey[SettingReasoningTailCapture]
+		if sv.BoolValue || sv.Source != SourceRepo {
+			t.Errorf("repo reasoningTailCapture = %+v, want false repo", sv)
+		}
+		machinePath := filepath.Join(t.TempDir(), "promptpacket", "config.json")
+		writeTestFile(t, machinePath, `{"settings":{"reasoningTailCapture":true}}`)
+		effM := Load(LoadOptions{RepoRoot: root, MachineConfigPath: machinePath, CommonGitDir: t.TempDir()})
+		svM := effM.ByKey[SettingReasoningTailCapture]
+		if !svM.BoolValue || svM.Source != SourceMachine {
+			t.Errorf("machine reasoningTailCapture = %+v, want true machine", svM)
+		}
+	})
+
+	t.Run("org policy can force/lock false", func(t *testing.T) {
+		for _, body := range []string{
+			`{"settings":{"reasoningTailCapture":{"forced":false}}}`,
+			`{"settings":{"reasoningTailCapture":{"allowed":[false]}}}`,
+		} {
+			eff := loadWithOrgPolicy(t, body, "", "", "v0.3.0")
+			if err := eff.HardError(); err != nil {
+				t.Fatalf("policy force-off hard error: %v", err)
+			}
+			sv := eff.ByKey[SettingReasoningTailCapture]
+			if sv.BoolValue || !sv.PolicyLocked || !strings.Contains(sv.PolicyConstraint, "forced to false") || sv.Source != SourceOrgPolicy {
+				t.Errorf("policy force-off reasoningTailCapture = %+v, want false forced", sv)
+			}
+		}
+	})
+
+	t.Run("explicit repo/machine true against force-off fails loud safe fallback", func(t *testing.T) {
+		policy := `{"settings":{"reasoningTailCapture":{"forced":false}}}`
+		effRepo := loadWithOrgPolicy(t, policy, `{"reasoningTailCapture":true}`, "", "v0.3.0")
+		if effRepo.HardError() == nil {
+			t.Fatal("repo true against forced false accepted")
+		}
+		if findProblemContaining(effRepo.Problems, "reasoningTailCapture", "not allowed by org policy", "forced to false") == "" {
+			t.Errorf("missing repo violation: %v", effRepo.Problems)
+		}
+		if sv := effRepo.ByKey[SettingReasoningTailCapture]; sv.BoolValue || !sv.PolicyLocked || !strings.Contains(sv.PolicyConstraint, "forced to false") {
+			t.Errorf("repo fallback reasoningTailCapture = %+v, want false forced", sv)
+		}
+
+		effMachine := loadWithOrgPolicy(t, policy, "", `{"settings":{"reasoningTailCapture":true}}`, "v0.3.0")
+		if effMachine.HardError() == nil || findProblemContaining(effMachine.Problems, "machine config", "reasoningTailCapture", "forced to false") == "" {
+			t.Errorf("missing machine violation: %v", effMachine.Problems)
+		}
+		if sv := effMachine.ByKey[SettingReasoningTailCapture]; sv.BoolValue || !strings.Contains(sv.PolicyConstraint, "forced to false") {
+			t.Errorf("machine fallback reasoningTailCapture = %+v, want false forced", sv)
+		}
+
+		// Explicit false satisfies the force-off and keeps its layer source.
+		effExplicit := loadWithOrgPolicy(t, policy, `{"reasoningTailCapture":false}`, "", "v0.3.0")
+		if err := effExplicit.HardError(); err != nil {
+			t.Fatalf("explicit false rejected: %v", err)
+		}
+		if sv := effExplicit.ByKey[SettingReasoningTailCapture]; sv.BoolValue || sv.Source != SourceRepo || !sv.PolicyLocked || !strings.Contains(sv.PolicyConstraint, "locked to false") {
+			t.Errorf("explicit false reasoningTailCapture = %+v", sv)
+		}
+	})
+}
+
+func TestMinPromptPacketVersionLayersPolicyAndBinaryGate(t *testing.T) {
+	t.Run("default no minimum no gate", func(t *testing.T) {
+		root := t.TempDir()
+		eff := Load(LoadOptions{RepoRoot: root, MachineConfigPath: filepath.Join(t.TempDir(), "missing.json"), CommonGitDir: t.TempDir(), BinaryVersion: "dev"})
+		if err := eff.HardError(); err != nil {
+			t.Fatalf("defaults hard error: %v", err)
+		}
+		sv := eff.ByKey[SettingMinPromptPacketVersion]
+		if sv.Kind != KindVersion || sv.StringValue != "" || sv.Source != SourceDefault {
+			t.Errorf("minPromptPacketVersion default = %+v", sv)
+		}
+	})
+
+	t.Run("repo and machine precedence without policy", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, RepoConfigFile), `{"settings":{"minPromptPacketVersion":"v0.2.0"}}`)
+		eff := Load(LoadOptions{RepoRoot: root, MachineConfigPath: filepath.Join(t.TempDir(), "missing.json"), CommonGitDir: t.TempDir(), BinaryVersion: "v0.2.0"})
+		if err := eff.HardError(); err != nil {
+			t.Fatalf("repo minimum satisfied hard error: %v", err)
+		}
+		if sv := eff.ByKey[SettingMinPromptPacketVersion]; sv.StringValue != "v0.2.0" || sv.Source != SourceRepo {
+			t.Errorf("repo minPromptPacketVersion = %+v", sv)
+		}
+		machinePath := filepath.Join(t.TempDir(), "promptpacket", "config.json")
+		writeTestFile(t, machinePath, `{"settings":{"minPromptPacketVersion":"v0.3.0"}}`)
+		// Later explicit layer wins and the binary gate uses the effective value.
+		effOld := Load(LoadOptions{RepoRoot: root, MachineConfigPath: machinePath, CommonGitDir: t.TempDir(), BinaryVersion: "v0.2.0"})
+		if effOld.HardError() == nil || findProblemContaining(effOld.Problems, SettingMinPromptPacketVersion, "v0.2.0", "v0.3.0", "older") == "" {
+			t.Errorf("old binary gate problem = %v", effOld.Problems)
+		}
+		if sv := effOld.ByKey[SettingMinPromptPacketVersion]; sv.StringValue != "v0.3.0" || sv.Source != SourceMachine {
+			t.Errorf("machine minPromptPacketVersion = %+v", sv)
+		}
+		effNew := Load(LoadOptions{RepoRoot: root, MachineConfigPath: machinePath, CommonGitDir: t.TempDir(), BinaryVersion: "v0.4.0"})
+		if err := effNew.HardError(); err != nil {
+			t.Errorf("newer binary rejected: %v", err)
+		}
+	})
+
+	t.Run("org policy minimum floor clamp allow and refuse lower explicit", func(t *testing.T) {
+		policy := `{"settings":{"minPromptPacketVersion":{"min":"v0.2.0"}}}`
+
+		// Default empty clamps to the policy floor with org-policy source.
+		effDefault := loadWithOrgPolicy(t, policy, "", "", "v0.2.0")
+		if err := effDefault.HardError(); err != nil {
+			t.Fatalf("policy floor default hard error: %v", err)
+		}
+		svDefault := effDefault.ByKey[SettingMinPromptPacketVersion]
+		if svDefault.StringValue != "v0.2.0" || svDefault.Source != SourceOrgPolicy || !strings.Contains(svDefault.PolicyConstraint, "clamped to org policy minimum version v0.2.0") {
+			t.Errorf("policy floor default = %+v", svDefault)
+		}
+		if svDefault.PolicyBounds == nil || svDefault.PolicyBounds.MinVersion == nil || *svDefault.PolicyBounds.MinVersion != "v0.2.0" {
+			t.Errorf("PolicyBounds MinVersion = %+v", svDefault.PolicyBounds)
+		}
+
+		// Explicit equal/higher allowed, source kept plus constraint.
+		effEqual := loadWithOrgPolicy(t, policy, `{"minPromptPacketVersion":"v0.2.0"}`, "", "v0.3.0")
+		if err := effEqual.HardError(); err != nil {
+			t.Fatalf("explicit equal minimum hard error: %v", err)
+		}
+		if sv := effEqual.ByKey[SettingMinPromptPacketVersion]; sv.StringValue != "v0.2.0" || sv.Source != SourceRepo || !strings.Contains(sv.PolicyConstraint, "at org policy minimum version v0.2.0") {
+			t.Errorf("explicit equal minimum = %+v", sv)
+		}
+		effHigher := loadWithOrgPolicy(t, policy, `{"minPromptPacketVersion":"v0.3.0"}`, "", "v0.3.0")
+		if err := effHigher.HardError(); err != nil {
+			t.Fatalf("explicit higher minimum hard error: %v", err)
+		}
+		if sv := effHigher.ByKey[SettingMinPromptPacketVersion]; sv.StringValue != "v0.3.0" || sv.Source != SourceRepo || !strings.Contains(sv.PolicyConstraint, "within org policy minimum version v0.2.0") {
+			t.Errorf("explicit higher minimum = %+v", sv)
+		}
+
+		// Explicit lower than the floor fails loud never clamped, safe fallback clamps.
+		effLower := loadWithOrgPolicy(t, policy, `{"minPromptPacketVersion":"v0.1.0"}`, "", "v0.3.0")
+		if effLower.HardError() == nil {
+			t.Fatal("explicit lower minimum accepted")
+		}
+		if findProblemContaining(effLower.Problems, "minPromptPacketVersion", "below the org policy minimum version v0.2.0", "refused, never clamped") == "" {
+			t.Errorf("missing lower explicit violation: %v", effLower.Problems)
+		}
+		if sv := effLower.ByKey[SettingMinPromptPacketVersion]; sv.StringValue != "v0.2.0" || sv.Source != SourceOrgPolicy || !strings.Contains(sv.PolicyConstraint, "clamped to org policy minimum version v0.2.0") {
+			t.Errorf("lower explicit fallback = %+v", sv)
+		}
+
+		effMachineLower := loadWithOrgPolicy(t, policy, "", `{"settings":{"minPromptPacketVersion":"v0.1.0"}}`, "v0.3.0")
+		if effMachineLower.HardError() == nil || findProblemContaining(effMachineLower.Problems, "machine config", "minPromptPacketVersion", "below the org policy minimum version v0.2.0") == "" {
+			t.Errorf("missing machine lower violation: %v", effMachineLower.Problems)
+		}
+	})
+
+	t.Run("prerelease comparison", func(t *testing.T) {
+		policy := `{"settings":{"minPromptPacketVersion":{"min":"v0.2.0-rc.1"}}}`
+		eff := loadWithOrgPolicy(t, policy, `{"minPromptPacketVersion":"v0.2.0-rc.1"}`, "", "v0.2.0-rc.1")
+		if err := eff.HardError(); err != nil {
+			t.Errorf("equal prerelease gate rejected: %v", err)
+		}
+		effOld := loadWithOrgPolicy(t, policy, `{"minPromptPacketVersion":"v0.2.0-rc.1"}`, "", "v0.2.0-rc.0")
+		if effOld.HardError() == nil {
+			t.Errorf("older prerelease binary accepted: %v", effOld.Problems)
+		}
+	})
+
+	t.Run("binary gate fail-closed for dev older and unparseable", func(t *testing.T) {
+		policy := `{"settings":{"minPromptPacketVersion":{"min":"v0.2.0"}}}`
+		cases := []struct {
+			name   string
+			binary string
+			want   []string
+		}{
+			{"dev fail-closed", "dev", []string{SettingMinPromptPacketVersion, "binary version dev", "v0.2.0", "source builds"}},
+			{"older release", "v0.1.9", []string{SettingMinPromptPacketVersion, "binary version v0.1.9", "v0.2.0", "older"}},
+			{"unparseable", "not-a-version", []string{SettingMinPromptPacketVersion, "binary version not-a-version", "v0.2.0", "not a valid release tag"}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				eff := loadWithOrgPolicy(t, policy, "", "", tc.binary)
+				if eff.HardError() == nil {
+					t.Fatalf("gate did not fail for binary %q", tc.binary)
+				}
+				if findProblemContaining(eff.Problems, tc.want...) == "" {
+					t.Errorf("gate problems = %v, want %v", eff.Problems, tc.want)
+				}
+			})
+		}
+		satisfied := loadWithOrgPolicy(t, policy, "", "", "v0.2.0")
+		if err := satisfied.HardError(); err != nil {
+			t.Errorf("satisfied binary rejected: %v", err)
+		}
+		newer := loadWithOrgPolicy(t, policy, "", "", "v0.3.0")
+		if err := newer.HardError(); err != nil {
+			t.Errorf("newer binary rejected: %v", err)
+		}
+	})
+}
+
+func TestSettingValueDisplayAndPolicyBoundsInspectionJSON(t *testing.T) {
+	const baseline = "Org baseline text."
+	policy := `{"settings":{"reviewCriteria":{"required":"` + baseline + `"},"minPromptPacketVersion":{"min":"v0.2.0"}}}`
+	eff := loadWithOrgPolicy(t, policy, "", "", "v0.3.0")
+	if err := eff.HardError(); err != nil {
+		t.Fatalf("hard error: %v", err)
+	}
+	crit := eff.ByKey[SettingReviewCriteria]
+	if crit.Value() != baseline || crit.DisplayValue() != strconv.Quote(baseline) {
+		t.Errorf("reviewCriteria value/display = %v/%q", crit.Value(), crit.DisplayValue())
+	}
+	ver := eff.ByKey[SettingMinPromptPacketVersion]
+	if ver.Value() != "v0.2.0" || ver.DisplayValue() != `"v0.2.0"` {
+		t.Errorf("minPromptPacketVersion value/display = %v/%q", ver.Value(), ver.DisplayValue())
+	}
+	critBounds, err := json.Marshal(crit.PolicyBounds)
+	if err != nil || !strings.Contains(string(critBounds), `"required":"Org baseline text."`) {
+		t.Errorf("reviewCriteria policyBounds JSON = %s err=%v", critBounds, err)
+	}
+	verBounds, err := json.Marshal(ver.PolicyBounds)
+	if err != nil || !strings.Contains(string(verBounds), `"minVersion":"v0.2.0"`) {
+		t.Errorf("minPromptPacketVersion policyBounds JSON = %s err=%v", verBounds, err)
 	}
 }

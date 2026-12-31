@@ -1,6 +1,6 @@
 # ADR 0009: Product versioning and release process
 
-Status: Accepted (2026-12-28); amended (2026-12-29)
+Status: Accepted (2026-12-28); amended (2026-12-29); amended (2026-12-31)
 
 ## Context
 
@@ -261,3 +261,31 @@ first live release were implemented in #47/#48/#49 with `v0.1.0` published
 - Evidence: issue #79; [skills.md](../skills.md); `internal/skill/skill.go`;
   [ADR 0006](0006-advisory-review-model-and-skill-pipeline-split.md)
   2026-12-29 amendment.
+
+### 2026-12-31 — minimum PromptPacket version floor gate (issue #65)
+
+- **New version-kind setting `minPromptPacketVersion`** (default empty = no
+  minimum; layers default, repo, machine, org-policy; strict release tag
+  `vMAJOR.MINOR.PATCH[-PRERELEASE]` validated by `internal/version`; org policy
+  floor `{"min":"vX.Y.Z[-pre]"}`, unknown keys rejected value-free; explicit
+  repo/machine values below the floor fail loud naming the setting and org
+  policy minimum version, never clamped; empty default clamps to `min` with
+  source `org-policy`). It lets an organization stop an old binary with weaker
+  redaction from quietly running.
+- **Gate behavior:** `config.Load` compares the running binary version
+  (`LoadOptions.BinaryVersion` test seam, default `version.Version`) with the
+  effective minimum; an older binary, an unparseable version, or the source
+  build `dev` (fail-closed limitation: releases stamp the tag via `-ldflags`)
+  appends a hard configuration problem naming the setting, binary version and
+  required minimum. Strict surfaces fail loud (`config`, `init`, `capture`,
+  `backfill`, full `review-table` exit 1; `doctor` configuration check reports
+  broken); commit-path hooks include the problem in HookWarnings, warn loudly
+  and still exit 0 so commits never block (warn-only commit contract).
+- **Old pre-feature binaries:** a binary that predates this setting/kind rejects
+  the unknown policy setting or rule kind and emits the loud
+  `ORG POLICY IS NOT IN FORCE` banner rather than silently applying policy
+  (existing unknown-policy behavior/tests retained).
+- Evidence: issue #65; [configuration.md](../configuration.md);
+  [ADR 0007](0007-layered-configuration-and-org-policy.md) 2026-12-31 amendment;
+  `internal/config`, `internal/version`, `internal/cli`, `internal/setup`,
+  `internal/transport`.

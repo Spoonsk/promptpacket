@@ -143,6 +143,10 @@ type Options struct {
 	// ReasoningTailLength is the effective reasoningTailLength setting
 	// (redact-then-truncate; <= 0 keeps the whole redacted text).
 	ReasoningTailLength int
+	// OmitReasoningTail, when true, omits the optional reasoning tail entirely
+	// (no reasoning redaction/truncation). Zero value keeps existing capture
+	// behavior; hooks/CLI set it from the reasoningTailCapture setting.
+	OmitReasoningTail bool
 	// OrchestratorMatcher is the effective opt-in matcher for direct-child
 	// orchestrator prompts (ADR 0016): setting enabled plus committed repo rules
 	// plus local per-clone exact-session rules. The zero value keeps the

@@ -3,10 +3,13 @@ package config
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/Spoonsk/promptpacket/internal/orchestrator"
 	"github.com/Spoonsk/promptpacket/internal/rulelayers"
+	"github.com/Spoonsk/promptpacket/internal/version"
 )
 
 // PolicyStatus reports the committed orgPolicy pointer and its per-clone cache
@@ -25,10 +28,12 @@ type PolicyStatus struct {
 
 // PolicyBounds is the structured view of an org policy rule for inspection.
 type PolicyBounds struct {
-	Min     *int   `json:"min,omitempty"`
-	Max     *int   `json:"max,omitempty"`
-	Allowed []bool `json:"allowed,omitempty"`
-	Locked  bool   `json:"locked,omitempty"`
+	Min        *int    `json:"min,omitempty"`
+	Max        *int    `json:"max,omitempty"`
+	Allowed    []bool  `json:"allowed,omitempty"`
+	Locked     bool    `json:"locked,omitempty"`
+	Required   *string `json:"required,omitempty"`
+	MinVersion *string `json:"minVersion,omitempty"`
 }
 
 // SettingValue is one effective setting: its value, the layer that set it
@@ -40,18 +45,37 @@ type SettingValue struct {
 	Kind             Kind          `json:"type"`
 	IntValue         int           `json:"-"`
 	BoolValue        bool          `json:"-"`
+	StringValue      string        `json:"-"`
 	Source           string        `json:"source"`
 	PolicyConstraint string        `json:"policyConstraint,omitempty"`
 	PolicyLocked     bool          `json:"policyLocked,omitempty"`
 	PolicyBounds     *PolicyBounds `json:"policyBounds,omitempty"`
 }
 
-// Value returns the setting value as an int or bool for JSON output.
+// Value returns the setting value as an int, bool or string for JSON output.
 func (s SettingValue) Value() any {
-	if s.Kind == KindBool {
+	switch s.Kind {
+	case KindBool:
 		return s.BoolValue
+	case KindInt:
+		return s.IntValue
+	default:
+		return s.StringValue
 	}
-	return s.IntValue
+}
+
+// DisplayValue renders the effective value for plain-language inspection
+// (promptpacket config / doctor). String and version values are quoted so
+// multi-line criteria text cannot break the line-oriented output.
+func (s SettingValue) DisplayValue() string {
+	switch s.Kind {
+	case KindInt:
+		return strconv.Itoa(s.IntValue)
+	case KindBool:
+		return strconv.FormatBool(s.BoolValue)
+	default:
+		return strconv.Quote(s.StringValue)
+	}
 }
 
 // Effective is the resolved configuration for one repository/worktree/machine.
@@ -83,12 +107,15 @@ type Effective struct {
 // LoadOptions locates the configuration layers. RepoRoot and CommonGitDir may
 // be empty in pure unit tests (repo layer skipped / no org policy cache read).
 // MachineConfigPath overrides the OS user config path for tests; production
-// leaves it empty.
+// leaves it empty. BinaryVersion overrides the binary version used for the
+// minPromptPacketVersion gate (test seam; production leaves it empty to use
+// version.Version).
 type LoadOptions struct {
 	RepoRoot            string
 	CommonGitDir        string
 	MachineConfigPath   string
 	ReviewSkillOverride *bool
+	BinaryVersion       string
 }
 
 // Load resolves the effective configuration from the built-in defaults,
@@ -195,39 +222,27 @@ func Load(opts LoadOptions) Effective {
 		sv := SettingValue{Key: def.Key, Kind: def.Kind}
 		var baseInt int
 		var baseBool bool
+		var baseString string
 		source := SourceDefault
-		if def.Kind == KindInt {
+		switch def.Kind {
+		case KindInt:
 			baseInt = def.DefaultInt
-		} else {
+		case KindBool:
 			baseBool = def.DefaultBool
+		case KindString, KindVersion:
+			baseString = def.DefaultString
 		}
 
 		if !invalidAny {
 			switch {
 			case machHas:
-				if def.Kind == KindInt {
-					if v, ok := machVal.asInt(); ok {
-						baseInt = v
-						source = SourceMachine
-					} else {
-						invalidAny = true
-					}
-				} else if v, ok := machVal.asBool(); ok {
-					baseBool = v
+				if assignLayerValue(def, machVal, &baseInt, &baseBool, &baseString) {
 					source = SourceMachine
 				} else {
 					invalidAny = true
 				}
 			case repoHas:
-				if def.Kind == KindInt {
-					if v, ok := repoVal.asInt(); ok {
-						baseInt = v
-						source = SourceRepo
-					} else {
-						invalidAny = true
-					}
-				} else if v, ok := repoVal.asBool(); ok {
-					baseBool = v
+				if assignLayerValue(def, repoVal, &baseInt, &baseBool, &baseString) {
 					source = SourceRepo
 				} else {
 					invalidAny = true
@@ -236,10 +251,13 @@ func Load(opts LoadOptions) Effective {
 		}
 		if invalidAny {
 			source = SourceDefault
-			if def.Kind == KindInt {
+			switch def.Kind {
+			case KindInt:
 				baseInt = def.DefaultInt
-			} else {
+			case KindBool:
 				baseBool = def.DefaultBool
+			case KindString, KindVersion:
+				baseString = def.DefaultString
 			}
 		}
 
@@ -248,6 +266,10 @@ func Load(opts LoadOptions) Effective {
 				bounds := &PolicyBounds{}
 				switch def.Kind {
 				case KindInt:
+					if def.Key == SettingNotesRetentionDays {
+						applyNotesRetentionPolicy(rule, bounds, &baseInt, &source, &sv)
+						break
+					}
 					if rule.HasMin {
 						min := rule.Min
 						bounds.Min = &min
@@ -298,21 +320,168 @@ func Load(opts LoadOptions) Effective {
 							sv.PolicyConstraint = fmt.Sprintf("locked to %t by org policy", forced)
 						}
 					}
+				case KindString:
+					required := rule.Required
+					bounds.Required = &required
+					if source == SourceRepo || source == SourceMachine {
+						// Explicit lower-layer criteria may add text but can never
+						// remove the org baseline. Trim trailing whitespace only for
+						// the duplicate comparison; content is preserved.
+						if strings.TrimRightFunc(baseString, unicode.IsSpace) == strings.TrimRightFunc(required, unicode.IsSpace) {
+							baseString = required
+							sv.PolicyConstraint = "org policy required baseline included (matching explicit criteria deduplicated)"
+						} else {
+							baseString = required + "\n" + baseString
+							sv.PolicyConstraint = "org policy required baseline prepended"
+						}
+					} else {
+						baseString = required
+						source = SourceOrgPolicy
+						sv.PolicyConstraint = "required org policy criteria baseline"
+					}
+				case KindVersion:
+					minimum := rule.MinVersion
+					bounds.MinVersion = &minimum
+					if source == SourceRepo || source == SourceMachine {
+						if cmp, err := version.CompareReleaseTags(baseString, minimum); err == nil && cmp >= 0 {
+							if cmp == 0 {
+								sv.PolicyConstraint = fmt.Sprintf("at org policy minimum version %s", minimum)
+							} else {
+								sv.PolicyConstraint = fmt.Sprintf("within org policy minimum version %s", minimum)
+							}
+						} else {
+							baseString = minimum
+							source = SourceOrgPolicy
+							sv.PolicyConstraint = fmt.Sprintf("clamped to org policy minimum version %s", minimum)
+						}
+					} else {
+						baseString = minimum
+						source = SourceOrgPolicy
+						sv.PolicyConstraint = fmt.Sprintf("clamped to org policy minimum version %s", minimum)
+					}
 				}
 				sv.PolicyBounds = bounds
 			}
 		}
 
-		if def.Kind == KindInt {
+		switch def.Kind {
+		case KindInt:
 			sv.IntValue = baseInt
-		} else {
+		case KindBool:
 			sv.BoolValue = baseBool
+		case KindString, KindVersion:
+			sv.StringValue = baseString
 		}
 		sv.Source = source
 		eff.Settings = append(eff.Settings, sv)
 		eff.ByKey[def.Key] = sv
 	}
+
+	// Minimum PromptPacket version gate: when the effective minimum is set, the
+	// running binary must be a release tag at or above it. Source builds report
+	// "dev" and are fail-closed; an unparseable version is fail-closed too. The
+	// problem flows through HardError (config/init/capture/backfill/doctor fail)
+	// and HookWarnings (hooks warn but still exit 0).
+	if minVersion := eff.ByKey[SettingMinPromptPacketVersion].StringValue; minVersion != "" {
+		binaryVersion := opts.BinaryVersion
+		if binaryVersion == "" {
+			binaryVersion = version.Version
+		}
+		if reason := binaryVersionGateReason(binaryVersion, minVersion); reason != "" {
+			eff.Problems = append(eff.Problems, fmt.Sprintf("setting %q: binary version %s does not satisfy the required minimum version %s (%s)", SettingMinPromptPacketVersion, binaryVersion, minVersion, reason))
+		}
+	}
 	return eff
+}
+
+func assignLayerValue(def SettingDef, v layerValue, baseInt *int, baseBool *bool, baseString *string) bool {
+	switch def.Kind {
+	case KindInt:
+		n, ok := v.asInt()
+		if !ok {
+			return false
+		}
+		*baseInt = n
+		return true
+	case KindBool:
+		b, ok := v.asBool()
+		if !ok {
+			return false
+		}
+		*baseBool = b
+		return true
+	case KindString, KindVersion:
+		s, ok := v.asString()
+		if !ok {
+			return false
+		}
+		*baseString = s
+		return true
+	default:
+		return false
+	}
+}
+
+// applyNotesRetentionPolicy applies notesRetentionDays keep-forever-aware
+// policy bounds: 0 = keep forever sits above any finite max cap (cap = delete
+// after no more than N days) and satisfies any min floor (floor = keep at
+// least N days). The built-in default 0 therefore tightens to the cap when a
+// max bound exists (source org-policy) but stays the default under a min-only
+// floor.
+func applyNotesRetentionPolicy(rule PolicyRule, bounds *PolicyBounds, baseInt *int, source *string, sv *SettingValue) {
+	if rule.HasMin {
+		min := rule.Min
+		bounds.Min = &min
+	}
+	if rule.HasMax {
+		max := rule.Max
+		bounds.Max = &max
+	}
+	locked := rule.HasMin && rule.HasMax && rule.Min == rule.Max
+	bounds.Locked = locked
+	switch {
+	case locked:
+		sv.PolicyLocked = true
+		sv.PolicyConstraint = fmt.Sprintf("locked to %d by org policy", rule.Min)
+		if *baseInt != rule.Min {
+			*baseInt = rule.Min
+			*source = SourceOrgPolicy
+		}
+	case rule.HasMax && *baseInt == 0 && rule.Max > 0:
+		// Built-in keep-forever default is above a finite cap: tighten to the cap.
+		*baseInt = rule.Max
+		*source = SourceOrgPolicy
+		sv.PolicyConstraint = fmt.Sprintf("clamped to org policy maximum %d", rule.Max)
+	case rule.HasMax && *baseInt > rule.Max:
+		*baseInt = rule.Max
+		*source = SourceOrgPolicy
+		sv.PolicyConstraint = fmt.Sprintf("clamped to org policy maximum %d", rule.Max)
+	case rule.HasMin && *baseInt > 0 && *baseInt < rule.Min:
+		*baseInt = rule.Min
+		*source = SourceOrgPolicy
+		sv.PolicyConstraint = fmt.Sprintf("clamped to org policy minimum %d", rule.Min)
+	default:
+		sv.PolicyConstraint = boundsDescription(rule)
+	}
+}
+
+// binaryVersionGateReason returns a value-free reason when binaryVersion does
+// not satisfy the required minimum release-tag version (empty when satisfied).
+func binaryVersionGateReason(binaryVersion, minVersion string) string {
+	if binaryVersion == "dev" {
+		return "source builds report dev and cannot satisfy a minimum version; build/release with -ldflags to stamp the release tag"
+	}
+	if _, err := version.ParseReleaseTag(binaryVersion); err != nil {
+		return "binary version is not a valid release tag"
+	}
+	cmp, err := version.CompareReleaseTags(binaryVersion, minVersion)
+	if err != nil {
+		return "binary version could not be compared with the required minimum version"
+	}
+	if cmp < 0 {
+		return "binary is older than the minimum; upgrade PromptPacket"
+	}
+	return ""
 }
 
 func boundsDescription(rule PolicyRule) string {
@@ -338,6 +507,9 @@ func policyViolation(def SettingDef, v layerValue, policy *Policy) string {
 		n, ok := v.asInt()
 		if !ok {
 			return "value must be an integer"
+		}
+		if def.Key == SettingNotesRetentionDays {
+			return notesRetentionPolicyViolation(rule, n)
 		}
 		if rule.HasMin && rule.HasMax && rule.Min == rule.Max {
 			if n != rule.Min {
@@ -366,6 +538,44 @@ func policyViolation(def SettingDef, v layerValue, policy *Policy) string {
 			}
 			return fmt.Sprintf("value %t is not allowed by org policy", b)
 		}
+	case KindString:
+		// String settings are tighten-only additive: the org required baseline
+		// is always included, so an explicit lower-layer value can never loosen
+		// or violate the policy.
+		if _, ok := v.asString(); !ok {
+			return "value must be a string"
+		}
+	case KindVersion:
+		s, ok := v.asString()
+		if !ok {
+			return "value must be a string"
+		}
+		cmp, err := version.CompareReleaseTags(s, rule.MinVersion)
+		if err != nil {
+			return "value must be a strict release tag vMAJOR.MINOR.PATCH[-PRERELEASE]"
+		}
+		if cmp < 0 {
+			return fmt.Sprintf("value is below the org policy minimum version %s (explicit out-of-policy overrides are refused, never clamped)", rule.MinVersion)
+		}
+	}
+	return ""
+}
+
+// notesRetentionPolicyViolation applies keep-forever-aware retention bounds:
+// explicit 0 (keep forever) is above any finite max cap (Max > 0) and satisfies
+// any min floor; positive values are compared arithmetically.
+func notesRetentionPolicyViolation(rule PolicyRule, n int) string {
+	if n == 0 {
+		if rule.HasMax && rule.Max > 0 {
+			return fmt.Sprintf("value 0 (keep forever) is above the org policy maximum %d (keep-forever exceeds the org policy maximum cap; explicit out-of-policy overrides are refused, never clamped)", rule.Max)
+		}
+		return ""
+	}
+	if rule.HasMin && n < rule.Min {
+		return fmt.Sprintf("value %d is below the org policy minimum %d (explicit out-of-policy overrides are refused, never clamped)", n, rule.Min)
+	}
+	if rule.HasMax && n > rule.Max {
+		return fmt.Sprintf("value %d is above the org policy maximum %d (explicit out-of-policy overrides are refused, never clamped)", n, rule.Max)
 	}
 	return ""
 }
@@ -380,10 +590,13 @@ func resolveDefaultsOnly() Effective {
 	eff := Effective{ByKey: map[string]SettingValue{}}
 	for _, def := range settingDefs {
 		sv := SettingValue{Key: def.Key, Kind: def.Kind, Source: SourceDefault}
-		if def.Kind == KindInt {
+		switch def.Kind {
+		case KindInt:
 			sv.IntValue = def.DefaultInt
-		} else {
+		case KindBool:
 			sv.BoolValue = def.DefaultBool
+		case KindString, KindVersion:
+			sv.StringValue = def.DefaultString
 		}
 		eff.Settings = append(eff.Settings, sv)
 		eff.ByKey[def.Key] = sv
@@ -407,6 +620,29 @@ func (e Effective) Bool(key string) bool {
 		return false
 	}
 	return sv.BoolValue
+}
+
+// String returns the effective string/version value for key (empty when
+// unknown).
+func (e Effective) String(key string) string {
+	sv, ok := e.ByKey[key]
+	if !ok {
+		return ""
+	}
+	if sv.Kind != KindString && sv.Kind != KindVersion {
+		return ""
+	}
+	return sv.StringValue
+}
+
+// OrgPolicyRequiredString returns the additive org policy required baseline for
+// a string setting when an in-force policy rule sets one.
+func (e Effective) OrgPolicyRequiredString(key string) (string, bool) {
+	sv, ok := e.ByKey[key]
+	if !ok || sv.PolicyBounds == nil || sv.PolicyBounds.Required == nil {
+		return "", false
+	}
+	return *sv.PolicyBounds.Required, true
 }
 
 // PolicyAdjustedBool returns candidate adjusted only when an in-force org

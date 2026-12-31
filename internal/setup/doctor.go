@@ -1144,11 +1144,7 @@ func doctorConfigCheck(base doctorBase) DoctorCheck {
 	chk.Details = append(chk.Details, fmt.Sprintf("repo config: %s (%s)", eff.RepoPath, doctorPresenceLabel(eff.RepoExists)))
 	chk.Details = append(chk.Details, fmt.Sprintf("machine config: %s (%s)", eff.MachinePath, doctorPresenceLabel(eff.MachineExists)))
 	for _, sv := range eff.Settings {
-		value := fmt.Sprintf("%d", sv.IntValue)
-		if sv.Kind == config.KindBool {
-			value = fmt.Sprintf("%t", sv.BoolValue)
-		}
-		line := fmt.Sprintf("effective setting: %s = %s (source: %s", sv.Key, value, sv.Source)
+		line := fmt.Sprintf("effective setting: %s = %s (source: %s", sv.Key, sv.DisplayValue(), sv.Source)
 		if sv.PolicyConstraint != "" {
 			line += "; org policy: " + sv.PolicyConstraint
 		}

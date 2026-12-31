@@ -926,3 +926,71 @@ func TestRunSkewedCommitterDatesAreSortedChronologicallyWithWarning(t *testing.T
 		t.Errorf("missing chronological-sort warning: %q", joined)
 	}
 }
+
+func TestRunBackfillOmitReasoningTailSetting(t *testing.T) {
+	secret := "sk-REASONINGomitSyntheticSecret123456"
+	makeProvider := func(base time.Time) fixedProvider {
+		return fixedProvider{sessions: []capture.CapturedSession{{
+			Source: capture.SourceCopilot, ConversationID: "session-omit", Direct: true,
+			Prompts: []capture.PromptRecord{{
+				Source: capture.SourceCopilot, ConversationID: "session-omit", EntryID: "turn-0", Sequence: 1,
+				Timestamp: base.Add(10 * time.Second), Prompt: "Prompt with reasoning omitted", Model: "gpt-6-luna",
+				Reasoning: "lead reasoning " + secret + " final reasoning tail marker", PromptOrigin: capture.PromptOriginHuman,
+			}},
+		}}}
+	}
+
+	t.Run("false omits reasoningTail entirely", func(t *testing.T) {
+		repo, shaA, _, base := newBackfillRepo(t)
+		res, err := Run(context.Background(), Options{
+			Repo: repo, CommonGitDir: repo.GitDir, Range: "main..HEAD", StaleWindowDays: 30,
+			ReasoningTailLength: 80, OmitReasoningTail: true, Now: time.Now().UTC(), Providers: []capture.Provider{makeProvider(base)},
+		})
+		if err != nil {
+			t.Fatalf("backfill omit reasoning: %v", err)
+		}
+		if res.EntriesAttached != 1 {
+			t.Fatalf("result = %+v", res)
+		}
+		body, exists, err := repo.ReadNote(logschema.NoteRef, shaA)
+		if err != nil || !exists {
+			t.Fatalf("note exists=%v err=%v", exists, err)
+		}
+		entries, perr := logschema.ParseStream(body)
+		if perr != nil || len(entries) != 1 {
+			t.Fatalf("note entries = %+v err=%v", entries, perr)
+		}
+		if entries[0].ReasoningTail != "" {
+			t.Errorf("reasoningTail = %q, want omitted", entries[0].ReasoningTail)
+		}
+		if strings.Contains(string(body), "final reasoning tail marker") || strings.Contains(string(body), secret) {
+			t.Errorf("note leaked reasoning tail text: %s", body)
+		}
+	})
+
+	t.Run("true regression keeps redacted tail", func(t *testing.T) {
+		repo, shaA, _, base := newBackfillRepo(t)
+		res, err := Run(context.Background(), Options{
+			Repo: repo, CommonGitDir: repo.GitDir, Range: "main..HEAD", StaleWindowDays: 30,
+			ReasoningTailLength: 80, OmitReasoningTail: false, Now: time.Now().UTC(), Providers: []capture.Provider{makeProvider(base)},
+		})
+		if err != nil {
+			t.Fatalf("backfill keep reasoning: %v", err)
+		}
+		if res.EntriesAttached != 1 {
+			t.Fatalf("result = %+v", res)
+		}
+		body, exists, err := repo.ReadNote(logschema.NoteRef, shaA)
+		if err != nil || !exists {
+			t.Fatalf("note exists=%v err=%v", exists, err)
+		}
+		entries, perr := logschema.ParseStream(body)
+		if perr != nil || len(entries) != 1 {
+			t.Fatalf("note entries = %+v err=%v", entries, perr)
+		}
+		tail := entries[0].ReasoningTail
+		if tail == "" || strings.Contains(tail, secret) || !strings.Contains(tail, "[REDACTED:") {
+			t.Errorf("reasoningTail = %q, want redacted tail", tail)
+		}
+	})
+}

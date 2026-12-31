@@ -184,6 +184,18 @@ func orchestratorCaptureEnabled(eff *config.Effective) bool {
 	return config.DefaultBool(config.SettingOrchestratorPromptCapture)
 }
 
+// reasoningTailCaptureEnabled resolves the effective reasoningTailCapture
+// setting for the hook path. The built-in default is true, so an absent
+// effective map/key still captures reasoning tails (existing behavior).
+func reasoningTailCaptureEnabled(eff *config.Effective) bool {
+	if eff != nil {
+		if _, ok := eff.ByKey[config.SettingReasoningTailCapture]; ok {
+			return eff.Bool(config.SettingReasoningTailCapture)
+		}
+	}
+	return config.DefaultBool(config.SettingReasoningTailCapture)
+}
+
 // orchestratorMatcherFor builds the effective direct-child orchestrator
 // matcher (ADR 0016) from the layered orchestratorPromptCapture setting, the
 // committed repo orchestratorCaptureRules list and the local per-clone
@@ -229,6 +241,7 @@ func hookCommitMsg(ctx context.Context, r gitutil.Repo, msgFile string, stderr i
 		PendingPath:         PendingPath(r),
 		RuleSets:            rules,
 		ReasoningTailLength: opts.reasoningTailLength(),
+		OmitReasoningTail:   !reasoningTailCaptureEnabled(opts.effective),
 		OrchestratorMatcher: matcher,
 		Now:                 opts.currentTime(),
 	})
@@ -272,7 +285,7 @@ func hookCommitMsg(ctx context.Context, r gitutil.Repo, msgFile string, stderr i
 	if err := opts.step(ctx, "commit-msg:filter"); err != nil {
 		return err
 	}
-	kept, _ := filterPendingEntriesWithOptions(entries, filterCfg.Excluded, now, opts.staleWindowDays(), matcher.Active())
+	kept, _ := filterPendingEntriesWithTailOptions(entries, filterCfg.Excluded, now, opts.staleWindowDays(), matcher.Active(), !reasoningTailCaptureEnabled(opts.effective))
 	if len(kept) == 0 {
 		return nil // post-commit warns about filtered entries and drains
 	}
@@ -520,7 +533,7 @@ func hookPostCommit(ctx context.Context, r gitutil.Repo, stderr io.Writer, opts 
 		return err
 	}
 	matcher := orchestratorMatcherFor(opts.effective, filterCfg)
-	kept, report := filterPendingEntriesWithOptions(entries, filterCfg.Excluded, now, opts.staleWindowDays(), matcher.Active())
+	kept, report := filterPendingEntriesWithTailOptions(entries, filterCfg.Excluded, now, opts.staleWindowDays(), matcher.Active(), !reasoningTailCaptureEnabled(opts.effective))
 	if len(kept) == 0 {
 		for _, w := range filterWarnings(report, filterCfg) {
 			warn(stderr, "%s", w)
