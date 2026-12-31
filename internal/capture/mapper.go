@@ -146,10 +146,11 @@ func repoRelativePaths(repoRoot string, paths []string) []string {
 // mapPromptEntry redacts a normalized prompt record and maps it to the
 // promptpacket-log/0.2 schema. Redaction runs on the raw prompt and the raw
 // reasoning text before truncation (a bounded raw suffix for positive
-// reasoningTailLength; full text for 0/-1); the raw values are never returned in
-// an entry or in an error message. ok=false means the record was intentionally
-// dropped (empty/binary prompt, orchestrator origin not explicitly opted in)
-// without error.
+// reasoningTailLength; full text for 0/-1), and the redacted reasoning tail is
+// then truncated to the last N runes at a word boundary (built-in capture
+// default 2000); the raw values are never returned in an entry or in an error
+// message. ok=false means the record was intentionally dropped (empty/binary
+// prompt, orchestrator origin not explicitly opted in) without error.
 func mapPromptEntry(rec PromptRecord, filesChanged []string, opts Options) (entry logschema.Entry, ok bool, redactedCounts map[redaction.Type]int, err error) {
 	// Defense in depth (ADR 0016): orchestrator records are captured only after
 	// shared Sync matched them against the active opt-in matcher and set

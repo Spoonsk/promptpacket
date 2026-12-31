@@ -47,7 +47,13 @@ Rules:
 - **No environment variable overrides behavior settings.** There is no hidden
   environment override layer. Neither repo nor machine config accepts unknown
   settings; a typo that does nothing is a loud validation error, not ignored
-  (the failure mode env-var pointers suffer from).
+  (the failure mode env-var pointers suffer from). The only render-time
+  environment variables are `promptpacket review-table` display limits for
+  Markdown reasoning-tail truncation (`PROMPTPACKET_TABLE_REASONING_TAIL_FLOOR`,
+  `_CEILING`, `_SCALE`, `PROMPTPACKET_LIST_REASONING_TAIL_LENGTH`); they are
+  pipeline display knobs, not behavior settings, and never enter config
+  resolve, `config`/`doctor` inspection or org policy (see
+  [review.md](review.md#reasoning-tail-display-truncation-pipeline-environment-variables)).
 - **Security floor:** built-in redaction is immutable and sits below every
   layer. No repo, machine or org-policy setting can disable or weaken it;
   attempts are refused loudly naming the setting/key (see
@@ -81,7 +87,7 @@ so multi-line criteria text cannot break the line-oriented output); JSON reports
 | --- | --- | --- | --- | --- | --- | --- |
 | `attachStaleWindowDays` | integer (days) | 30 | 1..3650 | default, repo, machine, org-policy | Pending entries older than N days are skipped and dropped from attach in both commit hooks (count-only warning). | Smaller values drop older prompts and spool rows sooner; larger values keep delayed or suspended work eligible but retain older pending prompts longer. |
 | `hookTimeoutSeconds` | integer (seconds) | 5 | 1..300 | default, repo, machine, org-policy | Hard internal timeout for each commit-msg and post-commit hook run; on timeout the hook warns value-free, stops promptly and exits 0 (the commit succeeds). | Smaller bounds stall less but may skip trailer/note attach on slow machines; larger tolerates slow machines while stalling a commit longer. |
-| `reasoningTailLength` | integer (characters) | 180 | -1..10000 (0 or -1 = whole) | default, repo, machine, org-policy | Length of the optional reasoning tail: positive keeps the last N characters of the redacted reasoning text in memory (redact-then-truncate; capture bounds the raw reasoning suffix it redacts to keep the commit path fast); 0 or -1 keeps the whole redacted reasoning text untruncated. | Shorter tails reduce stored text, review tokens and redaction surface; whole text widens both. |
+| `reasoningTailLength` | integer (characters) | 2000 | -1..10000 (0 or -1 = whole) | default, repo, machine, org-policy | Capture length of the optional reasoning tail: positive keeps the last N characters of the redacted reasoning text stored in the note (redact-then-truncate at a word boundary; capture bounds the raw reasoning suffix it redacts to keep the commit path fast); 0 or -1 keeps the whole redacted reasoning text untruncated. Rendering truncates the stored tail to display limits at render time; table/list display limits are pipeline environment variables read by review-table, not configuration settings. | The default 2000 stores a longer redacted tail for review and mining while rendering shows only a per-view display slice; shorter tails reduce stored text, review tokens and redaction surface; whole text widens both. |
 | `orgRulesFetchTimeoutSeconds` | integer (seconds) | 30 | 1..600 | default, repo, machine, org-policy | Timeout for init's pinned git fetch of the orgRules and orgPolicy sources (local git executable, bounded wait; no network on the commit path). | Shorter fails faster on slow or offline networks; longer tolerates slow networks while delaying init. |
 | `visibilityCheckTimeoutSeconds` | integer (seconds) | 5 | 1..300 | default, repo, machine, org-policy | HTTP timeout for init's (and doctor's) best-effort forge visibility check; timeout or error maps to unknown visibility (treated as public). | Shorter fails closed to unknown/public faster; longer waits for slow forge APIs. |
 | `localLogRetentionDays` | integer (days) | 30 | 1..3650 | default, repo, machine, org-policy | Local log retention target (~30-day architecture retention decision). No local log store exists yet; capture writes only the redacted per-worktree pending spool and the per-clone uncommitted watermark, so this setting stays reserved, validated and inspectable until a local log store lands. | Shorter local retention limits local exposure; longer keeps local debugging data. |
@@ -119,27 +125,42 @@ Notes on settings with deferred or partial wiring:
   phases. `promptpacket doctor` also bounds its hook-binary version probe
   with the effective value ([doctor.md](doctor.md)). See the hook-timeout
   detail in [transport.md](transport.md#hard-internal-commit-path-timeout).
-- **`reasoningTailLength`** semantics: positive truncates the reasoning tail to
-  the last N characters after redaction (`redact-then-truncate`, D4); `0` or
-  `-1` keeps the whole reasoning text untruncated; values below `-1` or above
-  `10000` are rejected as out of range; non-integers are rejected. It is wired
-  into capture: the `commit-msg` hook passes the effective value to the capture
-  mapper, which redacts in memory and then keeps the last N characters of the
-  redacted reasoning text. Because live sessions can contain megabytes of full
+- **`reasoningTailLength`** semantics: the built-in capture default is
+  **2000** characters (storing a longer redacted tail; rendering decides how
+  much to display). A positive value keeps the last N characters of the
+  redacted reasoning text at capture time (`redact-then-truncate`, D4),
+  moving the cut forward to the next word boundary when the last-N-rune window
+  would start inside a word (falling back to the exact last-N suffix when there
+  is no whitespace boundary inside the window); `0` or `-1` keeps the whole
+  reasoning text untruncated; the range stays `-1..10000`, and values below
+  `-1` or above `10000` or non-integers are rejected. Absolute/fixed capture
+  length remains available by setting a fixed positive value (for example
+  `180`); no extra capture mode key exists. It is wired into capture: the
+  `commit-msg` hook passes the effective value to the capture mapper, which
+  redacts in memory and then keeps the last N runes of the redacted reasoning
+  text at a word boundary. Because live sessions can contain megabytes of full
   reasoning, a positive tail length bounds the raw reasoning suffix it redacts
-  (`max(2*N+512, 1024)` runes) to keep the commit-path timeout budget; leading
-  reasoning before that suffix could never be stored after truncation, and the
-  retained suffix is still redacted before truncation (see
-  [capture-evaluation.md](capture-evaluation.md) and schema-proposal D4 notes).
-  **Documented residual:** a single secret that straddles the raw-suffix cut is
-  redacted only by its suffix portion, and a prefix-anchored pattern could miss
-  it if that portion also survives into the stored tail; the cut-to-tail margin
-  is at least `N+512` runes for large `N` (or `1024-N` for small `N`), so this
-  requires an unusually long secret, and the entropy tier still covers
-  high-entropy suffixes. Prompt text is never suffix-cut; `0` or `-1` redacts
-  the whole reasoning text with no cut. See
+  (`max(2*N+512, 1024)` runes; 4512 runes at the default 2000) to keep the
+  commit-path timeout budget; leading reasoning before that suffix could never
+  be stored after truncation, and the retained suffix is still redacted before
+  truncation (see [capture-evaluation.md](capture-evaluation.md) and
+  schema-proposal D4 notes). **Documented residual:** a single secret that
+  straddles the raw-suffix cut is redacted only by its suffix portion, and a
+  prefix-anchored pattern could miss it if that portion also survives into the
+  stored tail; the cut-to-tail margin is at least `N+512` runes for large `N`
+  (or `1024-N` for small `N`), so this requires an unusually long secret, and
+  the entropy tier still covers high-entropy suffixes. Prompt text is never
+  suffix-cut; `0` or `-1` redacts the whole reasoning text with no cut. See
   [schema-proposal.md](schema-proposal.md) §8 and
   [ADR 0004](adr/0004-prompt-log-schema-and-versioning.md).
+  **Display truncation** happens at render time in `review-table` Markdown
+  only: the stored tail is itself truncated to the last N runes at a word
+  boundary for the table view (floor 180 / scale 100% / ceiling 1000 defaults)
+  and list view (default 500), and the `--json` report plus `extract` retain
+  the full stored tail. Those display limits are pipeline environment variables
+  passed to `review-table`, not configuration settings or org-policy keys (see
+  [review.md](review.md#reasoning-tail-display-truncation-pipeline-environment-variables)
+  and [ADR 0006](adr/0006-advisory-review-model-and-skill-pipeline-split.md)).
 - **`orgRulesFetchTimeoutSeconds`** is wired into `init`'s pinned `orgRules`
   and `orgPolicy` `git fetch` (local git executable; timeout from the effective
   value known before the policy fetch, repo/machine override applied). It does
@@ -703,6 +724,7 @@ plus `required` for a string baseline and `minVersion` for a version floor),
 | `publicRepoAcknowledgment` | committed object in `.promptpacket.json` | Typed acknowledgment for public/unknown-visibility repos; required by `init`'s public-repository lock; not a behavior setting. See [init-design.md](init-design.md). |
 | `reviewSkill` | committed top-level boolean in `.promptpacket.json` | The repo-layer value of the `reviewSkill` behavior setting (above). |
 | `git config --local promptpacket.excludeConversation <source>/<id>` | local per-clone multivalue git config | Transport privacy exclusion: skips/drops matching pending conversations; local only, not committable, every clone must set it. Malformed values warn naming the key and are ignored. See [transport.md](transport.md#local-per-clone-conversation-exclusion-vector-2). |
+| `PROMPTPACKET_TABLE_REASONING_TAIL_FLOOR` / `PROMPTPACKET_TABLE_REASONING_TAIL_CEILING` / `PROMPTPACKET_TABLE_REASONING_TAIL_SCALE` / `PROMPTPACKET_LIST_REASONING_TAIL_LENGTH` | render-time pipeline environment variables read by `promptpacket review-table` | Optional Markdown reasoning-tail display limits (defaults 180 / 1000 / 100% / 500; strict parsing fails loud exit 2 naming the variable and range). They are not behavior settings, not repo/machine config and not org-policy keys; `--json` reports and `extract` keep the full stored tail. See [review.md](review.md#reasoning-tail-display-truncation-pipeline-environment-variables). |
 | `git config --local promptpacket.captureOrchestratorSession <source>/<id>` | local per-clone multivalue git config | Local exact-session opt-in matcher rule for direct-child orchestrator capture (ADR 0016), mirroring `excludeConversation`'s `<source>/<id>` shape; local only, not committable, additive to committed `orchestratorCaptureRules` and inert unless `orchestratorPromptCapture` resolves true. Malformed/empty values warn loudly naming the key only and are ignored. |
 | `PROMPTPACKET_RULES_FILE` env | local file path | Local debugging-only additive redaction rules layer; per-machine/invisible, never load-bearing, cannot disable built-ins/repo/org rules; invalid path warns loudly. Not a behavior setting and not an override layer for settings. |
 | `git config --local promptpacket.copilotcliUserDataDir <dir>` | local per-clone path(s) | Optional location of the Copilot CLI session store directory containing `session-store.db` and its sibling `session-state/` events (optional `copilotcli:` prefix) for Remote-SSH/dev-container mounts or tests; local only, not committable. Missing configured path warns loudly as a missing log. |
@@ -770,7 +792,7 @@ Fixed non-configurable constants (not behavior settings) audited from the code:
 | Review-table short conversation identifier truncation | `maxRunes = 12` | `internal/reviewtable/reviewtable.go` | Fixed review-table presentation contract (short conversation id column), not a behavior/time setting; full ids remain in the note. |
 | Reflog timestamp resolution | 1 second (Git reflog format) | `internal/transport/branch.go` | Inherent Git reflog one-second timestamp granularity; attribution is conservative and resolves same-second ambiguity to explicit `unknown` (no configurable clock). |
 | Warning token/list bounds | `maxTokenRunes = 128`, `maxListed = 10` | `internal/transport/filters.go` | Value-free warning output bound; formatting safety, not behavior. |
-| Capture reasoning raw suffix bound (positive tail) | `max(2*reasoningTailLength+512, 1024)` runes | `internal/capture/mapper.go` | Bounds commit-path redaction work on megabyte-scale full reasoning; stored `reasoningTail` remains redacted-then-truncated and never stores raw reasoning. Residual: a very long secret straddling the raw-suffix cut could evade a prefix-anchored rule in the retained tail (margin ≥ `N+512` runes for large `N`); see the `reasoningTailLength` note above. |
+| Capture reasoning raw suffix bound (positive tail) | `max(2*reasoningTailLength+512, 1024)` runes (4512 at the default 2000) | `internal/capture/mapper.go` | Bounds commit-path redaction work on megabyte-scale full reasoning; stored `reasoningTail` remains redacted-then-truncated at a word boundary and never stores raw reasoning. Residual: a very long secret straddling the raw-suffix cut could evade a prefix-anchored rule in the retained tail (margin ≥ `N+512` runes for large `N`); see the `reasoningTailLength` note above. |
 | Orchestrator matcher bounds | `MaxRules = 64`, `MaxPatternLen = 256`, `MaxSourceLen = 64`, `MaxSessionIDLen = 256` | `internal/orchestrator/matcher.go` | Structural bounds on committed/local matcher rules and value-free parsing; globs only `*`/`?`, case-sensitive; not behavior tuning (ADR 0016). |
 | Capture local read bounds | Copilot session file 32 MiB; Copilot CLI `session-state` events file 64 MiB; Claude Code session JSONL file 64 MiB and 2,000-file scan cap (doctor header metadata 256 KiB); `workspace.json` 1 MiB; `.code-workspace` 4 MiB; pending spool 32 MiB; watermark 16 MiB; SQLite busy timeout 1s | `internal/capture/copilot_format.go`, `internal/capture/copilot_events.go`, `internal/capture/claudecode.go`, `internal/capture/copilot_workspace.go`, `internal/capture/pending.go`, `internal/capture/watermark.go`, `internal/capture/opencode.go` | Bounds commit-path local reads/SQLite waits; oversized files are skipped with value-free warnings where applicable (oversized/absent Copilot CLI events omit only the optional reasoning tail). Not behavior tuning. |
 | Capture path locality and symlink rejection | Windows UNC/device namespace paths rejected (`\\...`, `//...`, `\\?\...`, `\\.\...`); Claude Code symlinked project/session entries are skipped | `internal/capture/provider_util.go`, `internal/capture/path.go`, `internal/capture/claudecode.go` | Prevents filesystem access to network shares/devices on the commit path and symlink escapes outside a projects root; local drive paths only. |
@@ -784,7 +806,7 @@ All time-bound or behavior-changing numbers found in the audit are now
 documented settings with defaults in the table above: stale attach window
 (`attachStaleWindowDays`, was the 30-day constant in
 `internal/transport/filters.go`), commit-path hook timeout (`hookTimeoutSeconds`,
-was `DefaultHookTimeout` 5s), reasoning tail (`reasoningTailLength`, was ~180),
+was `DefaultHookTimeout` 5s), reasoning tail (`reasoningTailLength`, was ~180, capture default now 2000),
 org fetch timeout (`orgRulesFetchTimeoutSeconds`, was 30s in
 `internal/rulelayers/org.go`), visibility check timeout
 (`visibilityCheckTimeoutSeconds`, was 5s in `internal/setup/visibility.go`),

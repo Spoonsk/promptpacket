@@ -24,11 +24,13 @@ rather than silently chosen. Recorded in
   unresolved raw id), conversation identity and ordering, timestamp, and a
   per-entry schema version.
 - **Optional schema** (absent unless the capture source exposes it cheaply, never
-  blocking): reasoning effort, reasoning tail (last ~180 characters, configurable,
-  redacted like prompts; omitted entirely when `reasoningTailCapture` is false —
-  no schema change), per-message model sequence (`messageModels`), files changed,
-  token/context metrics, outcomes, an optional prompt-origin label for
-  orchestrated work, and optional per-entry branch attribution
+  blocking): reasoning effort, reasoning tail (capture keeps the last 2,000
+  characters by default, configurable, redacted like prompts and truncated at a
+  word boundary; Markdown rendering truncates the stored tail further to
+  per-view display limits; omitted entirely when `reasoningTailCapture` is
+  false — no schema change), per-message model sequence (`messageModels`),
+  files changed, token/context metrics, outcomes, an optional prompt-origin
+  label for orchestrated work, and optional per-entry branch attribution
   (`branch`/`branchBasis`).
 - **Entry, not note, is the unit of grouping and versioning.** Every entry is
   self-describing (conversation key, order, timestamp, schema version), so a
@@ -179,7 +181,7 @@ representation is D8; per-field population rules are below.
 | Field | Shape | Population rule | Where it comes from |
 | --- | --- | --- | --- |
 | `reasoningEffort` | string | Only when a source exposes a dedicated effort value; never inferred from model name/variant. Populated from Copilot CLI `assistant_usage_events.reasoning_effort` (2026-12-28, ADR 0015 / ADR 0004 amendment); absent for sources that do not expose effort (D3, originally "absent until a source exposes it"). Claude Code JSONL exposes no authoritative effort field, so `claudecode` leaves it absent. | Copilot CLI session store `assistant_usage_events.reasoning_effort` |
-| `reasoningTail` | string | Last ~180 characters (configurable, config key proposed; default 180) of the reasoning text, **redacted in memory first, then truncated**, never storing full reasoning or raw reasoning. Populated only when the source exposes non-empty decoded reasoning text cheaply; absent when reasoning is encrypted-only or only an opaque blob exists (D4, approved). | SpecStory `thinking` parts; native OpenCode reasoning text; Claude Code thinking blocks |
+| `reasoningTail` | string | Last N characters of the redacted reasoning text (`reasoningTailLength`; capture default 2000, configurable; `0`/`-1` = whole), **redacted in memory first, then truncated at a word boundary**, never storing full reasoning or raw reasoning. Render-time Markdown display may show less (per-view display limits); the stored field, `extract` output and `--json` report retain the captured tail. Populated only when the source exposes non-empty decoded reasoning text cheaply; absent when reasoning is encrypted-only or only an opaque blob exists (D4, approved; 2026-12-31 update). | SpecStory `thinking` parts; native OpenCode reasoning text; Claude Code thinking blocks |
 | `messageModels` | array of model objects | Per-message/per-step assistant model sequence in response order when the source exposes it; each element has the same shape as core `model` (`name`, always-written `rawId`, optional `version`/`unresolved`). Records mid-turn/mid-session model switches; `model` stays the first responding model for display (D2, decided 2026-12-27). | SpecStory per-message model; OpenCode per-step/model-switched; VS Code per-request `modelId`; Claude `message.model` |
 | `filesChanged` | array of strings | Repo-relative paths of files written/edited/deleted in response to the prompt, when cheaply derivable from write/edit tool data or an explicit list; reads/existing `pathHints` alone do not qualify. Semantics/session fallback decided in D5. | Entire `FilesTouched` (session-level), OpenCode edit tool metadata, VS Code edit ops, Claude tool calls, SpecStory tool/path-hint aggregation |
 | `usage` | object: optional integer fields `inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `reasoningTokens`, and an unambiguous context metric if one exists | Only fields the source actually reports are present; never zero-filled; no cross-source summing. Missing/per-vendor fields stay absent. Names/granularity/scope label decided in D6; cost stays out of v1. | OpenCode assistant step tokens/cost; Claude `message.usage`; SpecStory `Message.usage` where present; Entire checkpoint/session token usage |
@@ -399,6 +401,17 @@ versioning choices were approved 2026-12-26 (see §6 and V1 below).
 
 ### D4 — Partial/encrypted reasoning and the reasoning tail
 
+- **Update (2026-12-31, issue #69 / ADR 0004 amendment):** capture stores a
+  longer redacted reasoning tail by default (`reasoningTailLength` default
+  **2,000** characters, range still `-1..10000` with `0`/`-1` = whole); the
+  capture and render truncations cut at a word boundary, and Markdown rendering
+  truncates the stored tail further to per-view display limits (table defaults
+  floor 180 / scale 100% / ceiling 1000, list 500) read from pipeline
+  environment variables, not configuration settings. `redact-then-truncate`
+  and the optional `reasoningTail` schema field/version are unchanged (see
+  [review.md](review.md#reasoning-tail-display-truncation-pipeline-environment-variables)
+  and [configuration.md](configuration.md)).
+
 - **Sources:** SpecStory copilotide thinking comes from visible tool-call
   narration (deduped), while VS Code's `kind:"thinking"` response item is an
   opaque blob not rendered; OpenCode reasoning parts can be encrypted-only with
@@ -409,12 +422,14 @@ versioning choices were approved 2026-12-26 (see §6 and V1 below).
 - **Disagreement/gap:** whether partial/visible narration counts as reasoning
   tail, what to do for encrypted-only reasoning, and redaction/truncation order.
 - **Recommendation:** populate `reasoningTail` only when decoded non-empty
-  reasoning text exists cheaply; take the last ~180 chars (configurable) after
+  reasoning text exists cheaply; take the last ~180 chars (configurable; the
+  current capture default and word-boundary behavior are in the 2026-12-31
+  update above) after
   redacting the full reasoning text in memory (never store raw or full
   reasoning); omit the field for encrypted-only/opaque-only cases (optionally a
   presence flag without ciphertext, but do not store ciphertext); do not treat
   visible narration as hidden reasoning unless the maintainer accepts it.
-- **Decision (2026-12-27):** approved as recommended. Populate `reasoningTail` only from cheaply available decoded non-empty reasoning text; redact full reasoning in memory first, then take the last ~180 characters (configurable, default 180); omit for encrypted-only/opaque-only reasoning. Visible narration-derived thinking may populate the tail where it is the cheaply available non-empty reasoning text, but is not represented as hidden reasoning.
+- **Decision (2026-12-27):** approved as recommended. Populate `reasoningTail` only from cheaply available decoded non-empty reasoning text; redact full reasoning in memory first, then take the last ~180 characters (configurable, default 180 at the time of this decision; capture default is 2000 with word-boundary truncation and render-time display truncation per the 2026-12-31 update above); omit for encrypted-only/opaque-only reasoning. Visible narration-derived thinking may populate the tail where it is the cheaply available non-empty reasoning text, but is not represented as hidden reasoning.
 
 ### D5 — Files-changed semantics, granularity and aggregation
 
@@ -708,11 +723,12 @@ sessions in issue #50 (details in
   the last seen `turn_index` against the store maximum rather than row count.
 - **OpenCode reasoning size (contract note):** live long sessions held
   ~1.4M characters of reasoning; full reasoning redaction exceeded the hook
-  time budget. For a positive `reasoningTailLength`, capture redacts a bounded
-  raw suffix (`max(2*N+512, 1024)` runes) and then truncates to the last N
-  redacted runes; leading reasoning can never be stored and the retained
-  suffix still preserves redact-then-truncate. `0`/`-1` keeps whole redacted
-  reasoning. Never stores full/raw reasoning. **Documented residual:** a
+  time budget. For a positive `reasoningTailLength` (capture default 2000),
+  capture redacts a bounded raw suffix (`max(2*N+512, 1024)` runes) and then
+  truncates to the last N redacted runes at a word boundary; leading reasoning
+  can never be stored and the retained suffix still preserves
+  redact-then-truncate. `0`/`-1` keeps whole redacted reasoning. Never stores
+  full/raw reasoning. **Documented residual:** a
   secret that straddles the raw-suffix cut is redacted only by its suffix
   portion; a prefix-anchored pattern could miss it if that portion also reaches
   the stored tail (the cut-to-tail margin is at least N+512 runes for large N
@@ -780,7 +796,8 @@ sessions in issue #50 (details in
   JSON lines or invalid record metadata/flag fields still fail loud). Assistant `message.model` gives the primary model (first
   responding model) and distinct models in the response populate
   `messageModels`. Decoded `type:"thinking"` blocks supply the optional
-  reasoning tail after redact-then-truncate in the shared mapper; empty/
+  reasoning tail after redact-then-truncate at a word boundary in the shared
+  mapper; empty/
   signed-only/`redacted_thinking` opaque blocks are omitted, duplicate thinking
   text is deduped, and full/raw reasoning is never stored. Assistant
   `tool_use` write/edit tools supply `filesChanged` and all path/shell inputs

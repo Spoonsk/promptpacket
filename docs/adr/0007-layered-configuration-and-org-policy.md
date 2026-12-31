@@ -252,3 +252,27 @@ in PR #37.
 - Evidence: issue #65; [configuration.md](../configuration.md);
   [review.md](../review.md); `internal/config`, `internal/capture`,
   `internal/transport`, `internal/backfill`, `internal/cli`, `internal/setup`.
+
+### 2026-12-31 — reasoningTailLength capture default 2000; display limits are pipeline env vars (issue #69)
+
+- **`reasoningTailLength` default changes 180 -> 2000:** it remains the
+  absolute capture-length setting with the existing `-1..10000` range (`0`/`-1`
+  = whole redacted reasoning text) and existing layered config and org-policy
+  bounds semantics (an org policy `max` cap can clamp the default lower and
+  refuses out-of-policy explicit overrides; explicit repo/machine fixed values
+  such as 180 remain available). No new capture config key or mode key is
+  added. Capture truncation cuts at a word boundary (see ADR 0004 2026-12-31
+  amendment).
+- **Display settings explicitly out of the config/privacy/org-policy layer
+  model:** review-table Markdown reasoning-tail display limits (table floor/
+  scale/ceiling and list length) are pipeline environment variables read at
+  render time, intentionally NOT repo/machine/org-policy configuration settings
+  and not a new environment-override layer for behavior settings (the no-env-
+  override rule for behavior settings is unchanged). They are not accepted in
+  `.promptpacket.json` settings, machine config or org policy documents and
+  never appear in `config`/`doctor`; see
+  [ADR 0006](0006-advisory-review-model-and-skill-pipeline-split.md) and
+  [review.md](../review.md).
+- Evidence: issue #69; [configuration.md](../configuration.md#canonical-settings-table);
+  `internal/config/defs.go`, `internal/config/reasoning.go`, `internal/cli`,
+  `internal/reviewtable`.

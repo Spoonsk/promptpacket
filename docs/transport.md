@@ -337,8 +337,9 @@ history rescan runs on the commit path.
   count, this worktree's HEAD reflog length, prompt kilobytes and only new
   session rows appended since the per-clone watermark (live OpenCode sessions
   can hold megabytes of full reasoning; capture redacts only a bounded suffix
-  when a positive `reasoningTailLength` is configured, with the documented
-  long-secret-straddling-cut residual in
+  when a positive `reasoningTailLength` (default 2000) is configured, then
+  truncates to the last N redacted runes at a word boundary, with the
+  documented long-secret-straddling-cut residual in
   [configuration.md](configuration.md#canonical-settings-table)). Capture-side
   local file reads are capped (Copilot session file 32 MiB, `workspace.json`
   1 MiB, `.code-workspace` 4 MiB, capture pending-spool read 32 MiB, capture

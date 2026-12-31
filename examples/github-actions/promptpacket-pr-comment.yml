@@ -32,6 +32,16 @@ jobs:
       # "list" (narrow-screen-friendly label/value blocks). Any other value
       # fails the render step.
       PROMPTPACKET_VIEW: table
+    # Optional reasoning-tail display limits are pipeline environment variables
+    # read by `promptpacket review-table` at render time (not repo/org config
+    # settings; unset/empty values use defaults; CLI validates them loudly):
+    #   PROMPTPACKET_TABLE_REASONING_TAIL_FLOOR   default 180 (integer 1..10000)
+    #   PROMPTPACKET_TABLE_REASONING_TAIL_CEILING default 1000 (integer 1..10000,
+    #                                             must be >= floor)
+    #   PROMPTPACKET_TABLE_REASONING_TAIL_SCALE   default 100 (integer 0..100;
+    #                                             0 or floor == ceiling = fixed)
+    #   PROMPTPACKET_LIST_REASONING_TAIL_LENGTH   default 500 (integer 1..10000)
+    # Set them in the job env block or leave unset for the defaults.
     steps:
       - name: Check out full history
         uses: actions/checkout@v7
@@ -115,7 +125,11 @@ jobs:
           # --table-only keeps the pipeline comment to the log state and the
           # prompt/model section (table or list view): pipelines never invent
           # criteria or verdicts, and the interactive review adds
-          # criteria/findings/verdict separately.
+          # criteria/findings/verdict separately. Optional
+          # PROMPTPACKET_TABLE_REASONING_TAIL_FLOOR/CEILING/SCALE and
+          # PROMPTPACKET_LIST_REASONING_TAIL_LENGTH env vars are inherited and
+          # applied by review-table (defaults 180/1000/100 and 500; invalid
+          # values fail loud).
           "$bin" review-table --table-only --view "$view" "$PR_RANGE" > "$work/body.md"
           echo "PROMPTPACKET_WORK=$work" >> "$GITHUB_ENV"
 

@@ -109,7 +109,7 @@ func TestDefinitionsDefaultsAndDocDrift(t *testing.T) {
 	wantInts := map[string]int{
 		SettingAttachStaleWindowDays:         30,
 		SettingHookTimeoutSeconds:            5,
-		SettingReasoningTailLength:           180,
+		SettingReasoningTailLength:           2000,
 		SettingOrgRulesFetchTimeoutSeconds:   30,
 		SettingVisibilityCheckTimeoutSeconds: 5,
 		SettingLocalLogRetentionDays:         30,
@@ -153,6 +153,13 @@ func TestDefinitionsDefaultsAndDocDrift(t *testing.T) {
 	}
 	if !strings.Contains(notesDef.Effect, "no pruning is implemented in v1") || !strings.Contains(notesDef.Effect, "0 keeps notes forever") || !strings.Contains(notesDef.Effect, "Reserved") {
 		t.Errorf("notesRetentionDays effect is not honest/reserved: %q", notesDef.Effect)
+	}
+	if tailDef, ok := Lookup(SettingReasoningTailLength); !ok || tailDef.Kind != KindInt || tailDef.DefaultInt != 2000 || tailDef.Min != -1 || tailDef.Max != 10000 || tailDef.Unit != "characters" || tailDef.Layers != "default, repo, machine, org-policy" {
+		t.Errorf("reasoningTailLength definition = %+v (ok=%v), want int default 2000 range -1..10000 characters in all layers", tailDef, ok)
+	} else {
+		if !strings.Contains(tailDef.Effect, "Capture length") || !strings.Contains(tailDef.Effect, "word boundary") || !strings.Contains(tailDef.Effect, "pipeline environment variables") || !strings.Contains(tailDef.Effect, "not configuration settings") {
+			t.Errorf("reasoningTailLength effect does not describe capture length, word boundary and render env vars: %q", tailDef.Effect)
+		}
 	}
 
 	doc, err := os.ReadFile(filepath.Join("..", "..", "docs", "configuration.md"))
@@ -681,19 +688,28 @@ func TestRedactionFloorAttemptsRefusedLoudlyAcrossLayers(t *testing.T) {
 }
 
 func TestReasoningTailLengthHelperAndValidation(t *testing.T) {
+	if got := DefaultInt(SettingReasoningTailLength); got != 2000 {
+		t.Errorf("DefaultInt(reasoningTailLength) = %d, want capture default 2000", got)
+	}
 	cases := []struct {
 		name string
 		text string
 		n    int
 		want string
 	}{
-		{"default shorter than 180 keeps whole", "short reasoning", 180, "short reasoning"},
+		{"default shorter than 2000 keeps whole", "short reasoning", 2000, "short reasoning"},
 		{"positive keeps last N", "abcdef", 3, "def"},
 		{"positive equal length keeps whole", "abc", 3, "abc"},
 		{"zero keeps whole", "abcdef", 0, "abcdef"},
 		{"minus one keeps whole", "abcdef", -1, "abcdef"},
 		{"unicode runes", "αβγδεζ", 2, "εζ"},
 		{"positive one", "abcdef", 1, "f"},
+		{"aligned word boundary keeps last N", "alpha beta gamma", 10, "beta gamma"},
+		{"mid-word start drops partial leading word", "alpha beta gamma", 12, "beta gamma"},
+		{"no boundary inside window falls back exact N", "abcdefghij", 4, "ghij"},
+		{"window starting at whitespace boundary", "one two three", 10, " two three"},
+		{"unicode words mid-word advances to next word", "αβγ δεζ ηθι", 6, "ηθι"},
+		{"single long token falls back exact N", "abcdefghij", 4, "ghij"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -702,9 +718,10 @@ func TestReasoningTailLengthHelperAndValidation(t *testing.T) {
 			}
 		})
 	}
-	// Config validation accepts 0/-1 semantics and default 180; rejects -2.
+	// Config validation accepts 0/-1 semantics and the default 2000; rejects -2.
 	for _, body := range []string{
 		`{"settings":{"reasoningTailLength":180}}`,
+		`{"settings":{"reasoningTailLength":2000}}`,
 		`{"settings":{"reasoningTailLength":0}}`,
 		`{"settings":{"reasoningTailLength":-1}}`,
 	} {
@@ -721,6 +738,80 @@ func TestReasoningTailLengthHelperAndValidation(t *testing.T) {
 	if eff.HardError() == nil || !strings.Contains(eff.HardError().Error(), "reasoningTailLength") {
 		t.Errorf("reasoningTailLength -2 not rejected naming setting: %v", eff.HardError())
 	}
+}
+
+func TestReasoningTailLengthDefaultPolicyCapAndExplicitFixed(t *testing.T) {
+	t.Run("built-in default 2000", func(t *testing.T) {
+		root := t.TempDir()
+		eff := Load(LoadOptions{RepoRoot: root, MachineConfigPath: filepath.Join(t.TempDir(), "missing.json"), CommonGitDir: t.TempDir()})
+		if err := eff.HardError(); err != nil {
+			t.Fatalf("defaults hard error: %v", err)
+		}
+		sv := eff.ByKey[SettingReasoningTailLength]
+		if sv.Kind != KindInt || sv.IntValue != 2000 || sv.Source != SourceDefault {
+			t.Errorf("reasoningTailLength default = %+v, want 2000 default", sv)
+		}
+	})
+
+	t.Run("explicit fixed 180 at repo and machine layers", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, RepoConfigFile), `{"settings":{"reasoningTailLength":180}}`)
+		eff := Load(LoadOptions{RepoRoot: root, MachineConfigPath: filepath.Join(t.TempDir(), "missing.json"), CommonGitDir: t.TempDir()})
+		if err := eff.HardError(); err != nil {
+			t.Fatalf("repo fixed 180 hard error: %v", err)
+		}
+		if sv := eff.ByKey[SettingReasoningTailLength]; sv.IntValue != 180 || sv.Source != SourceRepo {
+			t.Errorf("repo fixed reasoningTailLength = %+v, want 180 repo", sv)
+		}
+		machinePath := filepath.Join(t.TempDir(), "promptpacket", "config.json")
+		writeTestFile(t, machinePath, `{"settings":{"reasoningTailLength":180}}`)
+		effM := Load(LoadOptions{RepoRoot: root, MachineConfigPath: machinePath, CommonGitDir: t.TempDir()})
+		if err := effM.HardError(); err != nil {
+			t.Fatalf("machine fixed 180 hard error: %v", err)
+		}
+		if sv := effM.ByKey[SettingReasoningTailLength]; sv.IntValue != 180 || sv.Source != SourceMachine {
+			t.Errorf("machine fixed reasoningTailLength = %+v, want 180 machine", sv)
+		}
+	})
+
+	t.Run("org policy max cap lowers default and bounds explicit values", func(t *testing.T) {
+		policy := `{"settings":{"reasoningTailLength":{"max":180}}}`
+		eff := loadWithOrgPolicy(t, policy, "", "", "v0.3.0")
+		if err := eff.HardError(); err != nil {
+			t.Fatalf("policy max cap default hard error: %v", err)
+		}
+		sv := eff.ByKey[SettingReasoningTailLength]
+		if sv.IntValue != 180 || sv.Source != SourceOrgPolicy || !strings.Contains(sv.PolicyConstraint, "clamped to org policy maximum 180") {
+			t.Errorf("default under max 180 = %+v, want 180 clamped org-policy", sv)
+		}
+
+		effRepo := loadWithOrgPolicy(t, policy, `{"reasoningTailLength":180}`, "", "v0.3.0")
+		if err := effRepo.HardError(); err != nil {
+			t.Fatalf("explicit 180 within max hard error: %v", err)
+		}
+		if sv := effRepo.ByKey[SettingReasoningTailLength]; sv.IntValue != 180 || sv.Source != SourceRepo || !strings.Contains(sv.PolicyConstraint, "within org policy maximum 180") {
+			t.Errorf("explicit 180 under max = %+v, want 180 repo within max", sv)
+		}
+
+		effMachine := loadWithOrgPolicy(t, policy, "", `{"settings":{"reasoningTailLength":120}}`, "v0.3.0")
+		if err := effMachine.HardError(); err != nil {
+			t.Fatalf("machine 120 within max hard error: %v", err)
+		}
+		if sv := effMachine.ByKey[SettingReasoningTailLength]; sv.IntValue != 120 || sv.Source != SourceMachine || !strings.Contains(sv.PolicyConstraint, "within org policy maximum 180") {
+			t.Errorf("machine 120 under max = %+v, want 120 machine within max", sv)
+		}
+
+		effAbove := loadWithOrgPolicy(t, policy, `{"reasoningTailLength":2000}`, "", "v0.3.0")
+		if effAbove.HardError() == nil {
+			t.Fatal("explicit 2000 above org policy max 180 was accepted")
+		}
+		if findProblemContaining(effAbove.Problems, "reasoningTailLength", "above the org policy maximum 180", "refused, never clamped") == "" {
+			t.Errorf("missing out-of-policy reasoningTailLength violation: %v", effAbove.Problems)
+		}
+		if sv := effAbove.ByKey[SettingReasoningTailLength]; sv.IntValue != 180 || sv.Source != SourceOrgPolicy {
+			t.Errorf("out-of-policy fallback reasoningTailLength = %+v, want default clamped to 180 org-policy", sv)
+		}
+	})
 }
 
 func TestNotesRetentionDaysDefaultOverrideValidationAndPolicy(t *testing.T) {

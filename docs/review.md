@@ -71,7 +71,11 @@ returned by the extractor:
   store's `assistant_usage_events.reasoning_effort` column); absence renders no
   placeholder — effort is never inferred from the model name or a variant.
 - **Reasoning tail** — optional column shown only when at least one entry
-  carries `reasoningTail`; missing tails are not an error.
+  carries `reasoningTail`; missing tails are not an error and render `—`. The
+  log stores a longer redacted reasoning tail (capture `reasoningTailLength`
+  default 2,000 characters, configurable); the table cell shows a render-time
+  display suffix truncated at a word boundary within the display budget
+  described below, while `--json` rows and `extract` keep the full stored tail.
 
 Column order is Conversation (short), Branch (when shown), Origin (when shown),
 Prompt (redacted, quoted data), Model, then Reasoning tail (when shown).
@@ -85,7 +89,8 @@ text (CRLF, LF or lone CR, normalized to LF first) render as renderer-emitted
 collapses whitespace in cells). Prompt text can never escape its cell to
 become markdown structure or reviewer instructions. The full redacted prompt is
 rendered with no row-level truncation, so a long multi-line prompt produces a
-tall row.
+tall row; the reasoning tail cell is truncated to the display budget above
+(after truncation, before quote/escape).
 
 ### Review list view
 
@@ -108,7 +113,9 @@ default and is fully preserved.
   `human` or `—`); `Reasoning tail` only when any entry has a tail. When a
   conditional field is active and an entry lacks the value, the same fallback
   `—` as the table is rendered. `Conversation`, `Prompt` and `Model` are always
-  shown.
+  shown. The list view's displayed reasoning tail is truncated to its own fixed
+  display length (default 500 characters; see below), and missing tails render
+  `—`; column/field presence is still computed from the stored tail.
 - Entries are separated by a single-line markdown horizontal rule `---` with
   one blank line before and after, between entries only (never after the final
   entry). It is always a single line and never a wrapping pipe/dash divider.
@@ -125,6 +132,66 @@ default and is fully preserved.
   list is rendered. Full output continues with the unchanged Acceptance
   criteria, Findings and Verdict sections.
 
+### Reasoning-tail display truncation (pipeline environment variables)
+
+Capture stores a longer redacted reasoning tail (default `reasoningTailLength`
+2,000 characters; redaction runs first, then capture truncates the redacted
+tail at a word boundary), and Markdown rendering decides how much to display.
+The following four render-time **pipeline environment variables** are read by
+`promptpacket review-table` at render time. They are display settings for
+Markdown only: they are **not** repo/machine/org-policy configuration settings,
+do not appear in `promptpacket config`/`doctor`, and have no config-layer keys.
+They apply to both full output and `--table-only` pipeline comments:
+
+| Variable | Default | Allowed | Meaning |
+| --- | --- | --- | --- |
+| `PROMPTPACKET_TABLE_REASONING_TAIL_FLOOR` | `180` | strict positive integer `1..10000` | Minimum displayed table tail characters. |
+| `PROMPTPACKET_TABLE_REASONING_TAIL_CEILING` | `1000` | strict positive integer `1..10000`, must be `>= floor` | Maximum displayed table tail characters regardless of prompt size. |
+| `PROMPTPACKET_TABLE_REASONING_TAIL_SCALE` | `100` | strict integer `0..100` (percent) | Scaling factor vs prompt size. |
+| `PROMPTPACKET_LIST_REASONING_TAIL_LENGTH` | `500` | strict positive integer `1..10000` | Fixed displayed list-view tail length. |
+
+- **Parsing:** unset or empty variables use the defaults. Values are strict
+  unsigned decimal integers (no signs, whitespace, decimals or overflow);
+  zero/negative, out of range, scale `> 100` or `floor > ceiling` fail loud with
+  exit code `2`. Diagnostics are value-free: they name the environment variable
+  and its allowed range/constraint only and never echo raw environment content.
+- **Table scaling formula (deterministic, renderer-independent):**
+  - `promptSize` is the rune count of the newline-normalized prompt text
+    (`\r\n` and lone `\r` normalized to `\n`, matching `escapeCell`
+    normalization) — a renderer-independent proxy for rendered prompt height.
+  - `floor` characters act as the cushion so the tail never dominates the
+    prompt cell: `budgetBase = max(0, promptSize - floor)`.
+  - `target = clamp((budgetBase * scale) / 100, floor, ceiling)` using integer
+    floor division.
+  - The displayed tail for that row is the last `target` runes of the stored
+    tail, truncated with the word-boundary rule below; if the stored tail is
+    shorter than or equal to `target`, it is shown in full with no cut. A
+    rendered tail never exceeds `ceiling`; the defaults show 180 characters for
+    small prompts, grow with prompt size, and cap at 1000.
+  - **Absolute/fixed display mode** is `floor == ceiling` (for example 180/180)
+    or `scale 0` (which yields the floor); `scale 0` with `floor < ceiling`
+    displays the floor.
+- **List view:** the display length is fixed at
+  `PROMPTPACKET_LIST_REASONING_TAIL_LENGTH` (default 500); it does not scale
+  with prompt size, and it is deliberately not a complex per-view system.
+- **Word boundaries:** when either capture or render truncates, it never starts
+  the tail with half a word. If the last-N-rune window would start inside a
+  word, the cut advances past the partial leading word to the next word start
+  (and separating whitespace); the result is shorter than the budget (it never
+  exceeds it). If there is no whitespace boundary inside the window (for
+  example a single long token), it falls back to the exact last-N-rune suffix.
+  Text already at or under N runes is returned unchanged with no cut. The rule
+  is rune-based (Unicode-safe) and shared by capture and render.
+- **Order and invariants:** truncation happens before quote/escape of the
+  displayed tail; no ellipsis or marker is added. `redact-before-truncate`
+  holds at every length: capture redacts then truncates; render truncates
+  already-redacted stored text only. Quote/escape/newline-as-`<br>` handling,
+  the missing-tail `—`, headers (`Reasoning tail` presence computed from the
+  stored tail), injection findings and criteria/verdict behavior are unchanged.
+- **Structured output unchanged:** the `--json` structured report
+  (`report.rows[].reasoningTail`) and `extract` output keep the full captured
+  stored tail. Truncation only affects Markdown rendering.
+
 ### Table-only pipeline comments
 
 `promptpacket review-table --table-only <range>` renders only the range/log
@@ -140,9 +207,10 @@ pipelines call `review-table --table-only --view "$view"` and let
 
 `--table-only` cannot be combined with `--criteria`, `--criteria-file`,
 `--verdict` or `--json` (usage error, exit 2); `--view table|list` is allowed
-with `--table-only`. The default full output keeps the explicit review states
-below. The structured `--json` report still carries criteria/verdict states and
-deterministic findings for callers.
+with `--table-only`, and the reasoning-tail display environment variables apply
+to `--table-only` Markdown output the same way as full output. The default full
+output keeps the explicit review states below. The structured `--json` report
+still carries criteria/verdict states and deterministic findings for callers.
 
 ### Explicit states and exit codes
 

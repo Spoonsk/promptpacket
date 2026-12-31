@@ -141,7 +141,8 @@ type Options struct {
 	// touches the network itself.
 	RuleSets []*redaction.RuleSet
 	// ReasoningTailLength is the effective reasoningTailLength setting
-	// (redact-then-truncate; <= 0 keeps the whole redacted text).
+	// (redact-then-truncate at a word boundary; <= 0 keeps the whole redacted
+	// text; built-in capture default 2000).
 	ReasoningTailLength int
 	// OmitReasoningTail, when true, omits the optional reasoning tail entirely
 	// (no reasoning redaction/truncation). Zero value keeps existing capture

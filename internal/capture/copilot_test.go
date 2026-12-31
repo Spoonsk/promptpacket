@@ -165,8 +165,8 @@ func TestCopilotSyncCapturesRedactsAndIsIncremental(t *testing.T) {
 	if entries[0].Model.RawID != "copilot/gpt-5-mini" || entries[0].Model.Name != "GPT-5 mini" || entries[0].Model.Unresolved {
 		t.Errorf("entry0 resolved model = %+v", entries[0].Model)
 	}
-	if entries[0].ReasoningTail == "" || len([]rune(entries[0].ReasoningTail)) != 40 || strings.Contains(entries[0].ReasoningTail, syntheticReasonSecret) || !strings.Contains(entries[0].ReasoningTail, "narration tail") {
-		t.Errorf("entry0 reasoningTail = %q", entries[0].ReasoningTail)
+	if entries[0].ReasoningTail != "trailing narration tail" || strings.Contains(entries[0].ReasoningTail, syntheticReasonSecret) {
+		t.Errorf("entry0 reasoningTail = %q, want word-boundary tail", entries[0].ReasoningTail)
 	}
 	if got := entries[0].FilesChanged; len(got) != 1 || got[0] != "src/a.ts" {
 		t.Errorf("entry0 filesChanged = %v", got)

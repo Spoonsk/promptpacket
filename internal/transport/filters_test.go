@@ -5,9 +5,27 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Spoonsk/promptpacket/internal/config"
 	"github.com/Spoonsk/promptpacket/internal/logschema"
 	"github.com/Spoonsk/promptpacket/internal/orchestrator"
 )
+
+func TestHookOptionsReasoningTailLengthDefault2000AndExplicit(t *testing.T) {
+	if got := (HookOptions{}).reasoningTailLength(); got != 2000 {
+		t.Errorf("default hook reasoningTailLength = %d, want capture default 2000", got)
+	}
+	eff := config.DefaultEffective()
+	if got := (HookOptions{effective: &eff}).reasoningTailLength(); got != 2000 {
+		t.Errorf("default effective hook reasoningTailLength = %d, want 2000", got)
+	}
+	custom := config.DefaultEffective()
+	sv := custom.ByKey[config.SettingReasoningTailLength]
+	sv.IntValue = 180
+	custom.ByKey[config.SettingReasoningTailLength] = sv
+	if got := (HookOptions{effective: &custom}).reasoningTailLength(); got != 180 {
+		t.Errorf("explicit 180 hook reasoningTailLength = %d, want 180", got)
+	}
+}
 
 func auditEntry(id, source, session, ts string) logschema.Entry {
 	return auditEntryAt(id, source, session, ts, 1)

@@ -151,7 +151,7 @@ bounded by byte-capped file reads/SQLite busy timeout and query context, not
 preemptive mid-syscall; details are in
 [transport.md](transport.md#hard-internal-commit-path-timeout).
 
-**Optional fields** (filled in when cheaply exposed; absent otherwise, never blocking): reasoning effort, reasoning tail (last ~180 chars, configurable, redacted like prompts; capture is gated by the layered `reasoningTailCapture` boolean, default true, org policy can force it off so the field is omitted entirely and spooled tails are stripped), per-message model sequence (`messageModels`), files changed, token/context metrics, outcomes. Each log entry also carries its own **schema version** — notes outlive binaries. The schema leaves room for these from day one so adding them later is an extension, not a redesign. Model *availability* doesn't need capturing — in both environments we know exactly which models people can pick, so "used a weak model" is a fair, checkable critique.
+**Optional fields** (filled in when cheaply exposed; absent otherwise, never blocking): reasoning effort, reasoning tail (capture keeps the last 2,000 characters by default via `reasoningTailLength`, configurable with 0/-1 = whole, redacted like prompts and truncated at a word boundary; render-time Markdown display truncates the stored tail further to per-view display limits, see [review.md](review.md); capture is gated by the layered `reasoningTailCapture` boolean, default true, org policy can force it off so the field is omitted entirely and spooled tails are stripped), per-message model sequence (`messageModels`), files changed, token/context metrics, outcomes. Each log entry also carries its own **schema version** — notes outlive binaries. The schema leaves room for these from day one so adding them later is an extension, not a redesign. Model *availability* doesn't need capturing — in both environments we know exactly which models people can pick, so "used a weak model" is a fair, checkable critique.
 
 ### 2. Redaction — before anything is stored
 
@@ -242,6 +242,9 @@ The pipeline comment is **table-only** (`promptpacket review-table
 --table-only`): log state and prompt/model table (plus missing/empty-log
 notices). It has no acceptance criteria, findings or verdict sections; the
 interactive review adds those separately (amended ADR 0006, 2026-12-28).
+Reasoning-tail display limits for the table/list rendering are optional
+pipeline environment variables read by `review-table` at render time, not
+repository or org-policy configuration settings (see [review.md](review.md)).
 
 No server-side install or webhook service to authenticate across hosting providers — the pipeline runs inside each platform's own CI, with that platform's own credentials. And because the review skill can read the log straight from git, the whole presentation layer can be skipped without losing the review.
 
@@ -294,7 +297,7 @@ open-source tool with **no monetization**.
 
 **Out (back pocket, post-v1):**
 
-- **Full reasoning capture.** Lots of stored text and review tokens, and it widens the redaction surface (reasoning repeats secrets back). The *tail* (last ~180 characters, configurable) is an optional schema field in v1, populated only when the capture layer surfaces reasoning cheaply; full reasoning stays out.
+- **Full reasoning capture.** Lots of stored text and review tokens, and it widens the redaction surface (reasoning repeats secrets back). The *tail* (last 2,000 characters by default, configurable; display rendering truncates the stored tail further) is an optional schema field in v1, populated only when the capture layer surfaces reasoning cheaply; full reasoning stays out.
 - **Peak-context / compaction metrics** and upstream PRs to capture tools to get them. The motivating pattern (one session forever, repeated auto-compaction) is real, but v1 doesn't pin the build on other maintainers merging anything. Prompts and models are what matter first.
 - **Tools-available capture** — useful in theory, noise risk in practice with ~100 always-loaded tools.
 - **Outcome linking** (tests passed, merged clean, rework) — only if it comes free and bite-size; prompt review isn't a code-review replacement.

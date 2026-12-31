@@ -218,3 +218,44 @@ states, exit codes, skill behavior and example helper behavior live in
 - Evidence: issue #65; [configuration.md](../configuration.md);
   [review.md](../review.md); `internal/cli`, `internal/config`,
   `internal/skill/promptpacket-review/SKILL.md`.
+
+### 2026-12-31 — review-table render-time reasoning-tail display truncation (issue #69)
+
+- **Render-time display truncation only:** `promptpacket review-table`
+  truncates the stored reasoning tail for Markdown rendering (full and
+  `--table-only`, table and list views) at a word boundary (the cut advances
+  to the next word start when the window would start inside a word; single
+  long tokens fall back to the exact last-N suffix; text within budget is
+  unchanged). No ellipsis/marker is added and truncation happens before
+  quote/escape of the displayed tail.
+- **Defaults and scaling formula:** table view defaults to floor **180**
+  characters, scale **100**% and ceiling **1000** characters; list view has its
+  own fixed display default of **500** characters (deliberately not a
+  per-view system). For each table row: `promptSize` = rune count of the
+  newline-normalized prompt text (CRLF/lone CR normalized to LF);
+  `budgetBase = max(0, promptSize - floor)` (the floor acts as the cushion so
+  the tail never dominates the prompt cell);
+  `target = clamp((budgetBase * scale) / 100, floor, ceiling)` using integer
+  floor division; the displayed tail is the last `target` runes cut at a word
+  boundary, or the full stored tail when it is within budget. Absolute/fixed
+  display mode is `floor == ceiling` or `scale 0` (which yields the floor).
+- **Pipeline environment variables, not configuration:** the four limits are
+  read at render time from `PROMPTPACKET_TABLE_REASONING_TAIL_FLOOR`
+  (default 180), `PROMPTPACKET_TABLE_REASONING_TAIL_CEILING` (default 1000,
+  must be `>= floor`), `PROMPTPACKET_TABLE_REASONING_TAIL_SCALE` (default 100)
+  and `PROMPTPACKET_LIST_REASONING_TAIL_LENGTH` (default 500). They are
+  intentionally **not** repo/machine/org config settings or org-policy keys and
+  do not enter configuration resolution, `config`/`doctor` inspection or
+  policy layers; unset/empty uses defaults; invalid values (non-integer,
+  signs/whitespace/decimals/overflow, zero/negative, out of range, scale > 100,
+  floor > ceiling) fail loud exit 2 with a value-free diagnostic naming the
+  variable and allowed range/constraint. The example pipelines document them
+  and pass them through. `--json` report rows and `extract` output keep the
+  full captured stored tail unchanged; missing-tail `—`, header presence
+  computed from the stored tail, escaping/newline handling, injection findings
+  and criteria/verdict behavior are unchanged. The redact-before-truncate
+  invariant holds (render only truncates already-redacted stored text); no
+  criteria, verdict or pipeline policy change.
+- Evidence: issue #69; [review.md](../review.md);
+  [configuration.md](../configuration.md); [examples/README.md](../../examples/README.md);
+  `internal/reviewtable`, `internal/reasoningtail`, `internal/cli`.

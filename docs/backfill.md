@@ -176,7 +176,8 @@ its `assistant.message.reasoningText` values are grouped by user turn
 `turn_index` list; the per-assistant-step `turnId` resets per user message and
 is not the store's turn index), mapped to the actual store `turn_index`, passed
 through the existing capture redaction step, and truncated to
-`reasoningTailLength` before storage. If the events user-message count does not
+`reasoningTailLength` at a word boundary before storage (capture default 2,000
+characters). If the events user-message count does not
 match the store's turn count, the optional tail is omitted with a value-free
 warning rather than shifted to the wrong turn. Encrypted/opaque reasoning
 (`reasoningOpaque`) is ignored. The store's `turns.assistant_response` is the
