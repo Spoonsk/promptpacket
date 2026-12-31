@@ -408,7 +408,7 @@ func Init(r gitutil.Repo, opts Options) (Result, error) {
 	}
 	commonGitDir := r.CommonGitDir()
 	loadConfig := func(reviewSkillOverride *bool) config.Effective {
-		lo := config.LoadOptions{RepoRoot: r.Root, CommonGitDir: commonGitDir}
+		lo := config.LoadOptions{RepoRoot: r.Root, CommonGitDir: commonGitDir, BinaryVersion: productVersion}
 		if reviewSkillOverride != nil {
 			lo.ReviewSkillOverride = reviewSkillOverride
 		}

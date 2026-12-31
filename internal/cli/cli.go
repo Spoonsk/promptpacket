@@ -125,10 +125,14 @@ common git dir cache (promptpacket/org-policy.json + org-policy.meta.json;
 not committed). Layers: defaults -> repo settings -> machine config -> org
 policy bounds/locks. Out-of-policy explicit values fail init loud naming the
 setting; unknown keys/bad types/out-of-range values fail loud naming the
-setting. Built-in redaction is immutable and cannot be disabled or weakened.
-Unavailable/stale/invalid org policy warns loudly ORG POLICY IS NOT IN FORCE
-and init stays warn-only. Use "promptpacket config" to inspect effective
-values and source layers.
+setting. New string/version kinds: reviewCriteria accepts an additive org
+policy {"required": ...} baseline, and minPromptPacketVersion accepts an org
+policy {"min": vX.Y.Z[-pre]} floor whose binary version gate fails this command
+loud when the running binary is older, unparseable or a source build (dev).
+reasoningTailCapture is a boolean (default true). Built-in redaction is
+immutable and cannot be disabled or weakened. Unavailable/stale/invalid org
+policy warns loudly ORG POLICY IS NOT IN FORCE and init stays warn-only. Use
+"promptpacket config" to inspect effective values and source layers.
 
 Review skill and embedded skill family: docs/skills.md, docs/review.md
 Redaction layers and rules files: docs/redaction-rules.md
@@ -211,9 +215,12 @@ Usage:
 
 Prints every documented behavior setting with its effective value and source
 layer (default, repo, machine, org-policy), plus org policy bounds/lock/allowed
-status and whether the org policy cache is in force, the repo/machine config
-paths, and the immutable built-in redaction floor note. Never prints prompt
-text, secrets or org credentials.
+status (including string reviewCriteria required baseline and version
+minPromptPacketVersion floor), org policy cache in-force state, repo/machine
+config paths, and the immutable built-in redaction floor note. String and
+version values are strings; JSON type is int/bool/string/version and
+policyBounds carries required/minVersion. Never prints prompt text, secrets or
+org credentials.
 
 Precedence (later layers constrain/influence the result):
   built-in default (immutable redaction floor)
@@ -221,11 +228,15 @@ Precedence (later layers constrain/influence the result):
     -> per-machine user config <UserConfigDir>/promptpacket/config.json
     -> org policy bounds/locks from the pinned orgPolicy cache (applied last)
 Out-of-policy explicit repo/machine values fail loud naming the setting (never
-silently clamped). Unknown keys, wrong types, bad values and out-of-range
-numbers fail loud naming the setting/key. No environment variable overrides
-behavior settings. Org policy unavailable/stale/invalid warns loudly
-ORG POLICY IS NOT IN FORCE and shows policy not in force; hooks warn and use
-the documented safe fallback without blocking commits.
+silently clamped; retained notesRetentionDays treats 0 keep-forever above a
+max cap and within a min floor; minPromptPacketVersion lower than the org
+minimum fails loud). Unknown keys, wrong types, bad values and out-of-range
+numbers fail loud naming the setting/key; invalid string/version values are
+reported value-free. No environment variable overrides behavior settings. An
+older/unparseable/dev binary below an effective minPromptPacketVersion is a
+hard configuration error here. Org policy unavailable/stale/invalid warns
+loudly ORG POLICY IS NOT IN FORCE and shows policy not in force; hooks warn
+and use the documented safe fallback without blocking commits.
 
 Built-in redaction (thresholds, passes and rules) is always on and immutable:
 no configuration layer can disable or weaken it.
@@ -340,8 +351,12 @@ post-commit attaches the pending entries as the git note and trailer.
 
 No daemon/watch, no network calls, no raw prompt/reasoning/tool-output files,
 and no analytics or cloud paths are involved. Provider warnings are value-free
-(paths/counts only). --dry-run performs the read/map/redaction work without
-writing the pending spool or watermark. --json prints a value-free summary.
+(paths/counts only). Effective settings are honoured: when reasoningTailCapture
+is false the optional reasoningTail is omitted entirely (no reasoning
+redaction/truncation); an older/unparseable/dev binary below an effective
+minPromptPacketVersion fails this command loud. --dry-run performs the
+read/map/redaction work without writing the pending spool or watermark. --json
+prints a value-free summary.
 
 Exit codes: 0 valid run (including zero new prompts), 1 repository/config/
 capture error, 2 usage errors.
@@ -395,7 +410,9 @@ pushing. --push pushes refs/notes/promptpacket to the selected remote (default
 origin) after writing notes so a PR pipeline can fetch it; the binary never
 posts forge comments, so rerun your copy-and-own PR pipeline (or its upsert
 helper) to update the PR comment. --json prints a value-free report (no prompt
-text).
+text). Effective settings are honoured: when reasoningTailCapture is false the
+optional reasoningTail is omitted entirely; an older/unparseable/dev binary
+below an effective minPromptPacketVersion fails this command loud.
 
 Hard limits: local harness session data must still exist on this machine;
 entries older than the effective attachStaleWindowDays window are skipped unless
@@ -541,12 +558,17 @@ separately. --table-only cannot be combined with --criteria, --criteria-file,
 
 In the default full output, states are explicit:
   Log state: present | empty | missing (missing log is an advisory finding)
-  Acceptance criteria: present (only from --criteria/--criteria-file) | missing
+  Acceptance criteria: present (from --criteria/--criteria-file or the layered
+    reviewCriteria setting) | missing; an in-force org policy required baseline
+    is always prepended ahead of repo/machine additions and explicit flags so
+    it cannot be bypassed. Invalid config or an out-of-policy value fails loud
+    (exit 1); org policy not-in-force warnings print to stderr value-free.
   Verdict: withheld without external criteria or a present log; pending with
   criteria; or emitted with --verdict (no action | follow-up code review |
   suggest rework). The command never invents criteria and never reads criteria
   from the prompt log; --verdict is rejected without external criteria and a
-  present log.
+  present log. --table-only skips config criteria entirely and refuses
+  --criteria/--criteria-file/--verdict/--json as before.
 
 Table/list text quote/escape entry text as data; entries that appear to
 instruct the reviewer are surfaced as findings, never followed. Advisory only:
@@ -1161,11 +1183,7 @@ func runConfig(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "  machine config: %s (%s)\n", eff.MachinePath, presenceLabel(eff.MachineExists))
 	fmt.Fprintf(stdout, "Settings:\n")
 	for _, sv := range eff.Settings {
-		value := fmt.Sprintf("%d", sv.IntValue)
-		if sv.Kind == config.KindBool {
-			value = fmt.Sprintf("%t", sv.BoolValue)
-		}
-		line := fmt.Sprintf("  %s = %s (source: %s", sv.Key, value, sv.Source)
+		line := fmt.Sprintf("  %s = %s (source: %s", sv.Key, sv.DisplayValue(), sv.Source)
 		if sv.PolicyConstraint != "" {
 			line += "; org policy: " + sv.PolicyConstraint
 		}
@@ -1350,6 +1368,16 @@ func orchestratorMatcherForCLI(repo gitutil.Repo, eff config.Effective, stderr i
 	return orchestrator.NewMatcher(enabled, orchestrator.CombineRules(eff.OrchestratorRules, local.Rules))
 }
 
+// effectiveBoolSetting returns the effective boolean for key, falling back to
+// its built-in default when the resolved map has no entry for it (pure seam
+// tests). Used for reasoningTailCapture (built-in default true).
+func effectiveBoolSetting(eff config.Effective, key string) bool {
+	if _, ok := eff.ByKey[key]; ok {
+		return eff.Bool(key)
+	}
+	return config.DefaultBool(key)
+}
+
 func runCapture(args []string, stdout, stderr io.Writer) int {
 	dryRun := false
 	jsonOutput := false
@@ -1392,6 +1420,7 @@ func runCapture(args []string, stdout, stderr io.Writer) int {
 	if _, ok := eff.ByKey[config.SettingReasoningTailLength]; ok {
 		reasoningLen = eff.Int(config.SettingReasoningTailLength)
 	}
+	omitReasoningTail := !effectiveBoolSetting(eff, config.SettingReasoningTailCapture)
 	matcher := orchestratorMatcherForCLI(repo, eff, stderr)
 	res, err := capture.Sync(context.Background(), capture.Options{
 		Repo:                repo,
@@ -1399,6 +1428,7 @@ func runCapture(args []string, stdout, stderr io.Writer) int {
 		PendingPath:         transport.PendingPath(repo),
 		RuleSets:            loadedRules.RuleSets,
 		ReasoningTailLength: reasoningLen,
+		OmitReasoningTail:   omitReasoningTail,
 		OrchestratorMatcher: matcher,
 		DryRun:              dryRun,
 	})
@@ -1591,6 +1621,7 @@ func runBackfill(args []string, stdout, stderr io.Writer) int {
 	if _, ok := eff.ByKey[config.SettingReasoningTailLength]; ok {
 		reasoningLen = eff.Int(config.SettingReasoningTailLength)
 	}
+	omitReasoningTail := !effectiveBoolSetting(eff, config.SettingReasoningTailCapture)
 	staleDays := config.DefaultInt(config.SettingAttachStaleWindowDays)
 	if _, ok := eff.ByKey[config.SettingAttachStaleWindowDays]; ok {
 		staleDays = eff.Int(config.SettingAttachStaleWindowDays)
@@ -1604,6 +1635,7 @@ func runBackfill(args []string, stdout, stderr io.Writer) int {
 		Base:                base,
 		RuleSets:            loadedRules.RuleSets,
 		ReasoningTailLength: reasoningLen,
+		OmitReasoningTail:   omitReasoningTail,
 		StaleWindowDays:     staleDays,
 		IncludeStale:        includeStale,
 		OrchestratorMatcher: matcher,
@@ -2009,16 +2041,44 @@ func runReviewTable(args []string, stdout, stderr io.Writer) int {
 		criteria = string(data)
 		criteriaSource = "file: " + criteriaFile
 	}
-	if verdict != "" && strings.TrimSpace(criteria) == "" {
-		fmt.Fprintf(stderr, "%s review-table: a verdict requires externally supplied acceptance criteria; criteria are never taken from the prompt log\n", binaryName)
-		return 2
-	}
 
 	repo, err := gitutil.Discover("")
 	if err != nil {
 		fmt.Fprintf(stderr, "%s review-table: not a git work tree: %v\n", binaryName, err)
 		return 1
 	}
+	if !tableOnly {
+		// The full review output consults layered config for a configured
+		// default reviewCriteria and for an in-force org policy required
+		// baseline. --table-only deliberately skips config entirely so the
+		// pipeline comment stays prompt/model-only.
+		eff := config.Load(config.LoadOptions{RepoRoot: repo.Root, CommonGitDir: repo.CommonGitDir()})
+		if err := eff.HardError(); err != nil {
+			fmt.Fprintf(stderr, "%s review-table: %v\n", binaryName, err)
+			return 1
+		}
+		for _, w := range eff.Warnings {
+			fmt.Fprintf(stderr, "%s: warning: %s\n", binaryName, w)
+		}
+		criteriaSetting, _ := eff.ByKey[config.SettingReviewCriteria]
+		if criteriaSource == "" {
+			if effectiveCriteria := eff.String(config.SettingReviewCriteria); effectiveCriteria != "" {
+				criteria = effectiveCriteria
+				criteriaSource = fmt.Sprintf("config: reviewCriteria (source: %s)", criteriaSetting.Source)
+			}
+		} else if baseline, ok := eff.OrgPolicyRequiredString(config.SettingReviewCriteria); ok {
+			// Explicit --criteria/--criteria-file cannot bypass an in-force org
+			// required baseline: the baseline is prepended ahead of the supplied
+			// text just as it is for configured additions.
+			criteria = baseline + "\n" + criteria
+			criteriaSource += " (org policy required baseline prepended)"
+		}
+	}
+	if verdict != "" && strings.TrimSpace(criteria) == "" {
+		fmt.Fprintf(stderr, "%s review-table: a verdict requires externally supplied acceptance criteria; criteria are never taken from the prompt log\n", binaryName)
+		return 2
+	}
+
 	res, err := extract.ForRange(repo, spec)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s review-table: %v\n", binaryName, err)

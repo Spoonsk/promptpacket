@@ -31,6 +31,7 @@ type Options struct {
 	Base                string // optional explicit base ref for <base>..<branch> targeting; requires Branch and excludes Range
 	RuleSets            []*redaction.RuleSet
 	ReasoningTailLength int
+	OmitReasoningTail   bool
 	OrchestratorMatcher orchestrator.Matcher
 	StaleWindowDays     int
 	IncludeStale        bool // bypass only the attachStaleWindowDays entry cutoff for this run (existing notes/watermark gate unchanged)
@@ -150,6 +151,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		PendingPath:         transport.PendingPath(opts.Repo),
 		RuleSets:            opts.RuleSets,
 		ReasoningTailLength: opts.ReasoningTailLength,
+		OmitReasoningTail:   opts.OmitReasoningTail,
 		OrchestratorMatcher: opts.OrchestratorMatcher,
 		Now:                 opts.Now,
 		ProviderLocations:   opts.ProviderLocations,

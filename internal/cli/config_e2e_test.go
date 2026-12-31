@@ -60,10 +60,12 @@ type cliConfigJSON struct {
 		PolicyConstraint string `json:"policyConstraint"`
 		PolicyLocked     bool   `json:"policyLocked"`
 		PolicyBounds     struct {
-			Min     *int   `json:"min"`
-			Max     *int   `json:"max"`
-			Allowed []bool `json:"allowed"`
-			Locked  bool   `json:"locked"`
+			Min        *int    `json:"min"`
+			Max        *int    `json:"max"`
+			Allowed    []bool  `json:"allowed"`
+			Locked     bool    `json:"locked"`
+			Required   *string `json:"required"`
+			MinVersion *string `json:"minVersion"`
 		} `json:"policyBounds"`
 	} `json:"settings"`
 	OrgPolicy struct {
@@ -124,6 +126,9 @@ func TestE2EConfigDefaultsPlainAndJSONInspection(t *testing.T) {
 		"notesRetentionDays = 0 (source: default)",
 		"reviewSkill = true (source: default)",
 		"orchestratorPromptCapture = false (source: default)",
+		`reviewCriteria = "" (source: default)`,
+		"reasoningTailCapture = true (source: default)",
+		`minPromptPacketVersion = "" (source: default)`,
 		"Org policy: not configured",
 		"Redaction floor:",
 		"immutable",
@@ -143,8 +148,8 @@ func TestE2EConfigDefaultsPlainAndJSONInspection(t *testing.T) {
 	if rep.SchemaVersion != "promptpacket-config/0.1" {
 		t.Errorf("schemaVersion = %q", rep.SchemaVersion)
 	}
-	if len(rep.Settings) != 9 {
-		t.Errorf("settings = %d, want 9", len(rep.Settings))
+	if len(rep.Settings) != 12 {
+		t.Errorf("settings = %d, want 12", len(rep.Settings))
 	}
 	if rep.RepoConfigPath == "" || rep.MachineConfigPath == "" {
 		t.Errorf("config paths missing: repo=%q machine=%q", rep.RepoConfigPath, rep.MachineConfigPath)
@@ -152,7 +157,7 @@ func TestE2EConfigDefaultsPlainAndJSONInspection(t *testing.T) {
 	if rep.RepoConfigPresent || rep.MachineConfigPresent {
 		t.Errorf("config present flags = %v/%v, want false/false", rep.RepoConfigPresent, rep.MachineConfigPresent)
 	}
-	for _, key := range []string{"attachStaleWindowDays", "hookTimeoutSeconds", "reasoningTailLength", "orgRulesFetchTimeoutSeconds", "visibilityCheckTimeoutSeconds", "localLogRetentionDays", "notesRetentionDays", "reviewSkill", "orchestratorPromptCapture"} {
+	for _, key := range []string{"attachStaleWindowDays", "hookTimeoutSeconds", "reasoningTailLength", "orgRulesFetchTimeoutSeconds", "visibilityCheckTimeoutSeconds", "localLogRetentionDays", "notesRetentionDays", "reviewSkill", "orchestratorPromptCapture", "reviewCriteria", "reasoningTailCapture", "minPromptPacketVersion"} {
 		_, source, _, _ := rep.setting(t, key)
 		if source != "default" {
 			t.Errorf("%s source = %q, want default", key, source)
@@ -166,6 +171,33 @@ func TestE2EConfigDefaultsPlainAndJSONInspection(t *testing.T) {
 	}
 	if v, _, _, _ := rep.setting(t, "notesRetentionDays"); v != float64(0) {
 		t.Errorf("notesRetentionDays = %v, want 0 (keep forever)", v)
+	}
+	if v, _, _, _ := rep.setting(t, "reviewCriteria"); v != "" {
+		t.Errorf("reviewCriteria = %v, want empty string", v)
+	}
+	if v, _, _, _ := rep.setting(t, "reasoningTailCapture"); v != true {
+		t.Errorf("reasoningTailCapture = %v, want true", v)
+	}
+	if v, _, _, _ := rep.setting(t, "minPromptPacketVersion"); v != "" {
+		t.Errorf("minPromptPacketVersion = %v, want empty string", v)
+	}
+	for _, want := range []struct{ key, typ string }{
+		{"reviewCriteria", "string"},
+		{"minPromptPacketVersion", "version"},
+		{"reasoningTailCapture", "bool"},
+	} {
+		found := false
+		for _, s := range rep.Settings {
+			if s.Key == want.key {
+				found = true
+				if s.Type != want.typ {
+					t.Errorf("%s type = %q, want %q", want.key, s.Type, want.typ)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("setting %q missing from config JSON", want.key)
+		}
 	}
 	if rep.OrgPolicy.Configured || rep.OrgPolicy.InForce {
 		t.Errorf("org policy = %+v, want not configured", rep.OrgPolicy)
@@ -495,8 +527,8 @@ func TestE2EOrgPolicyFetchCacheStaleWindowOverrideAndStalePin(t *testing.T) {
 	if v, src, constraint, locked := rep.setting(t, "hookTimeoutSeconds"); v != float64(1) || src != "org-policy" || !locked || !strings.Contains(constraint, "locked to 1") {
 		t.Errorf("hookTimeoutSeconds = %v source %q constraint %q locked %v, want 1 org-policy locked", v, src, constraint, locked)
 	}
-	if v, src, constraint, locked := rep.setting(t, "notesRetentionDays"); v != float64(30) || src != "org-policy" || locked || !strings.Contains(constraint, "clamped to org policy minimum 30") {
-		t.Errorf("notesRetentionDays = %v source %q constraint %q locked %v, want 30 org-policy clamped", v, src, constraint, locked)
+	if v, src, constraint, locked := rep.setting(t, "notesRetentionDays"); v != float64(365) || src != "org-policy" || locked || !strings.Contains(constraint, "clamped to org policy maximum 365") {
+		t.Errorf("notesRetentionDays = %v source %q constraint %q locked %v, want 365 org-policy clamped max", v, src, constraint, locked)
 	}
 	if !rep.OrgPolicy.InForce || !rep.OrgPolicy.Configured || rep.OrgPolicy.Pointer == nil || rep.OrgPolicy.Pointer.Commit != commit {
 		t.Errorf("orgPolicy JSON = %+v", rep.OrgPolicy)

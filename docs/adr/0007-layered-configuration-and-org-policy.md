@@ -1,6 +1,6 @@
 # ADR 0007: Layered configuration and pinned org policy
 
-Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-29)
+Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-29); amended (2026-12-31)
 
 ## Context
 
@@ -177,3 +177,78 @@ in PR #37.
 - Evidence: issue #79; [skills.md](../skills.md);
   [configuration.md](../configuration.md); `internal/config/defs.go`,
   `internal/setup`.
+
+### 2026-12-31 — org-level policy settings beyond redaction rules: string/version kinds, reasoning-tail capture and keep-forever retention bounds (issue #65)
+
+- **New setting kinds and tighten-only org policy rules:** the canonical settings
+  table gains string and version kinds (alongside int and bool) with documented
+  single-source definitions and drift-tested table. `reviewCriteria` is a string
+  setting (default empty = no configured default; layers default, repo, machine,
+  org-policy): explicit values are strict non-empty strings (rejected
+  value-free if non-string/empty-or-whitespace-only/NUL/oversized > 64 KiB).
+  Its org policy rule is `{"required":"<baseline>"}` (non-empty string bounded
+  the same 64 KiB; unknown policy keys rejected value-free naming the setting),
+  and composition is **additive tighten-only**: the org baseline is always
+  included first, then a newline, then any repo/machine additions (identical
+  text after trailing-whitespace comparison deduplicated); with no explicit
+  lower-layer value the effective value is the baseline with source
+  `org-policy`, with explicit additions the source stays `repo`/`machine` plus a
+  constraint stating the baseline was prepended. String settings cannot be
+  loosened by lower layers; the enforced invariant is baseline presence (text
+  cannot be semantically scored; documented adversarial note).
+  `minPromptPacketVersion` is a version setting (default empty = no minimum;
+  strict release tag `vMAJOR.MINOR.PATCH[-PRERELEASE]` validated by
+  `internal/version`, rejected value-free if non-string/invalid/empty explicit):
+  its org policy rule is `{"min":"vX.Y.Z[-pre]"}` (unknown policy keys including
+  `max` rejected value-free with allowed `min`). Explicit repo/machine values
+  below the floor fail loud naming the setting and org policy minimum version
+  (never clamped); equal/higher values keep their layer source plus constraint;
+  the built-in empty default clamps to `min` with source `org-policy`. Effective
+  inspection (`promptpacket config` plain + JSON) shows type/value/source and
+  `policyBounds.required` / `policyBounds.minVersion`; JSON `type` is
+  `string`/`version` with string value.
+- **`reasoningTailCapture` boolean setting** (default **true**; layers default,
+  repo, machine, org-policy) uses the existing bool policy model
+  (`allowed`/`forced`); org policy can force/lock false and explicit
+  repo/machine true against a force-off fails loud via that model/hook fallback.
+  When false, capture skips reasoning redaction/truncation and omits
+  `reasoningTail` (optional schema field simply omitted, no schema change);
+  `commit-msg` hook, `promptpacket capture`, `promptpacket backfill` pass the
+  effective setting (`OmitReasoningTail`), and both commit hooks strip any
+  pre-existing spooled `reasoningTail` during filtering before
+  attach/trailer-hash consistency so an in-force force-off cannot be bypassed.
+- **`notesRetentionDays` keep-forever-aware floor/cap ordering:** the setting
+  stays reserved/no pruning, but its policy bounds now treat `0` = keep forever
+  as **above any finite `max` cap** (cap = must delete after no more than N
+  days) and **satisfying any `min` floor** (floor = must keep at least N days).
+  Explicit repo/machine `0` under a `max` bound fails loud naming the setting
+  and org policy maximum (keep-forever exceeds cap; never clamped); positive
+  values below `min` / above `max` fail loud; in-bounds values keep their layer
+  source plus constraint. Built-in default `0` under a `max` bound tightens to
+  the cap (or locked value when `min==max`) with source `org-policy` and
+  clamped/locked constraint; under a `min`-only floor default `0` stays
+  `default` with the bounds constraint (not clamped up to `min`). Out-of-policy
+  explicit fallback uses the default then the same policy bounding. Generic int
+  settings keep their existing arithmetic semantics.
+- **Minimum PromptPacket version gate:** in `config.Load` (test seam
+  `LoadOptions.BinaryVersion`, default `version.Version`) when effective
+  `minPromptPacketVersion` is non-empty the running binary is compared with the
+  minimum; an older binary, an unparseable version, or `version.Version ==
+  "dev"` (source build, fail-closed limitation; releases stamp the tag via
+  `-ldflags`) appends a hard config Problem naming the setting, binary version
+  and required minimum. Consequences: strict surfaces (`config`, `init`,
+  `capture`, `backfill`, full `review-table`, and `doctor`'s configuration
+  check report broken) fail loud; hooks include it in HookWarnings warning
+  loudly while still exiting 0 (warn-only commit contract). A pre-feature
+  binary rejects the unknown policy setting/rule kind and prints the loud
+  `ORG POLICY IS NOT IN FORCE` banner rather than silently applying policy.
+  `review-table` full output now loads effective config (config criteria
+  default and org baseline); `--table-only` skips config criteria entirely.
+- **Tighten-only composition invariant:** org policy applies last as bounds,
+  locks, additive baselines or floors; explicit repo/machine values outside
+  bounds fail loud (never silently clamped) even when shadowed by another
+  layer, and the built-in default is bounded/enforced by policy. No pruning
+  behavior is added by `notesRetentionDays`; no env override layer is added.
+- Evidence: issue #65; [configuration.md](../configuration.md);
+  [review.md](../review.md); `internal/config`, `internal/capture`,
+  `internal/transport`, `internal/backfill`, `internal/cli`, `internal/setup`.

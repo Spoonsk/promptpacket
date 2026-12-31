@@ -310,3 +310,128 @@ func TestHookTimeoutUsesConfiguredValueRepoMachineAndOrgPolicy(t *testing.T) {
 		run(t, r)
 	})
 }
+
+func TestHookReasoningTailCaptureStripsSpooledTails(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	newEntry := func() logschema.Entry {
+		e := hookEntryAt("reasoning-tail-entry", fixedNow.Add(-time.Minute))
+		e.ReasoningTail = "spooled reasoning tail marker [REDACTED:secret]"
+		return e
+	}
+
+	t.Run("false strips tail in both hooks and trailer hash matches note", func(t *testing.T) {
+		isolateHookUserConfig(t)
+		r, _ := newTimeoutHookRepo(t)
+		writeHookRepoConfig(t, r, `{"settings":{"reasoningTailCapture":false}}`)
+		writeTimeoutPending(t, r, newEntry())
+
+		msgFile := filepath.Join(t.TempDir(), "COMMIT_EDITMSG")
+		if err := os.WriteFile(msgFile, []byte("Synthetic reasoning commit\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var commitStderr bytes.Buffer
+		if err := HookCommitMsgWithOptions(r, msgFile, &commitStderr, HookOptions{Now: func() time.Time { return fixedNow }}); err != nil {
+			t.Fatalf("HookCommitMsgWithOptions: %v", err)
+		}
+		msgData, err := os.ReadFile(msgFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		trailers := ParseTrailers(string(msgData))
+		hashes := trailers[TrailerHash]
+		if len(hashes) != 1 {
+			t.Fatalf("trailer hashes = %v, want 1 (message:\n%s)", hashes, msgData)
+		}
+
+		var postStderr bytes.Buffer
+		if err := HookPostCommitWithOptions(r, &postStderr, HookOptions{Now: func() time.Time { return fixedNow }}); err != nil {
+			t.Fatalf("HookPostCommitWithOptions: %v", err)
+		}
+		head, err := r.RunString("rev-parse", "HEAD")
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, exists, err := r.ReadNote(logschema.NoteRef, strings.TrimSpace(head))
+		if err != nil || !exists {
+			t.Fatalf("note exists=%v err=%v", exists, err)
+		}
+		entries, perr := logschema.ParseStream(body)
+		if perr != nil || len(entries) != 1 {
+			t.Fatalf("note entries = %+v err=%v", entries, perr)
+		}
+		if entries[0].ReasoningTail != "" {
+			t.Errorf("note reasoningTail = %q, want stripped before attach", entries[0].ReasoningTail)
+		}
+		if strings.Contains(string(body), "spooled reasoning tail marker") {
+			t.Errorf("note body leaked stripped reasoning tail: %s", body)
+		}
+		kept, _ := filterPendingEntriesWithTailOptions([]logschema.Entry{newEntry()}, nil, fixedNow, 30, false, true)
+		if len(kept) != 1 || kept[0].ReasoningTail != "" {
+			t.Errorf("filtered entries with omitReasoningTail = %+v, want tail stripped", kept)
+		}
+		keptTrue, _ := filterPendingEntriesWithTailOptions([]logschema.Entry{newEntry()}, nil, fixedNow, 30, false, false)
+		if len(keptTrue) != 1 || keptTrue[0].ReasoningTail == "" {
+			t.Errorf("filtered entries with capture enabled = %+v, want tail kept", keptTrue)
+		}
+	})
+
+	t.Run("true regression preserves tail by default", func(t *testing.T) {
+		isolateHookUserConfig(t)
+		r, _ := newTimeoutHookRepo(t)
+		writeTimeoutPending(t, r, newEntry())
+		var stderr bytes.Buffer
+		if err := HookPostCommitWithOptions(r, &stderr, HookOptions{Now: func() time.Time { return fixedNow }}); err != nil {
+			t.Fatalf("HookPostCommitWithOptions: %v", err)
+		}
+		head, err := r.RunString("rev-parse", "HEAD")
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, exists, err := r.ReadNote(logschema.NoteRef, strings.TrimSpace(head))
+		if err != nil || !exists {
+			t.Fatalf("note exists=%v err=%v", exists, err)
+		}
+		entries, perr := logschema.ParseStream(body)
+		if perr != nil || len(entries) != 1 {
+			t.Fatalf("note entries = %+v err=%v", entries, perr)
+		}
+		if entries[0].ReasoningTail == "" {
+			t.Errorf("default reasoningTailCapture true dropped the tail")
+		}
+	})
+
+	t.Run("org policy force-off warns loud on explicit repo true and still strips", func(t *testing.T) {
+		isolateHookUserConfig(t)
+		r, _ := newTimeoutHookRepo(t)
+		policyBytes := []byte(`{"settings":{"reasoningTailCapture":{"forced":false}}}`)
+		pointer := testPolicyPointer(policyBytes)
+		writeHookRepoConfig(t, r, `{"settings":{"reasoningTailCapture":true},"orgPolicy":{"source":"`+pointer.Source+`","path":"`+pointer.Path+`","commit":"`+pointer.Commit+`","sha256":"`+pointer.SHA256+`"}}`)
+		if err := rulelayers.WriteOrgPolicyCache(r.CommonGitDir(), pointer, policyBytes); err != nil {
+			t.Fatal(err)
+		}
+		writeTimeoutPending(t, r, newEntry())
+		var stderr bytes.Buffer
+		if err := HookPostCommitWithOptions(r, &stderr, HookOptions{Now: func() time.Time { return fixedNow }}); err != nil {
+			t.Fatalf("HookPostCommitWithOptions: %v", err)
+		}
+		out := stderr.String()
+		if !strings.Contains(out, "reasoningTailCapture") || !strings.Contains(out, "not allowed by org policy") || !strings.Contains(out, "forced to false") {
+			t.Errorf("hook warning missing reasoningTailCapture policy violation:\n%s", out)
+		}
+		head, err := r.RunString("rev-parse", "HEAD")
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, exists, err := r.ReadNote(logschema.NoteRef, strings.TrimSpace(head))
+		if err != nil || !exists {
+			t.Fatalf("note exists=%v err=%v", exists, err)
+		}
+		entries, perr := logschema.ParseStream(body)
+		if perr != nil || len(entries) != 1 {
+			t.Fatalf("note entries = %+v err=%v", entries, perr)
+		}
+		if entries[0].ReasoningTail != "" {
+			t.Errorf("org policy force-off did not strip spooled reasoningTail: %q", entries[0].ReasoningTail)
+		}
+	})
+}

@@ -25,7 +25,8 @@ rather than silently chosen. Recorded in
   per-entry schema version.
 - **Optional schema** (absent unless the capture source exposes it cheaply, never
   blocking): reasoning effort, reasoning tail (last ~180 characters, configurable,
-  redacted), per-message model sequence (`messageModels`), files changed,
+  redacted like prompts; omitted entirely when `reasoningTailCapture` is false —
+  no schema change), per-message model sequence (`messageModels`), files changed,
   token/context metrics, outcomes, an optional prompt-origin label for
   orchestrated work, and optional per-entry branch attribution
   (`branch`/`branchBasis`).

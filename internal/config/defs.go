@@ -27,6 +27,9 @@ const (
 	SettingNotesRetentionDays            = "notesRetentionDays"
 	SettingReviewSkill                   = "reviewSkill"
 	SettingOrchestratorPromptCapture     = "orchestratorPromptCapture"
+	SettingReviewCriteria                = "reviewCriteria"
+	SettingReasoningTailCapture          = "reasoningTailCapture"
+	SettingMinPromptPacketVersion        = "minPromptPacketVersion"
 )
 
 // Config surface paths and formats.
@@ -44,6 +47,9 @@ const (
 	PolicySchemaVersion = "promptpacket-policy/0.1"
 	// MaxPolicyFileBytes bounds an org policy file at 1 MiB.
 	MaxPolicyFileBytes = 1 << 20
+	// MaxStringSettingBytes bounds string/version setting values and string
+	// org policy baselines at 64 KiB.
+	MaxStringSettingBytes = 64 << 10
 )
 
 // Layer source labels shown by effective-config inspection.
@@ -58,18 +64,21 @@ const (
 type Kind string
 
 const (
-	KindInt  Kind = "int"
-	KindBool Kind = "bool"
+	KindInt     Kind = "int"
+	KindBool    Kind = "bool"
+	KindString  Kind = "string"
+	KindVersion Kind = "version"
 )
 
 // SettingDef is one canonical behavior setting definition. Definitions are the
 // single source for defaults, hard allowed ranges and the generated table in
 // docs/configuration.md (a drift test compares the doc against this table).
 type SettingDef struct {
-	Key         string
-	Kind        Kind
-	DefaultInt  int
-	DefaultBool bool
+	Key           string
+	Kind          Kind
+	DefaultInt    int
+	DefaultBool   bool
+	DefaultString string
 	// Min/Max are the built-in hard allowed range for integer settings.
 	Min int
 	Max int
@@ -157,7 +166,7 @@ var settingDefs = []SettingDef{
 		Max:        36500,
 		Unit:       "days",
 		Layers:     "default, repo, machine, org-policy",
-		Effect:     "Reserved retention cut-off for prompt notes; no pruning is implemented in v1; 0 keeps notes forever; positive values are validated/inspectable only until an opt-in prune/archive feature ships.",
+		Effect:     "Reserved retention cut-off for prompt notes; no pruning is implemented in v1; 0 keeps notes forever; positive values are validated/inspectable only until an opt-in prune/archive feature ships. Org policy bounds are keep-forever-aware: 0 is above any finite max cap (delete after no more than N days) and satisfies any min floor (keep at least N days).",
 		Tradeoff:   "Keeping notes forever preserves long-tail coaching/audit history; a positive cut-off would bound notes growth and support privacy-driven retention once an opt-in feature ships, but cleanup carries history-rewrite and stale-clone resurrection risk when it is ever run.",
 	},
 	{
@@ -176,11 +185,33 @@ var settingDefs = []SettingDef{
 		Effect:      "Master opt-in for capturing direct-child orchestrator/subagent prompts. Default false keeps the human-first default (orchestrator prompts stay excluded with count warnings). When true, committed orchestratorCaptureRules (and local per-clone promptpacket.captureOrchestratorSession exact-session rules) select which direct-child sessions are captured as promptOrigin orchestrator; with no rules nothing is captured. Org policy can force/lock it off ({forced:false}/allowed:[false]); built-in redaction and visibility locks are unaffected.",
 		Tradeoff:    "Enabling includes orchestrator-authored prompts in repo history (same visibility and capture-time redaction as human prompts) and can add volume; keeping false preserves human-only logs by default.",
 	},
+	{
+		Key:      SettingReviewCriteria,
+		Kind:     KindString,
+		Layers:   "default, repo, machine, org-policy",
+		Effect:   "Configured default acceptance criteria for the full `promptpacket review-table` output (never --table-only) when no --criteria/--criteria-file is supplied. Org policy can require an additive baseline ({required: ...}) that is always included ahead of repo/machine additions and can never be removed; criteria still come only from external flags/config, never from the prompt log.",
+		Tradeoff: "A shared default keeps reviews on one bar without copy-pasting; criteria text is free-form and cannot be semantically scored, so org policy can enforce that the baseline is present but not its meaning.",
+	},
+	{
+		Key:         SettingReasoningTailCapture,
+		Kind:        KindBool,
+		DefaultBool: true,
+		Layers:      "default, repo, machine, org-policy",
+		Effect:      "Whether capture records the optional redacted reasoning tail (length from reasoningTailLength). When false, capture/backfill omit reasoningTail entirely (no reasoning redaction/truncation) and both commit hooks strip any pre-existing spooled reasoningTail before attach/trailer hashing so an org-policy force-off cannot be bypassed.",
+		Tradeoff:    "True keeps the optional reasoning hint for review while widening stored text, review tokens and redaction surface; forcing false reduces privacy exposure and note size but removes that review signal.",
+	},
+	{
+		Key:      SettingMinPromptPacketVersion,
+		Kind:     KindVersion,
+		Layers:   "default, repo, machine, org-policy",
+		Effect:   "Minimum PromptPacket binary version required for this repository. Org policy can set a floor ({min: vX.Y.Z[-pre]}); explicit repo/machine values below the floor fail loud (never clamped), and when effective minPromptPacketVersion is non-empty an older binary, a source build reporting dev, or an unparseable version gets a hard config problem (config/init/capture/backfill/doctor fail loud; hooks warn loudly but still exit 0). Pre-feature binaries reject the unknown policy setting and print ORG POLICY IS NOT IN FORCE.",
+		Tradeoff: "A floor stops an old binary with weaker redaction from quietly running against policy; source builds report dev and are fail-closed under an explicit minimum, so release builds must be stamped with -ldflags and upgraded deliberately.",
+	},
 }
 
 func init() {
 	// Defensive: fail fast at package init on a malformed definition table.
-	if len(settingDefs) != 9 {
+	if len(settingDefs) != 12 {
 		panic("config: unexpected setting definition count")
 	}
 	seen := map[string]bool{}
@@ -226,6 +257,15 @@ func DefaultBool(key string) bool {
 	return false
 }
 
+// DefaultString returns the built-in default for a string or version setting
+// (empty if unknown). The built-in default for both kinds is empty.
+func DefaultString(key string) string {
+	if d, ok := Lookup(key); ok && (d.Kind == KindString || d.Kind == KindVersion) {
+		return d.DefaultString
+	}
+	return ""
+}
+
 // MachineConfigPath returns the per-machine user config path under the OS user
 // config directory (inspectable, per-machine; no environment override layer).
 func MachineConfigPath() (string, error) {
@@ -251,17 +291,14 @@ func SettingsMarkdownTable() string {
 	b.WriteString("| --- | --- | --- | --- | --- | --- | --- |\n")
 	for _, d := range settingDefs {
 		typ := string(d.Kind)
-		if d.Kind == KindInt {
+		def := boolText(d.DefaultBool)
+		rng := "true or false"
+		switch d.Kind {
+		case KindInt:
 			typ = "integer"
 			if d.Unit != "" {
 				typ = "integer (" + d.Unit + ")"
 			}
-		} else {
-			typ = "boolean"
-		}
-		def := boolText(d.DefaultBool)
-		rng := "true or false"
-		if d.Kind == KindInt {
 			def = fmt.Sprintf("%d", d.DefaultInt)
 			rng = fmt.Sprintf("%d..%d", d.Min, d.Max)
 			if d.Key == SettingReasoningTailLength {
@@ -270,6 +307,18 @@ func SettingsMarkdownTable() string {
 			if d.Key == SettingNotesRetentionDays {
 				rng = "0..36500 (0 = keep forever)"
 			}
+		case KindBool:
+			typ = "boolean"
+		case KindString:
+			typ = "string"
+			def = "empty"
+			rng = "non-empty string up to 64 KiB (default empty = no configured default)"
+		case KindVersion:
+			typ = "version"
+			def = "empty"
+			rng = "strict release tag vMAJOR.MINOR.PATCH[-PRERELEASE] (default empty = no minimum)"
+		default:
+			typ = "boolean"
 		}
 		fmt.Fprintf(&b, "| `%s` | %s | %s | %s | %s | %s | %s |\n",
 			d.Key, typ, def, rng, d.Layers, d.Effect, d.Tradeoff)

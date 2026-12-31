@@ -67,7 +67,12 @@ Rules:
 Source labels shown by `promptpacket config`: `default`, `repo`, `machine`,
 `org-policy`, plus policy constraint text (`within org policy bounds (min X,
 max Y)`, `clamped to org policy minimum/maximum X`, `locked to X by org
-policy`, `locked/forced to true|false by org policy`).
+policy`, `locked/forced to true|false by org policy`, `org policy required
+baseline prepended` / `required org policy criteria baseline`, `within/at org
+policy minimum version vX`, `clamped to org policy minimum version vX`).
+String/version settings show their values as strings (plain output quotes them
+so multi-line criteria text cannot break the line-oriented output); JSON reports
+`type` `string` or `version` with a string `value`.
 
 ## Canonical settings table
 
@@ -80,9 +85,12 @@ policy`, `locked/forced to true|false by org policy`).
 | `orgRulesFetchTimeoutSeconds` | integer (seconds) | 30 | 1..600 | default, repo, machine, org-policy | Timeout for init's pinned git fetch of the orgRules and orgPolicy sources (local git executable, bounded wait; no network on the commit path). | Shorter fails faster on slow or offline networks; longer tolerates slow networks while delaying init. |
 | `visibilityCheckTimeoutSeconds` | integer (seconds) | 5 | 1..300 | default, repo, machine, org-policy | HTTP timeout for init's (and doctor's) best-effort forge visibility check; timeout or error maps to unknown visibility (treated as public). | Shorter fails closed to unknown/public faster; longer waits for slow forge APIs. |
 | `localLogRetentionDays` | integer (days) | 30 | 1..3650 | default, repo, machine, org-policy | Local log retention target (~30-day architecture retention decision). No local log store exists yet; capture writes only the redacted per-worktree pending spool and the per-clone uncommitted watermark, so this setting stays reserved, validated and inspectable until a local log store lands. | Shorter local retention limits local exposure; longer keeps local debugging data. |
-| `notesRetentionDays` | integer (days) | 0 | 0..36500 (0 = keep forever) | default, repo, machine, org-policy | Reserved retention cut-off for prompt notes; no pruning is implemented in v1; 0 keeps notes forever; positive values are validated/inspectable only until an opt-in prune/archive feature ships. | Keeping notes forever preserves long-tail coaching/audit history; a positive cut-off would bound notes growth and support privacy-driven retention once an opt-in feature ships, but cleanup carries history-rewrite and stale-clone resurrection risk when it is ever run. |
+| `notesRetentionDays` | integer (days) | 0 | 0..36500 (0 = keep forever) | default, repo, machine, org-policy | Reserved retention cut-off for prompt notes; no pruning is implemented in v1; 0 keeps notes forever; positive values are validated/inspectable only until an opt-in prune/archive feature ships. Org policy bounds are keep-forever-aware: 0 is above any finite max cap (delete after no more than N days) and satisfies any min floor (keep at least N days). | Keeping notes forever preserves long-tail coaching/audit history; a positive cut-off would bound notes growth and support privacy-driven retention once an opt-in feature ships, but cleanup carries history-rewrite and stale-clone resurrection risk when it is ever run. |
 | `reviewSkill` | boolean | true | true or false | default, repo (top-level reviewSkill), machine (settings), org-policy | Whether init installs or updates the embedded version-stamped skill family (promptpacket-review and the mining skills promptpacket-skill-miner, promptpacket-decision-miner, promptpacket-friction-map and promptpacket-onboarding-tour); the existing reviewSkill boolean/flags govern the whole bundle; init --review-skill and --no-review-skill update the committed repo layer. | Disabling keeps embedded skill files out of the repository; enabling keeps reviewers and mining skills matched to the pinned binary version. |
 | `orchestratorPromptCapture` | boolean | false | true or false | default, repo, machine, org-policy | Master opt-in for capturing direct-child orchestrator/subagent prompts. Default false keeps the human-first default (orchestrator prompts stay excluded with count warnings). When true, committed orchestratorCaptureRules (and local per-clone promptpacket.captureOrchestratorSession exact-session rules) select which direct-child sessions are captured as promptOrigin orchestrator; with no rules nothing is captured. Org policy can force/lock it off ({forced:false}/allowed:[false]); built-in redaction and visibility locks are unaffected. | Enabling includes orchestrator-authored prompts in repo history (same visibility and capture-time redaction as human prompts) and can add volume; keeping false preserves human-only logs by default. |
+| `reviewCriteria` | string | empty | non-empty string up to 64 KiB (default empty = no configured default) | default, repo, machine, org-policy | Configured default acceptance criteria for the full `promptpacket review-table` output (never --table-only) when no --criteria/--criteria-file is supplied. Org policy can require an additive baseline ({required: ...}) that is always included ahead of repo/machine additions and can never be removed; criteria still come only from external flags/config, never from the prompt log. | A shared default keeps reviews on one bar without copy-pasting; criteria text is free-form and cannot be semantically scored, so org policy can enforce that the baseline is present but not its meaning. |
+| `reasoningTailCapture` | boolean | true | true or false | default, repo, machine, org-policy | Whether capture records the optional redacted reasoning tail (length from reasoningTailLength). When false, capture/backfill omit reasoningTail entirely (no reasoning redaction/truncation) and both commit hooks strip any pre-existing spooled reasoningTail before attach/trailer hashing so an org-policy force-off cannot be bypassed. | True keeps the optional reasoning hint for review while widening stored text, review tokens and redaction surface; forcing false reduces privacy exposure and note size but removes that review signal. |
+| `minPromptPacketVersion` | version | empty | strict release tag vMAJOR.MINOR.PATCH[-PRERELEASE] (default empty = no minimum) | default, repo, machine, org-policy | Minimum PromptPacket binary version required for this repository. Org policy can set a floor ({min: vX.Y.Z[-pre]}); explicit repo/machine values below the floor fail loud (never clamped), and when effective minPromptPacketVersion is non-empty an older binary, a source build reporting dev, or an unparseable version gets a hard config problem (config/init/capture/backfill/doctor fail loud; hooks warn loudly but still exit 0). Pre-feature binaries reject the unknown policy setting and print ORG POLICY IS NOT IN FORCE. | A floor stops an old binary with weaker redaction from quietly running against policy; source builds report dev and are fail-closed under an explicit minimum, so release builds must be stamped with -ldflags and upgraded deliberately. |
 <!-- promptpacket-settings-table:end -->
 
 Notes on settings with deferred or partial wiring:
@@ -150,9 +158,17 @@ Notes on settings with deferred or partial wiring:
   to **0 = keep notes forever**; positive values up to 36500 are a future
   opt-in cut-off. **No pruning, archive or fetch-side implementation ships in
   v1 and positive values do nothing today**: they are validated, overridable
-  (repo/machine/org-policy bounds/locks) and inspectable only. Clean uninstall's
-  separate explicit `uninstall --delete-notes` local ref deletion is not a
-  retention setting/feature (ADR 0010 amendment). The
+  (repo/machine/org-policy bounds/locks) and inspectable only. Org policy
+  bounds are **keep-forever-aware** (see the worked examples in
+  [Retention policy bounds](#retention-policy-bounds-notesretentiondays)):
+  `max` is a cap (delete after no more than N days) and `min` is a floor (keep
+  at least N days); `0` (keep forever) sits above any finite cap and satisfies
+  any floor. An explicit repo/machine `0` under a `max` cap fails loud (looser
+  than the cap, never clamped); the built-in default `0` under a `max` cap
+  tightens to the cap with source `org-policy`, while under a min-only floor it
+  stays `default` within the floor (not clamped upward to `min`). Clean
+  uninstall's separate explicit `uninstall --delete-notes` local ref deletion
+  is not a retention setting/feature (ADR 0010 amendment). The
   document-and-stop / keep-forever decision, the options and the future
   sequencing are recorded in
   [architecture.md](architecture.md#decisions-2026-12-28) and
@@ -186,6 +202,63 @@ Notes on settings with deferred or partial wiring:
   init/config and hooks fall back to the safe default false. This is the single
   matcher-list opt-in, not separate feature flags; built-in redaction and
   visibility locks are never weakened.
+- **`reviewCriteria`** is the configured default acceptance criteria for the
+  **full** `promptpacket review-table` output (layers default, repo, machine,
+  org-policy). It applies only when neither `--criteria` nor `--criteria-file`
+  is supplied, and is reported with source `config: reviewCriteria (source:
+  <layer>)`. Values are strict JSON strings (non-empty, no NUL, at most 64 KiB);
+  errors are value-free naming the setting only and never echo criteria text.
+  Org policy can set an additive `{"required":"<baseline>"}` baseline
+  (`reviewCriteria` is a string kind; see
+  [String and version policy rules](#string-and-version-policy-rules)): the
+  baseline is always included first, then a newline, then any repo/machine
+  additions (identical text after trailing-whitespace comparison is
+  deduplicated). With no explicit lower-layer value the effective criteria are
+  the baseline with source `org-policy`; explicit additions keep their
+  `repo`/`machine` source and carry a policy constraint. Explicit
+  `--criteria`/`--criteria-file` replaces the configured default but still has
+  an in-force org required baseline prepended, so the baseline can never be
+  bypassed. **Adversarial note:** criteria text cannot be semantically scored;
+  the enforced invariant is that the org baseline text is present first.
+  `--table-only` skips config criteria entirely and keeps its existing
+  prompt/model-only behavior and flag conflicts. Criteria still come only from
+  external flags/config, never from the prompt log
+  ([review.md](review.md), [ADR 0006](adr/0006-advisory-review-model-and-skill-pipeline-split.md)).
+- **`reasoningTailCapture`** is a boolean (default **true**) that controls
+  whether the optional redacted reasoning tail is stored at all. `reasoningTailLength`
+  still controls the tail length when capture is on. When the effective setting
+  is false, capture/backfill skip reasoning redaction/truncation and omit
+  `reasoningTail` (the optional schema field is simply absent — no schema
+  change), and both commit hooks (`commit-msg` and `post-commit`) strip any
+  pre-existing `reasoningTail` from pending spool entries during filtering,
+  before attach/trailer hashing, so a tail spooled under an earlier config
+  cannot bypass an in-force org policy force-off (`{"forced":false}` /
+  `{"allowed":[false]}`). Explicit repo/machine `true` against a force-off
+  fails loud naming `reasoningTailCapture`; hooks fall back to false.
+- **`minPromptPacketVersion`** is a version-kind setting (strict release tag
+  `vMAJOR.MINOR.PATCH[-PRERELEASE]`, built-in default empty = no minimum;
+  layers default, repo, machine, org-policy). Org policy sets a floor
+  `{"min":"vX.Y.Z[-pre]"}`; explicit repo/machine values below the floor fail
+  loud naming the setting and the org policy minimum version (never clamped),
+  and the empty default clamps to the floor with source `org-policy` (explicit
+  equal/higher keeps its layer source plus a constraint). When the effective
+  minimum is non-empty, `config.Load` compares the running binary version
+  (`version.Version`, overridable by `LoadOptions.BinaryVersion` in tests) and
+  appends a hard configuration problem naming `minPromptPacketVersion`, the
+  binary version and the required minimum if the binary is older, unparseable,
+  or a source build reporting `dev` (**fail-closed dev limitation:** source
+  builds never satisfy an explicit minimum; release binaries must be stamped
+  with `-ldflags "-X
+  github.com/Spoonsk/promptpacket/internal/version.Version=<tag>"`). The
+  problem flows through the existing strict surfaces — `config`, `init`,
+  `capture`, `backfill`, and `review-table` fail loud (exit 1) and `doctor`'s
+  configuration check reports broken — while `commit-msg`/`post-commit` hooks
+  include it in their warnings and still exit 0 so commits never block. An
+  older pre-feature binary does not know the new policy setting or rule kind:
+  it rejects the policy file and prints the loud
+  `ORG POLICY IS NOT IN FORCE` banner rather than silently applying policy
+  ([ADR 0009](adr/0009-product-versioning-and-release-process.md),
+  [ADR 0007](adr/0007-layered-configuration-and-org-policy.md)).
 
 ## Orchestrator prompt capture opt-in (ADRs 0016)
 
@@ -446,7 +519,10 @@ at any level, no unknown keys/settings):
   "settings": {
     "attachStaleWindowDays": { "min": 7, "max": 30 },
     "hookTimeoutSeconds": { "min": 1, "max": 10 },
-    "reviewSkill": { "forced": false }
+    "reviewSkill": { "forced": false },
+    "reasoningTailCapture": { "forced": false },
+    "reviewCriteria": { "required": "Every change keeps tests and secret handling intact." },
+    "minPromptPacketVersion": { "min": "v0.2.0" }
   }
 }
 ```
@@ -458,18 +534,34 @@ at any level, no unknown keys/settings):
   (integers within the setting's built-in range, `min` must not exceed `max`).
   `min == max` locks the value. There must be at least one of `min`/`max`.
   Examples: `{"min":7,"max":30}` bounds; `{"min":7,"max":7}` locks to 7;
-  `{"max":14}` sets an upper bound only.
+  `{"max":14}` sets an upper bound only. Generic integer settings keep
+  arithmetic min/max semantics; `notesRetentionDays` is the one keep-forever
+  exception (see the worked examples below).
 - **Boolean settings** use either `allowed` (a non-empty array of unique
   booleans: one value locks/forces it, `[true,false]` is unrestricted) or
   `forced` (a boolean). **`{"forced": false}` and `{"allowed": [false]}` are
   equivalent**; specifying both is rejected as ambiguous, as is neither.
   Examples: `{"allowed":[true]}` forces `true`; `{"forced":false}` forces
-  `false`.
+  `false` (for example `reasoningTailCapture` or `orchestratorPromptCapture`).
+- **String settings** (`reviewCriteria`) use `{"required":"<non-empty
+  baseline>"}`: a non-empty string up to 64 KiB (same validation as explicit
+  string values; wrong type, empty/whitespace-only, NUL or oversize rejected
+  value-free naming the setting and allowed key `required`). The baseline is
+  additive tighten-only: it is always included first and repo/machine additions
+  can never remove it.
+- **Version settings** (`minPromptPacketVersion`) use `{"min":"vX.Y.Z[-pre]"}`
+  where `min` is a strict release tag accepted by `internal/version` (empty or
+  invalid tags and unknown policy keys including `max` are rejected value-free
+  naming the setting and allowed key `min`). It is a floor: explicit
+  repo/machine values below it fail loud naming the setting and the org policy
+  minimum version, never clamped; the built-in empty default clamps to `min`
+  with source `org-policy`.
 - Unknown setting/key names, unknown policy keys, wrong types, out-of-range
   bounds and attempts to set redaction-floor keys are rejected loudly; the
   policy is not in force (`ORG POLICY IS NOT IN FORCE` with a value-free reason
   category such as `policy file failed validation` / `cached org policy file is
-  not valid`). Errors never echo credential values or policy content.
+  not valid`). Errors never echo credential values, criteria text or policy
+  content.
 - Out-of-policy explicit repo/machine values fail loud naming the setting and
   the policy constraint (for example
   `.promptpacket.json: setting "attachStaleWindowDays": value 3 is below the
@@ -477,6 +569,54 @@ at any level, no unknown keys/settings):
   clamped)`): `init` and `config` fail (exit 1/error); hooks warn loudly naming
   the setting and use the built-in default (bounded by an in-force policy)
   without blocking the commit.
+
+### Retention policy bounds (`notesRetentionDays`)
+
+`notesRetentionDays` is the one keep-forever-aware integer setting: `max` is a
+**cap** (delete after no more than N days) and `min` is a **floor** (keep at
+least N days); `0` means keep forever, which sits above any finite cap and
+satisfies any floor. Explicit repo/machine values outside the bounds fail loud
+naming the setting and the policy constraint and are never silently clamped
+(hooks fall back to the built-in default and bound it by the same policy):
+
+- **Org cap 180** (`{"max":180}`): repo `90` is tighter and allowed (source
+  `repo`, constraint `within org policy maximum 180`); repo `200` or `300` is
+  refused (`above the org policy maximum 180`); repo/machine `0` (keep forever)
+  is refused loudly (`value 0 (keep forever) is above the org policy maximum
+  180 (keep-forever exceeds the org policy maximum cap; ... refused, never
+  clamped)`). With no explicit value, the built-in default `0` tightens to the
+  cap `180` with source `org-policy` (`clamped to org policy maximum 180`); an
+  out-of-policy explicit fallback uses the default and bounds identically.
+- **Org floor 30** (`{"min":30}`): repo `7` is refused (`below the org policy
+  minimum 30`); repo `90` and explicit `0` (forever keeps at least 30 days)
+  are allowed with source `repo` and constraint `within org policy minimum 30`.
+  With no explicit value, default `0` satisfies the floor and stays `default`
+  with the bounds constraint (it is **not** clamped up to `min`).
+- **Lock 30** (`{"min":30,"max":30}`): the default `0` locks to `30` with
+  source `org-policy` and constraint `locked to 30 by org policy`; explicit `30`
+  is allowed with source `repo` and the same locked constraint; explicit `0`
+  or any other value is refused loudly.
+
+### String and version policy rules
+
+- **`reviewCriteria` string rule:** `{"required":"<baseline text>"}`. The
+  baseline is additive tighten-only: it is always included first, then a
+  newline, then any explicit repo/machine additions (identical text after
+  trimming trailing whitespace for comparison is deduplicated; content is
+  preserved). With no explicit lower-layer value the effective value is the
+  baseline with source `org-policy`; with explicit additions the source stays
+  `repo`/`machine` and `policyConstraint` states the org baseline was prepended.
+  An explicit `--criteria`/`--criteria-file` in the full `review-table` also
+  gets the in-force baseline prepended. String values cannot be semantically
+  scored; the enforced invariant is that the baseline text is present.
+- **`minPromptPacketVersion` version rule:** `{"min":"vX.Y.Z[-pre]"}`. Explicit
+  repo/machine values below the floor fail loud naming the setting and the org
+  policy minimum version, never clamped; equal/higher values keep their layer
+  source with a policy constraint; the built-in empty default clamps to `min`
+  with source `org-policy`. Policy bounds appear in `promptpacket config --json`
+  as `policyBounds.required` and `policyBounds.minVersion` respectively. When
+  the effective minimum is non-empty the running binary version is gated as
+  described under [`minPromptPacketVersion`](#notes-on-settings-with-deferred-or-partial-wiring).
 
 ### Fetch, pin and cache behavior
 
@@ -526,7 +666,9 @@ promptpacket config --json   # machine-readable report
 
 Shows every documented setting's effective value and source layer (`default`,
 `repo`, `machine`, `org-policy`) plus policy constraint/lock status (including
-the opt-in `orchestratorPromptCapture` setting), org policy
+the opt-in `orchestratorPromptCapture` setting, the string `reviewCriteria`
+default / additive org baseline and the version `minPromptPacketVersion`
+floor), org policy
 configured/in-force state and reason when not in force, the repo and machine
 config paths (present/not present), the org policy cache and metadata paths
 whenever an `orgPolicy` pointer is configured (plain output lists both paths in
@@ -544,9 +686,11 @@ git work tree exits 1. `init` and hooks use the same effective-config loader
 JSON shape (`promptpacket-config/0.1`): `schemaVersion`,
 `repoConfigPath`, `repoConfigPresent`, `machineConfigPath`,
 `machineConfigPresent`, `settings` (array of `{key, type, value, source,
-policyConstraint?, policyLocked?, policyBounds?}`), `orgPolicy`
-(`configured`, `inForce`, `reason?`, `pointer?`, `cachePath?`, `metaPath?`),
-`redactionFloor` (`immutable: true`, `note`).
+policyConstraint?, policyLocked?, policyBounds?}`; `type` is `int`, `bool`,
+`string` or `version`; `policyBounds` carries `min`/`max`/`allowed`/`locked`
+plus `required` for a string baseline and `minVersion` for a version floor),
+`orgPolicy` (`configured`, `inForce`, `reason?`, `pointer?`, `cachePath?`,
+`metaPath?`), `redactionFloor` (`immutable: true`, `note`).
 
 ## Configuration surfaces that are not behavior settings
 
@@ -572,17 +716,18 @@ policyConstraint?, policyLocked?, policyBounds?}`), `orgPolicy`
 | Situation | `init` / `config` / strict loader | Commit-path hooks (`commit-msg` / `post-commit`) |
 | --- | --- | --- |
 | Unknown setting key or unknown policy key/setting | Fail loud naming the key/setting, before applying changes; exit 1 | Warn loudly naming the key/setting; affected setting falls back to built-in default (policy-bounded); commit succeeds |
-| Wrong type / non-integer / bad boolean | Fail loud naming the setting; exit 1 | Warn loudly naming the setting; affected setting falls back to default; commit succeeds |
+| Wrong type / non-integer / non-string / bad boolean / invalid version tag / empty or NUL or oversized string | Fail loud naming the setting; exit 1 | Warn loudly naming the setting; affected setting falls back to default; commit succeeds |
 | Out-of-range number (outside built-in range) | Fail loud naming the setting and allowed range; exit 1 | Warn loudly naming the setting; falls back to default; commit succeeds |
-| Explicit repo/machine value outside org policy bounds/lock | Fail loud naming the setting and policy constraint; never clamped; exit 1 | Warn loudly naming the setting and policy constraint; value refused, falls back to built-in default bounded by the in-force policy; commit succeeds |
-| Built-in default outside policy bounds/lock (no explicit value) | Policy enforces bounds/lock; effective value from `org-policy` (source `org-policy`); not an error | Same; source `org-policy`; commit succeeds |
+| Explicit repo/machine value outside org policy bounds/lock (including `notesRetentionDays` keep-forever `0` above a `max` cap, or a `minPromptPacketVersion` below the version floor) | Fail loud naming the setting and policy constraint; never clamped; exit 1 | Warn loudly naming the setting and policy constraint; value refused, falls back to built-in default bounded by the in-force policy; commit succeeds |
+| Built-in default outside policy bounds/lock (no explicit value, including `notesRetentionDays` default `0` under a `max` cap tightening to the cap and empty `minPromptPacketVersion` clamping to `min`) | Policy enforces bounds/lock; effective value from `org-policy` (source `org-policy`); not an error | Same; source `org-policy`; commit succeeds |
+| Running binary older than effective `minPromptPacketVersion` (or source build reporting `dev`, or unparseable binary version) | Hard configuration problem naming setting, binary version and required minimum; `config`/`init`/`capture`/`backfill` fail exit 1, `review-table` full output fails exit 1, `doctor` configuration check reports broken | Warn loudly (HookWarnings) naming setting, binary version and required minimum; commit still succeeds (warn-only, exit 0) |
 | Redaction-floor setting attempt (any layer) | Fail loud: built-in redaction is immutable; exit 1 | Warn loudly: built-in redaction is immutable; built-in redaction still runs; commit succeeds |
 | Malformed committed `orgPolicy` pointer | `init` fails loud; `config` error naming `orgPolicy`; exit 1 | Warn loudly `ORG POLICY IS NOT IN FORCE` (malformed pointer); policy not in force; commit succeeds |
 | Org policy cache missing / stale / digest mismatch / invalid policy | Warn loudly `ORG POLICY IS NOT IN FORCE` (value-free reason category); config output shows not in force; `init` fetches/verifies (warn-only on failure) | Warn loudly `ORG POLICY IS NOT IN FORCE` every hook run; policy not in force; defaults/repo/machine still apply; no fetch; commit succeeds |
 | Unknown top-level `.promptpacket.json` field | Preserved for forward compatibility (documented pin fields/custom fields); a documented setting misplaced at top level fails loud naming the setting | Preserved; misplaced setting warns loudly naming it; commit succeeds |
 | Duplicate JSON object keys / malformed JSON | Fail loud (value-free decoder error); exit 1 | Warn loudly; config unusable → defaults safe fallback; commit succeeds |
 | Invalid `orchestratorCaptureRules` (unknown field, empty rule, wrong type, invalid `matchAll`, duplicate key, bounds) | Fail loud naming `orchestratorCaptureRules`, rule index and field only (value-free); exit 1 | Warn loudly value-free; invalid committed rules ignored (a valid local `promptpacket.captureOrchestratorSession` rule can still activate capture when the setting is true; otherwise disabled), safe fallback; commit succeeds |
-| Org policy file > 1 MiB, bounds outside built-in range, `min > max`, both `allowed` and `forced`, empty `allowed` | Policy rejected (`ORG POLICY IS NOT IN FORCE` with reason); init warn-only on fetch; `config`/hooks show not in force | Warn loudly `ORG POLICY IS NOT IN FORCE`; commit succeeds |
+| Org policy file > 1 MiB, bounds outside built-in range, `min > max`, both `allowed` and `forced`, empty `allowed`, invalid string/version policy rule (wrong type/empty/NUL/oversize `required`; invalid or empty `min` version, unknown `max`) | Policy rejected (`ORG POLICY IS NOT IN FORCE` with value-free reason); init warn-only on fetch; `config`/hooks show not in force | Warn loudly `ORG POLICY IS NOT IN FORCE`; commit succeeds |
 
 Safe fallback for hooks is per affected setting: the rejected explicit value is
 never used, the built-in default applies (and is bounded/forced by an in-force
@@ -621,7 +766,7 @@ Fixed non-configurable constants (not behavior settings) audited from the code:
 | Custom rule count / id / pattern limits | `MaxCustomRules = 512`, `MaxRuleIDLength = 128`, `MaxRulePatternLength = 4096` | `internal/redaction/rules.go` | Structural validation bounds; additive rules never weaken built-ins. |
 | Rule validation probes | fixed synthetic probe set (5 strings) | `internal/redaction/rules.go` | Deterministic match-everything rejection / match-nothing advisory; no configurable probes. |
 | Strict JSON nesting depth | `maxDepth = 128` | `internal/strictjson/strictjson.go` | Bounded parser recursion safety for config/rules/meta documents; structural, not behavior tuning. |
-| Org policy file size cap | `MaxPolicyFileBytes = 1 MiB` | `internal/config/defs.go` | Structural input bound matching the rules file cap; policy content is declarative settings only. |
+| Org policy file size cap | `MaxPolicyFileBytes = 1 MiB`; string/version setting and `required` baseline cap `MaxStringSettingBytes = 64 KiB` | `internal/config/defs.go` | Structural input bounds matching the rules file cap; policy content is declarative settings only. |
 | Review-table short conversation identifier truncation | `maxRunes = 12` | `internal/reviewtable/reviewtable.go` | Fixed review-table presentation contract (short conversation id column), not a behavior/time setting; full ids remain in the note. |
 | Reflog timestamp resolution | 1 second (Git reflog format) | `internal/transport/branch.go` | Inherent Git reflog one-second timestamp granularity; attribution is conservative and resolves same-second ambiguity to explicit `unknown` (no configurable clock). |
 | Warning token/list bounds | `maxTokenRunes = 128`, `maxListed = 10` | `internal/transport/filters.go` | Value-free warning output bound; formatting safety, not behavior. |

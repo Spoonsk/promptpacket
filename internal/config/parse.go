@@ -11,24 +11,28 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Spoonsk/promptpacket/internal/orchestrator"
 	"github.com/Spoonsk/promptpacket/internal/rulelayers"
 	"github.com/Spoonsk/promptpacket/internal/strictjson"
+	"github.com/Spoonsk/promptpacket/internal/version"
 )
 
 // layerValue is one parsed setting value from a single configuration layer.
 type layerValue struct {
-	isBool  bool
-	intVal  int
-	boolVal bool
+	isBool   bool
+	isString bool
+	intVal   int
+	boolVal  bool
+	strVal   string
 }
 
-func intLayerValue(v int) layerValue   { return layerValue{intVal: v} }
-func boolLayerValue(v bool) layerValue { return layerValue{isBool: true, boolVal: v} }
-
+func intLayerValue(v int) layerValue       { return layerValue{intVal: v} }
+func boolLayerValue(v bool) layerValue     { return layerValue{isBool: true, boolVal: v} }
+func stringLayerValue(v string) layerValue { return layerValue{isString: true, strVal: v} }
 func (v layerValue) asInt() (int, bool) {
-	if v.isBool {
+	if v.isBool || v.isString {
 		return 0, false
 	}
 	return v.intVal, true
@@ -39,6 +43,13 @@ func (v layerValue) asBool() (bool, bool) {
 		return false, false
 	}
 	return v.boolVal, true
+}
+
+func (v layerValue) asString() (string, bool) {
+	if !v.isString {
+		return "", false
+	}
+	return v.strVal, true
 }
 
 func parseStrictInt(raw json.RawMessage) (int, bool) {
@@ -76,6 +87,51 @@ func parseStrictBool(raw json.RawMessage) (bool, bool) {
 		return false, true
 	}
 	return false, false
+}
+
+// parseStrictString accepts only a JSON string value (rejecting null,
+// numbers, booleans, arrays and objects).
+func parseStrictString(raw json.RawMessage) (string, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '"' {
+		return "", false
+	}
+	var s string
+	if err := json.Unmarshal(trimmed, &s); err != nil {
+		return "", false
+	}
+	return s, true
+}
+
+// validateStringSettingText validates an explicit string setting value or org
+// policy required baseline. Returned reasons are value-free: they describe the
+// failure category and never echo the text.
+func validateStringSettingText(s string) string {
+	if len(s) > MaxStringSettingBytes {
+		return fmt.Sprintf("must not exceed the maximum size of %d bytes", MaxStringSettingBytes)
+	}
+	if strings.ContainsRune(s, 0) {
+		return "must not contain NUL characters"
+	}
+	if !utf8.ValidString(s) {
+		return "must be valid UTF-8"
+	}
+	if strings.TrimSpace(s) == "" {
+		return "must not be empty or whitespace-only"
+	}
+	return ""
+}
+
+// validateVersionSettingValue validates a strict release tag value for the
+// version setting kind. Returned reasons are value-free.
+func validateVersionSettingValue(s string) string {
+	if s == "" {
+		return "must not be an empty string (omit the setting for the default; no minimum)"
+	}
+	if err := version.ValidateReleaseTag(s); err != nil {
+		return "must be a strict release tag vMAJOR.MINOR.PATCH[-PRERELEASE]"
+	}
+	return ""
 }
 
 // parseSettingsLayer parses one `settings` object strictly. Unknown settings,
@@ -145,6 +201,32 @@ func parseSettingsLayer(raw json.RawMessage, scope string, repoLayer bool) (map[
 				continue
 			}
 			values[key] = boolLayerValue(v)
+		case KindString:
+			v, ok := parseStrictString(obj[key])
+			if !ok {
+				problems = append(problems, fmt.Sprintf("%s: setting %q must be a string", scope, key))
+				invalid[key] = true
+				continue
+			}
+			if reason := validateStringSettingText(v); reason != "" {
+				problems = append(problems, fmt.Sprintf("%s: setting %q %s", scope, key, reason))
+				invalid[key] = true
+				continue
+			}
+			values[key] = stringLayerValue(v)
+		case KindVersion:
+			v, ok := parseStrictString(obj[key])
+			if !ok {
+				problems = append(problems, fmt.Sprintf("%s: setting %q must be a string", scope, key))
+				invalid[key] = true
+				continue
+			}
+			if reason := validateVersionSettingValue(v); reason != "" {
+				problems = append(problems, fmt.Sprintf("%s: setting %q %s", scope, key, reason))
+				invalid[key] = true
+				continue
+			}
+			values[key] = stringLayerValue(v)
 		default:
 			problems = append(problems, fmt.Sprintf("%s: setting %q has an unsupported definition", scope, key))
 			invalid[key] = true
@@ -351,6 +433,10 @@ type PolicyRule struct {
 	// Allowed is set for boolean rules; a map with both true and false is an
 	// unrestricted rule. A singleton allowed set (or forced) locks the value.
 	Allowed map[bool]bool
+	// Required is the additive baseline for string settings (kind string).
+	Required string
+	// MinVersion is the minimum release tag floor for version settings.
+	MinVersion string
 }
 
 // Policy is a validated org policy document. Rules are keyed by setting.
@@ -571,6 +657,52 @@ func parsePolicyRule(def SettingDef, raw json.RawMessage) (PolicyRule, error) {
 			}
 			rule.Allowed[v] = true
 		}
+	case KindString:
+		keys := make([]string, 0, len(obj))
+		for k := range obj {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if k != "required" {
+				return PolicyRule{}, fmt.Errorf("unknown policy key %q (allowed: required)", safeKeyLabel(k))
+			}
+		}
+		rawRequired, present := obj["required"]
+		if !present {
+			return PolicyRule{}, errors.New("policy rule must set required")
+		}
+		s, ok := parseStrictString(rawRequired)
+		if !ok {
+			return PolicyRule{}, errors.New("required must be a non-empty string")
+		}
+		if reason := validateStringSettingText(s); reason != "" {
+			return PolicyRule{}, fmt.Errorf("required %s", reason)
+		}
+		rule.Required = s
+	case KindVersion:
+		keys := make([]string, 0, len(obj))
+		for k := range obj {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if k != "min" {
+				return PolicyRule{}, fmt.Errorf("unknown policy key %q (allowed: min)", safeKeyLabel(k))
+			}
+		}
+		rawMin, present := obj["min"]
+		if !present {
+			return PolicyRule{}, errors.New("policy rule must set min")
+		}
+		s, ok := parseStrictString(rawMin)
+		if !ok {
+			return PolicyRule{}, errors.New("min must be a strict release tag vMAJOR.MINOR.PATCH[-PRERELEASE]")
+		}
+		if err := version.ValidateReleaseTag(s); err != nil {
+			return PolicyRule{}, errors.New("min must be a strict release tag vMAJOR.MINOR.PATCH[-PRERELEASE]")
+		}
+		rule.MinVersion = s
 	default:
 		return PolicyRule{}, errors.New("unsupported setting kind")
 	}

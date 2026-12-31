@@ -178,7 +178,7 @@ func mapPromptEntry(rec PromptRecord, filesChanged []string, opts Options) (entr
 	}
 
 	reasoningTail := ""
-	if rec.Reasoning != "" {
+	if !opts.OmitReasoningTail && rec.Reasoning != "" {
 		// D4: redact reasoning in memory first, then truncate to the configured
 		// reasoningTailLength. Never store full or raw reasoning. When a positive
 		// tail length is configured, only a bounded raw suffix (large enough to
