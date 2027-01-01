@@ -467,13 +467,16 @@ func TestE2EPublishFailedStatusRecoveryAndVisibleNeverSuccess(t *testing.T) {
 	if failRep.LastFailure != nil && (failRep.LastFailure.Attempts != 3 || failRep.LastFailure.Error == "" || failRep.LastFailure.Recovery == "") {
 		t.Errorf("failed publish lastFailure = %+v", failRep.LastFailure)
 	}
-	for _, want := range []string{"non-force", "never forced", "promptpacket publish --push", "retries exhausted"} {
+	for _, want := range []string{"non-force", "never forced", "promptpacket publish --push", "--remote origin", "retries exhausted"} {
 		if !strings.Contains(failRep.Error, want) {
 			t.Errorf("failed publish error missing %q: %q", want, failRep.Error)
 		}
 		if !strings.Contains(failRes.stderr, want) {
 			t.Errorf("failed publish stderr missing %q:\n%s", want, failRes.stderr)
 		}
+	}
+	if !strings.Contains(failRep.Recovery, "--remote origin") {
+		t.Errorf("failed publish recovery = %q, want accurate --remote origin command", failRep.Recovery)
 	}
 	for _, forbidden := range []string{filepath.ToSlash(bare), "https://", "sk-FAIL"} {
 		if strings.Contains(failRes.stdout, forbidden) || strings.Contains(failRes.stderr, forbidden) {
@@ -669,8 +672,14 @@ func TestE2EPublishDroppedNoteNeverPresentsAsSuccess(t *testing.T) {
 		rep.Synced || rep.Pushed || rep.PushAttempts != 3 || !rep.Pending || rep.Error == "" || rep.Recovery == "" {
 		t.Errorf("dropped-note publish report = %+v", rep)
 	}
-	if !strings.Contains(rep.Error, "did not match") && !strings.Contains(rep.Error, "not verified") && !strings.Contains(rep.Error, "retries exhausted") {
-		t.Errorf("dropped-note error did not report verification/retry failure: %q", rep.Error)
+	if !strings.Contains(rep.Error, "post-push verification failed") && !strings.Contains(rep.Error, "not verified") {
+		t.Errorf("dropped-note error did not report verification failure: %q", rep.Error)
+	}
+	if strings.Contains(rep.Error, "non-force push failed") {
+		t.Errorf("dropped-note error misreported verification failure as a rejected push: %q", rep.Error)
+	}
+	if !strings.Contains(rep.Error, "--remote origin") {
+		t.Errorf("dropped-note error missing accurate recovery command: %q", rep.Error)
 	}
 	if got := remoteRevParse(t, env, bare, logschema.NoteRef); got != r0 {
 		t.Errorf("dropped-note remote notes head = %s, want unchanged %s", got, r0)
@@ -848,4 +857,130 @@ func TestE2EBackfillPushSharesReconciliationAndReportsFailedStatus(t *testing.T)
 func remoteRevSnapshotWorkaround(t *testing.T, env []string, bare string) string {
 	t.Helper()
 	return remoteRefsSnapshot(t, env, bare)
+}
+
+// TestE2EPublishPreviewFailureWordingAndValueFree covers preview failures:
+// the preview-specific failed message must be accurate (no misleading
+// "publication did not complete"/retained-notes wording or blank Recovery line)
+// and must never echo a credential-bearing configured remote URL.
+func TestE2EPublishPreviewFailureWordingAndValueFree(t *testing.T) {
+	env := newE2EEnv(t)
+	r := newTestRepo(t, env)
+	r.commit("Base without prompts", map[string]string{"base.txt": "base\n"})
+	badURL := "https://user:sk-PREVIEWLEAKsecret123456@127.0.0.1:1/repo.git"
+	r.git("remote", "add", "origin", badURL)
+
+	plain := r.cli("publish")
+	if plain.code != 1 {
+		t.Fatalf("preview failure exit code = %d, want 1\nstdout=%s\nstderr=%s", plain.code, plain.stdout, plain.stderr)
+	}
+	for _, want := range []string{"Status: failed", "preview inspection failed", "no remote writes", "no local notes ref/worktree changes"} {
+		if !strings.Contains(plain.stdout, want) {
+			t.Errorf("preview failure stdout missing %q:\n%s", want, plain.stdout)
+		}
+	}
+	for _, forbidden := range []string{"Recovery:", "local notes were retained", "reconciled remote notes", badURL, "https://", "user:", "sk-PREVIEWLEAK", "127.0.0.1"} {
+		if strings.Contains(plain.stdout, forbidden) || strings.Contains(plain.stderr, forbidden) {
+			t.Errorf("preview failure output contained %q:\nstdout=%s\nstderr=%s", forbidden, plain.stdout, plain.stderr)
+		}
+	}
+	if !strings.Contains(plain.stdout, "Publication status: failed") {
+		t.Errorf("preview failure stdout missing publication status failed:\n%s", plain.stdout)
+	}
+
+	jsonRes := r.cli("publish", "--json")
+	if jsonRes.code != 1 {
+		t.Fatalf("preview failure --json exit code = %d, want 1", jsonRes.code)
+	}
+	var rep publishJSONReport
+	if err := json.Unmarshal([]byte(jsonRes.stdout), &rep); err != nil {
+		t.Fatalf("preview failure JSON invalid: %v\n%s", err, jsonRes.stdout)
+	}
+	if rep.OK || rep.ExitCode != 1 || rep.Status != "failed" || rep.PublicationStatus != "failed" ||
+		rep.Recovery != "" || rep.LastFailure != nil || rep.DryRun != true || rep.Remote != "origin" {
+		t.Errorf("preview failure JSON report = %+v", rep)
+	}
+	for _, forbidden := range []string{badURL, "https://", "user:", "sk-PREVIEWLEAK", "127.0.0.1"} {
+		if strings.Contains(jsonRes.stdout, forbidden) || strings.Contains(jsonRes.stderr, forbidden) || strings.Contains(rep.Error, forbidden) {
+			t.Errorf("preview failure JSON/error leaked %q: json=%s stderr=%s error=%q", forbidden, jsonRes.stdout, jsonRes.stderr, rep.Error)
+		}
+	}
+}
+
+// TestE2EBackfillPushFailureNeverEchoesRemoteValue reproduces the value-free
+// regression: an unconfigured credential-bearing --remote URL on a failed
+// backfill --push must never appear in stdout, JSON or stderr (including
+// pushRemote), while still exiting non-zero with failed publication status.
+func TestE2EBackfillPushFailureNeverEchoesRemoteValue(t *testing.T) {
+	env := newE2EEnv(t)
+	r := newTestRepo(t, env)
+	bare := r.addBareRemote("origin")
+	base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+	r.commitAt(base, "base commit", map[string]string{"base.txt": "base\n"})
+	r.git("checkout", "-q", "-b", "feature")
+	featureSHA := r.commitAt(base.Add(time.Minute), "feature commit", map[string]string{"feature.txt": "feature\n"})
+	if res := r.gitRes("push", "-q", "origin", "main", "feature"); res.code != 0 {
+		t.Fatalf("branch push failed: %s", res.stderr)
+	}
+	const secret = "sk-BACKFILLLEAKsecret1234567890"
+	const marker = "E2E backfill leak test prompt"
+	dbPath := filepath.Join(t.TempDir(), "opencode-backfill-leak.db")
+	writeBackfillOpenCodeDB(t, dbPath, r.dir, base.Add(10*time.Second), marker+" with API_KEY="+secret)
+	extra := []string{"OPENCODE_DB=" + dbPath}
+	badRemote := "https://user:" + secret + "@127.0.0.1:1/repo.git"
+
+	jsonRes := r.cliEnv(extra, "backfill", "--range", "main..HEAD", "--push", "--json", "--remote", badRemote)
+	if jsonRes.code != 1 {
+		t.Fatalf("backfill --push bad remote exit = %d, want 1\nstdout=%s\nstderr=%s", jsonRes.code, jsonRes.stdout, jsonRes.stderr)
+	}
+	var rep struct {
+		OK                bool   `json:"ok"`
+		ExitCode          int    `json:"exitCode"`
+		Error             string `json:"error"`
+		Pushed            bool   `json:"pushed"`
+		PushRemote        string `json:"pushRemote"`
+		PublicationStatus string `json:"publicationStatus"`
+		Recovery          string `json:"recovery"`
+		CommitsAttached   int    `json:"commitsAttached"`
+	}
+	if err := json.Unmarshal([]byte(jsonRes.stdout), &rep); err != nil {
+		t.Fatalf("backfill failure JSON invalid: %v\nstdout=%s", err, jsonRes.stdout)
+	}
+	if rep.OK || rep.ExitCode != 1 || rep.Error == "" || rep.Pushed || rep.PushRemote != "" ||
+		rep.PublicationStatus != "failed" {
+		t.Errorf("backfill failure report = %+v", rep)
+	}
+	if strings.Contains(jsonRes.stdout, `"pushRemote"`) {
+		t.Errorf("backfill failure JSON included pushRemote for unconfigured remote:\n%s", jsonRes.stdout)
+	}
+	for _, forbidden := range []string{badRemote, secret, "https://", "user:", "127.0.0.1", marker} {
+		if strings.Contains(jsonRes.stdout, forbidden) || strings.Contains(jsonRes.stderr, forbidden) || strings.Contains(rep.Error, forbidden) {
+			t.Errorf("backfill failure JSON/stderr leaked %q:\nstdout=%s\nstderr=%s\nerror=%q", forbidden, jsonRes.stdout, jsonRes.stderr, rep.Error)
+		}
+	}
+	if _, ok := r.note(featureSHA); !ok {
+		t.Errorf("local backfilled note missing after failed push")
+	}
+	if remoteRevExistsOrNotes(t, env, bare) {
+		t.Errorf("failed unconfigured-remote push unexpectedly created remote notes ref")
+	}
+
+	// Human output path (note already attached by the JSON run above).
+	human := r.cliEnv(extra, "backfill", "--range", "main..HEAD", "--push", "--remote", badRemote)
+	if human.code != 1 {
+		t.Fatalf("human backfill --push bad remote exit = %d, want 1\nstdout=%s\nstderr=%s", human.code, human.stdout, human.stderr)
+	}
+	if !strings.Contains(human.stdout, "publication status: failed") {
+		t.Errorf("human backfill failure stdout missing failed status:\n%s", human.stdout)
+	}
+	for _, forbidden := range []string{badRemote, secret, "https://", "user:", "127.0.0.1", marker, "remote " + badRemote} {
+		if strings.Contains(human.stdout, forbidden) || strings.Contains(human.stderr, forbidden) {
+			t.Errorf("human backfill failure output leaked %q:\nstdout=%s\nstderr=%s", forbidden, human.stdout, human.stderr)
+		}
+	}
+}
+
+func remoteRevExistsOrNotes(t *testing.T, env []string, bare string) bool {
+	t.Helper()
+	return remoteRefExists(t, env, bare, logschema.NoteRef)
 }

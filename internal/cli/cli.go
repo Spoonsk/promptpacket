@@ -479,8 +479,9 @@ push is retried after refetching and re-merging, bounded to 3 attempts; the
 notes ref is never force-pushed or deleted. On ultimate failure the command
 exits non-zero with a value-free error, retains local reconciled notes, leaves
 the remote at its last valid state and prints the failed status plus a recovery
-path (rerun promptpacket publish --push). When no notes exist or local and
-remote already match, --push is a safe success no-op; a remote-only or diverged
+path (rerun promptpacket publish --push --remote <name>, default origin; or
+rerun preview after fixing a preview inspection error). When no notes exist or
+local and remote already match, --push is a safe success no-op; a remote-only or diverged
 history reconciles (fetch + merge; remote-ahead integrates remote notes into
 local without a remote write, a diverged/conflicting history pushes the merged
 notes commit non-force). --dry-run cannot be combined with --push.
@@ -1984,11 +1985,19 @@ func printPublishPlain(w io.Writer, res publish.Result) {
 	case "published":
 		fmt.Fprintf(w, "Status: published — pushed reconciled %s to remote %s (non-force; never forced or deleted, %d push attempt(s)).\n", res.NotesRef, res.Remote, res.PushAttempts)
 	case "failed":
-		fmt.Fprintf(w, "Status: failed — publication to remote %s did not complete; local notes were retained (including reconciled remote notes) and the remote stayed at its last valid state. Recovery: %s\n", res.Remote, res.Recovery)
+		if res.DryRun {
+			fmt.Fprintf(w, "Status: failed — preview inspection failed before any publication; no remote writes and no local notes ref/worktree changes were made. Fix the remote/credential error and rerun `promptpacket publish --remote %s` (preview).\n", res.Remote)
+		} else {
+			recovery := res.Recovery
+			if recovery == "" {
+				recovery = publish.RecoveryCommand(res.Remote)
+			}
+			fmt.Fprintf(w, "Status: failed — publication to remote %s did not complete under the bounded non-force retries; local notes were retained and the push was never forced or deleted (the remote stays at its last valid state unless a post-push verification or local-head-advance failure left it unverified). Recovery: %s\n", res.Remote, recovery)
+		}
 	default:
 		fmt.Fprintf(w, "Status: %s\n", res.Status)
 	}
-	if res.Status != "remote-ahead" && res.Status != "diverged" && res.MergeFromRemoteNoteCount > 0 {
+	if res.Status != "remote-ahead" && res.Status != "diverged" && res.Status != "failed" && res.MergeFromRemoteNoteCount > 0 {
 		fmt.Fprintf(w, "Remote notes merged into local: %d", res.MergeFromRemoteNoteCount)
 		if res.MergedFromRemote || !res.DryRun {
 			fmt.Fprintf(w, " (reconciled; both authors' notes preserved)")

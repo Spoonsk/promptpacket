@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Spoonsk/promptpacket/internal/gitutil"
 	"github.com/Spoonsk/promptpacket/internal/logschema"
@@ -321,6 +322,85 @@ func TestPublishNoLocalNotesIntegratesRemoteWithoutRemoteWrite(t *testing.T) {
 	ids := pubTestEntryIDs(pubTestParseNote(t, string(body)))
 	if !ids["remote-only-1"] {
 		t.Errorf("fresh clone integrated note entries = %+v", ids)
+	}
+}
+
+func TestPlanMergeNormalizesMixedNoteLayouts(t *testing.T) {
+	target := strings.Repeat("ab", 20)
+	flat := target
+	fanout := target[:2] + "/" + target[2:]
+	blob := strings.Repeat("1", 40)
+	localTree := map[string]treeEntry{flat: {mode: "100644", oid: blob, path: flat}}
+	remoteTree := map[string]treeEntry{fanout: {mode: "100644", oid: blob, path: fanout}}
+	merged, notes, err := planMerge(context.Background(), gitutil.Repo{}, localTree, remoteTree, false)
+	if err != nil {
+		t.Fatalf("planMerge mixed layouts: %v", err)
+	}
+	if len(merged) != 1 || len(notes) != 1 {
+		t.Fatalf("planMerge mixed layouts produced duplicate entries: merged=%+v notes=%+v", merged, notes)
+	}
+	chosenPath := fanout
+	if flat < fanout {
+		chosenPath = flat
+	}
+	entry, ok := merged[chosenPath]
+	if !ok || entry.oid != blob || noteTarget(chosenPath) != target {
+		t.Errorf("planMerge mixed layouts chose %+v, want one normalized entry at %q for target %s", merged, chosenPath, target)
+	}
+}
+
+func TestPublishSweepsStaleTempRefsOnly(t *testing.T) {
+	base := t.TempDir()
+	bare := filepath.Join(base, "remote.git")
+	pubTestGit(t, base, nil, "init", "-q", "--bare", "-b", "main", bare)
+	repoDir := filepath.Join(base, "repo")
+	pubTestGit(t, base, nil, "init", "-q", "-b", "main", repoDir)
+	pubTestGit(t, repoDir, nil, "config", "user.name", "Author")
+	pubTestGit(t, repoDir, nil, "config", "user.email", "author@example.com")
+	pubTestGit(t, repoDir, nil, "remote", "add", "origin", filepath.ToSlash(bare))
+	commit := pubTestCommit(t, repoDir, "a.txt", "a\n", "Commit")
+	pubTestAddNote(t, repoDir, commit, pubTestEntry("sweep1", "ses_sweep", "Sweep prompt"))
+	localHead := pubTestGit(t, repoDir, nil, "rev-parse", "--verify", logschema.NoteRef)
+	repo := pubTestRepo(t, repoDir)
+
+	staleRef := TempRefPrefix + "999999-1"
+	freshRef := TempRefPrefix + "999999-2"
+	userRef := "refs/promptpacket/user-keep"
+	pubTestGit(t, repoDir, nil, "update-ref", staleRef, commit)
+	pubTestGit(t, repoDir, nil, "update-ref", freshRef, commit)
+	pubTestGit(t, repoDir, nil, "update-ref", userRef, commit)
+	common := repo.CommonGitDir()
+	stalePath := filepath.Join(common, filepath.FromSlash(staleRef))
+	oldTime := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(stalePath, oldTime, oldTime); err != nil {
+		t.Fatalf("age stale temp ref: %v", err)
+	}
+
+	res, err := Run(context.Background(), Options{Repo: repo, Remote: "origin", Push: false})
+	if err != nil {
+		t.Fatalf("preview with stale temp refs failed: %v", err)
+	}
+	if res.Status != "pending" || res.LocalOID != localHead {
+		t.Errorf("preview result = %+v", res)
+	}
+	refs := pubTestGit(t, repoDir, nil, "for-each-ref", "--format=%(refname)", "refs/promptpacket/")
+	refSet := map[string]bool{}
+	for _, line := range strings.Split(refs, "\n") {
+		if line != "" {
+			refSet[line] = true
+		}
+	}
+	if refSet[staleRef] {
+		t.Errorf("stale internal temp ref %s was not swept", staleRef)
+	}
+	if !refSet[freshRef] {
+		t.Errorf("fresh internal temp ref %s was swept despite being younger than stale age", freshRef)
+	}
+	if !refSet[userRef] {
+		t.Errorf("non-temp user ref %s was swept (sweep must touch only %s refs)", userRef, TempRefPrefix)
+	}
+	if got := pubTestGit(t, repoDir, nil, "rev-parse", "--verify", logschema.NoteRef); got != localHead {
+		t.Errorf("sweep changed local notes ref from %s to %s", localHead, got)
 	}
 }
 

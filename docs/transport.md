@@ -179,17 +179,23 @@ promptpacket publish --push --remote origin  # explicit remote name
      fetch `refs/notes/promptpacket` into a temporary internal ref
      (`refs/promptpacket/publish-remote-*`) with `--refmap=` so `init`'s forced
      remote fetch refspec cannot overwrite local unpushed notes. The temporary
-     ref is removed after use and local `refs/notes/promptpacket` is never
-     force-fetched or discarded.
+     ref is removed after use, and stale internal temp refs left by an
+     interrupted/crashed run (older than a short age guard) are swept on later
+     runs; the sweep touches only the internal temp prefix, never user refs or
+     note refs. Local `refs/notes/promptpacket` is never force-fetched or
+     discarded.
   2. **Reconcile both authors' notes:** build a merged notes tree keeping every
      local-only note, every remote-only note and, for a commit annotated by
      both authors, BOTH payloads. Same-commit differing payloads merge into a
      valid container stream by deterministic exact-container union separated
      like native git-notes concatenation (non-container notes fall back to
      deterministic blank-line concatenation preserving both bodies). No note
-     entry is deleted by reconciliation. Readers (`extract`, `history`,
-     `review-table`, backfill) parse the merged stream and expose every
-     author's entries (ADR 0004 2027-01-01 amendment; no schema/version bump).
+     entry is deleted by reconciliation. Notes are keyed by target commit so
+     mixed flat/fanout notes-tree layouts for the same target merge as one note
+     (deterministic existing-path choice) rather than producing duplicate tree
+     entries. Readers (`extract`, `history`, `review-table`, backfill) parse the
+     merged stream and expose every author's entries (ADR 0004 2027-01-01
+     amendment; no schema/version bump).
      Local `refs/notes/promptpacket` is moved atomically (compare-and-swap) to
      the reconciled commit that includes both local and remote notes; a
      concurrent local note attach is never overwritten. A pure fast-forward
@@ -209,10 +215,12 @@ promptpacket publish --push --remote origin  # explicit remote name
      equal it (newest local notes are not left behind). Only verified
      success records `published`/`synced`; a dropped or unverified note never
      presents as success. On ultimate failure the command exits non-zero with
-     a value-free error (naming the failed status and retry exhaustion), keeps
-     local reconciled notes (including fetched remote notes), leaves the
-     remote at its last valid state and prints a recovery path (rerun
-     `promptpacket publish --push`).
+     a value-free error naming the precise failure cause (rejected non-force
+     push, failed post-push verification, local notes head advancing during
+     publication, or pre-push failure), keeps local reconciled notes (including
+     fetched remote notes), leaves the remote at its last valid state (or
+     explicitly unverified when verification failed) and prints the exact
+     recovery command (`promptpacket publish --push --remote <name>`).
 - **Statuses:** detailed `status` is `no-notes` (neither ref exists),
   `no-local-notes` (remote has notes, local clone has none; `--push` integrates
   them into local), `synced` (local and remote notes content match), `pending`
@@ -222,7 +230,9 @@ promptpacket publish --push --remote origin  # explicit remote name
   (`publicationStatus`) is `synced` | `pending` | `failed`, with `synced`
   boolean, `recovery`, and `lastFailure` (`error`, `attempts`, `at`,
   `recovery`) fields. Preview also surfaces a recorded failed state and
-  recovery path while staying read-only.
+  recovery path while staying read-only. Preview inspection failures print
+  preview-specific wording (no publication/retained-note claims and no blank
+  recovery line) and never echo a credential-bearing `--remote` value.
 - **Publication status state:** per-clone value-free bookkeeping is stored at
   `<common-git-dir>/promptpacket/publish-status.json` (schema
   `promptpacket-publish-status/0.1`; atomic best-effort write; never committed,

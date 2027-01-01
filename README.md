@@ -697,10 +697,12 @@ promptpacket publish --push         # explicit non-force push of refs/notes/prom
   updated atomically), pushes **non-force** (never `--force`, never `+`, never
   delete) with bounded retry (3 attempts) after a collision and verifies the
   push against the remote and local notes heads. On ultimate failure it exits
-  non-zero with a value-free error, recovery hint (`promptpacket publish
-  --push`) and a visible `failed` publication status, keeping local notes and
-  leaving the remote at its last valid state; a dropped or unverified note
-  never reports success/synced. `--remote <name>` selects a configured git
+  non-zero with a value-free error naming the precise failure cause, the exact
+  recovery command (`promptpacket publish --push --remote <name>`) and a
+  visible `failed` publication status, keeping local notes and leaving the
+  remote at its last valid state (or explicitly unverified when post-push
+  verification failed); a dropped or unverified note never reports
+  success/synced. `--remote <name>` selects a configured git
   remote (default `origin`). Value-free status state lives at
   `<common-git-dir>/promptpacket/publish-status.json` (never committed, no
   prompt text/secrets). Remote-ahead/no-local-notes `--push` integrates remote

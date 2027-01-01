@@ -30,7 +30,14 @@ const FetchTimeout = 2 * time.Minute
 // TempRefPrefix namespaces the temporary internal ref used to fetch the remote
 // notes ref during publication. It is never refs/notes/promptpacket and is
 // deleted after the operation; the local prompt notes ref is never force-fetched.
+// Stale refs left by an interrupted/crashed run under this exact internal
+// prefix are swept on later runs (never user refs or note refs).
 const TempRefPrefix = "refs/promptpacket/publish-remote-"
+
+// staleTempRefAge is how old an internal temp publish ref must be before a
+// later run sweeps it, so a concurrently active publication in the same clone
+// is not disturbed.
+const staleTempRefAge = 5 * time.Minute
 
 var tempRefCounter uint64
 
@@ -156,6 +163,39 @@ func cleanupTempRef(r gitutil.Repo, tempRef string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_, _, _ = r.RunContext(ctx, "update-ref", "-d", tempRef)
+}
+
+// sweepStaleTempRefs removes only stale internal publish temp refs under
+// TempRefPrefix left by an interrupted/crashed run. It never touches
+// refs/notes/promptpacket, other refs under refs/promptpacket/, or temp refs
+// younger than staleTempRefAge (possibly an active publication in this clone).
+// Best-effort: failures are ignored and never fail a preview or publication.
+func sweepStaleTempRefs(ctx context.Context, r gitutil.Repo) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	out, err := r.RunStringContext(ctx, "for-each-ref", "--format=%(refname)", "refs/promptpacket/")
+	if err != nil {
+		return
+	}
+	common := r.CommonGitDirContext(ctx)
+	for _, ref := range strings.Fields(out) {
+		if !strings.HasPrefix(ref, TempRefPrefix) || ref == TempRefPrefix {
+			continue
+		}
+		refPath := filepath.Join(common, filepath.FromSlash(ref))
+		info, statErr := os.Stat(refPath)
+		if statErr == nil {
+			if time.Since(info.ModTime()) < staleTempRefAge {
+				continue
+			}
+		} else if !os.IsNotExist(statErr) {
+			continue
+		}
+		// Loose ref old enough, or a packed/missing loose ref under our exact
+		// temp prefix: remove it. Objects stay in the object store.
+		_, _, _ = r.RunContext(ctx, "update-ref", "-d", ref)
+	}
 }
 
 func isNotePath(path string) bool {
@@ -320,49 +360,116 @@ func chooseMode(local *treeEntry, remote *treeEntry) string {
 // planMerge builds the deterministic reconciled notes tree from local and
 // remote trees. Every path from either side is kept. Notes present on only one
 // side are kept verbatim; notes for the same target commit with different
-// payloads keep both payloads via mergeNoteBodies. In write mode new blobs are
-// written to the object database; in preview mode nothing is written and
+// payloads keep both payloads via mergeNoteBodies. Notes are keyed by target
+// commit (not raw tree path), so mixed notes-tree layouts (flat <40hex> vs
+// fanout ab/<38hex>) for the same target merge as one note instead of producing
+// duplicate tree entries; when both layouts exist the lexicographically
+// smallest existing path is chosen deterministically. In write mode new blobs
+// are written to the object database; in preview mode nothing is written and
 // conflicts larger than MaxPreviewNoteBytes are classified conservatively as
 // differing from both sides.
 func planMerge(ctx context.Context, r gitutil.Repo, localTree, remoteTree map[string]treeEntry, write bool) (map[string]treeEntry, map[string]mergedEntry, error) {
-	paths := make(map[string]bool, len(localTree)+len(remoteTree))
-	for p := range localTree {
-		paths[p] = true
+	type targetSide struct {
+		entry *treeEntry
+		path  string
 	}
-	for p := range remoteTree {
-		paths[p] = true
+	type targetPair struct {
+		local  targetSide
+		remote targetSide
 	}
-	sorted := make([]string, 0, len(paths))
-	for p := range paths {
-		sorted = append(sorted, p)
+	nonNotePaths := make(map[string]bool, len(localTree)+len(remoteTree))
+	targets := make(map[string]*targetPair, len(localTree)+len(remoteTree))
+	getTarget := func(target string) *targetPair {
+		tp, ok := targets[target]
+		if !ok {
+			tp = &targetPair{}
+			targets[target] = tp
+		}
+		return tp
 	}
-	sort.Strings(sorted)
+	for p, e := range localTree {
+		if !isNotePath(p) {
+			nonNotePaths[p] = true
+			continue
+		}
+		v := e
+		tp := getTarget(noteTarget(p))
+		tp.local = targetSide{entry: &v, path: p}
+	}
+	for p, e := range remoteTree {
+		if !isNotePath(p) {
+			nonNotePaths[p] = true
+			continue
+		}
+		v := e
+		tp := getTarget(noteTarget(p))
+		tp.remote = targetSide{entry: &v, path: p}
+	}
 
-	mergedTree := make(map[string]treeEntry, len(paths))
+	mergedTree := make(map[string]treeEntry, len(localTree)+len(remoteTree))
 	noteEntries := make(map[string]mergedEntry)
-	for _, path := range sorted {
+
+	nonNoteSorted := make([]string, 0, len(nonNotePaths))
+	for p := range nonNotePaths {
+		nonNoteSorted = append(nonNoteSorted, p)
+	}
+	sort.Strings(nonNoteSorted)
+	for _, path := range nonNoteSorted {
 		lp, lok := localTree[path]
 		rp, rok := remoteTree[path]
-		if !isNotePath(path) {
-			// Preserve non-note tree entries: union; if both differ keep the
-			// local entry deterministically (prompt notes are the only merged
-			// content contract).
-			switch {
-			case lok:
-				mergedTree[path] = lp
-			case rok:
-				mergedTree[path] = rp
+		// Preserve non-note tree entries: union; if both differ keep the local
+		// entry deterministically (prompt notes are the only merged content
+		// contract).
+		switch {
+		case lok:
+			mergedTree[path] = lp
+		case rok:
+			mergedTree[path] = rp
+		}
+	}
+	// Re-check: a path deemed non-note cannot also be a note path by key; the
+	// note-target pass below only writes normalized note paths.
+
+	targetList := make([]string, 0, len(targets))
+	for t := range targets {
+		targetList = append(targetList, t)
+	}
+	sort.Strings(targetList)
+	for _, target := range targetList {
+		tp := targets[target]
+		var lp, rp treeEntry
+		lok := tp.local.entry != nil
+		rok := tp.remote.entry != nil
+		if lok {
+			lp = *tp.local.entry
+		}
+		if rok {
+			rp = *tp.remote.entry
+		}
+		// Normalize the merged path for this target: keep the common path, or
+		// pick one existing path deterministically when layouts differ.
+		path := ""
+		switch {
+		case lok && rok:
+			path = tp.local.path
+			if tp.remote.path != tp.local.path {
+				if tp.remote.path < tp.local.path {
+					path = tp.remote.path
+				} else {
+					path = tp.local.path
+				}
 			}
-			continue
+		case lok:
+			path = tp.local.path
+		case rok:
+			path = tp.remote.path
 		}
 		me := mergedEntry{}
 		if lok {
-			v := lp
-			me.local = &v
+			me.local = tp.local.entry
 		}
 		if rok {
-			v := rp
-			me.remote = &v
+			me.remote = tp.remote.entry
 		}
 		switch {
 		case lok && !rok:

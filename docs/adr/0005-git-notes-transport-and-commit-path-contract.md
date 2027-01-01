@@ -344,7 +344,9 @@ settings. Issue #31 decided retention (ADR 0010).
   deletes that ref afterwards. The fetch clears configured refspec mapping
   (`--refmap=`) and never writes `FETCH_HEAD`, so `init`'s forced remote fetch
   refspec (`+refs/notes/promptpacket:refs/notes/promptpacket`) can never
-  overwrite or discard local unpushed notes. Local `refs/notes/promptpacket` is
+  overwrite or discard local unpushed notes. Stale internal temp refs under the
+  exact temp prefix left by an interrupted run are swept on later runs (never
+  user refs or note refs). Local `refs/notes/promptpacket` is
   only ever updated atomically (compare-and-swap against the observed local
   head) to a reconciled commit that includes both local and remote notes; a
   concurrent local attach is never overwritten.
@@ -355,11 +357,14 @@ settings. Issue #31 decided retention (ADR 0010).
   by deterministic exact-container union (deduplicated and sorted by content,
   separating containers like native git-notes concatenation); non-container
   notes fall back to a deterministic blank-line concatenation preserving both
-  bodies verbatim. No note entry is deleted by reconciliation (conservative
-  union), and every reader (`extract`, `history`, `review-table`, backfill)
-  parses the merged note; same-commit two-author entries are all readable.
-  Merged commits record the reconciled histories as parents; a pure fast-forward
-  keeps the existing local/remote commit object.
+  bodies verbatim. Notes are keyed by target commit so mixed flat/fanout
+  notes-tree layouts for the same target merge as one note (deterministic
+  existing-path choice) instead of creating duplicate entries. No note entry is
+  deleted by reconciliation (conservative union), and every reader (`extract`,
+  `history`, `review-table`, backfill) parses the merged note; same-commit
+  two-author entries are all readable. Merged commits record the reconciled
+  histories as parents; a pure fast-forward keeps the existing local/remote
+  commit object.
 - **Never force-push the notes ref; bounded retry.** The push uses one
   centralized non-force invocation
   (`git push --no-verify <remote> refs/notes/promptpacket:refs/notes/promptpacket`):
@@ -370,11 +375,14 @@ settings. Issue #31 decided retention (ADR 0010).
   (`ls-remote` equals the pushed merged commit) and the current local notes
   head (still equal to the pushed commit; newest local notes are not silently
   left behind). On exhaustion the command exits non-zero with a value-free
-  error naming the failed status and recovery command, keeps the local merged
-  notes (local and remote notes retained), leaves the remote at its last valid
-  state and never reports success/synced. Success is recorded only after the
-  post-push verification confirms the remote notes ref contains the local
-  notes head content.
+  error naming the precise failure cause (rejected non-force push, failed
+  post-push verification, local notes head advancing during publication, or
+  pre-push failure), the failed status and the exact recovery command
+  (`promptpacket publish --push --remote <name>`), keeps the local merged notes
+  (local and remote notes retained), leaves the remote at its last valid state
+  (or explicitly unverified when verification failed) and never reports
+  success/synced. Success is recorded only after the post-push verification
+  confirms the remote notes ref contains the local notes head content.
 - **Visible publication status model.** Results carry a detailed `status`
   (preview: `no-notes`, `no-local-notes`, `synced`, `pending`, `remote-ahead`,
   `diverged`; push: `published`, `synced`, `failed`) plus
@@ -397,7 +405,8 @@ settings. Issue #31 decided retention (ADR 0010).
   index. When the remote notes head object is not already present locally (for
   an accurate merge preview) it fetches objects into a temporary internal ref
   with `--refmap=` and removes that ref before returning, leaving no local
-  ref/FETCH_HEAD/worktree change. This supersedes the issue #92 statements that
+  ref/FETCH_HEAD/worktree change (stale internal temp refs from interrupted
+  runs are swept; only the internal temp prefix is touched). This supersedes the issue #92 statements that
   `remote-ahead`/`diverged` previews have no reconciliation and that `--push`
   fails on those states: `--push` now fetches/reconciles (remote-ahead or
   no-local-notes integrates remote notes into local without a remote write;

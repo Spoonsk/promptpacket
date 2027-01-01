@@ -294,8 +294,6 @@ type mergeAnalysis struct {
 	remotePresent bool
 	localOID      string
 	remoteOID     string
-	localTree     map[string]treeEntry
-	remoteTree    map[string]treeEntry
 	noteEntries   map[string]mergedEntry
 }
 
@@ -528,6 +526,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 }
 
 func runPreview(ctx context.Context, opts Options, remote string, res Result) (Result, error) {
+	sweepStaleTempRefs(ctx, opts.Repo)
 	localOID, localPresent, err := readLocalNotesState(ctx, opts.Repo)
 	if err != nil {
 		res.Status = "failed"
@@ -611,8 +610,6 @@ func runPreview(ctx context.Context, opts Options, remote string, res Result) (R
 		remotePresent: remotePresent,
 		localOID:      localOID,
 		remoteOID:     remoteOID,
-		localTree:     localTree,
-		remoteTree:    remoteTree,
 		noteEntries:   noteEntries,
 	}
 	if err := populateResultFromMerge(ctx, opts.Repo, &res, analysis); err != nil {
@@ -625,11 +622,25 @@ func runPreview(ctx context.Context, opts Options, remote string, res Result) (R
 	return res, nil
 }
 
+// publishFailureCause classifies the last error so the ultimate failure
+// message is precise (a rejected push differs from an accepted push that
+// failed post-push verification or whose local head moved during publication).
+type publishFailureCause int
+
+const (
+	causePrePush publishFailureCause = iota
+	causePushRejected
+	causeRemoteUnverified
+	causeLocalAdvanced
+)
+
 func runPublish(ctx context.Context, opts Options, remote string, res Result) (Result, error) {
 	commonGitDir := opts.Repo.CommonGitDirContext(ctx)
+	sweepStaleTempRefs(ctx, opts.Repo)
 	recovery := RecoveryCommand(remote)
 	pushAttempts := 0
 	var lastErr error
+	lastCause := causePrePush
 	haveAnalysis := false
 	var lastLocalPresent bool
 	var lastLocalOID string
@@ -658,25 +669,36 @@ func runPublish(ctx context.Context, opts Options, remote string, res Result) (R
 		res.Recovery = recovery
 		res.LastFailure = &FailureInfo{Error: reason, Attempts: pushAttempts, At: at, Recovery: recovery}
 		recordFailure(commonGitDir, remote, lastLocalOID, lastRemoteOID, reason, recovery, pushAttempts, now)
-		if pushAttempts > 0 {
-			return res, fmt.Errorf("could not publish %s to the selected remote: non-force push failed, retries exhausted after %d attempt(s) (%v); the push was never forced and never deleted; local reconciled notes were retained and the remote notes ref was left at its last valid state; resolve the cause and rerun `promptpacket publish --push`", logschema.NoteRef, pushAttempts, lastErr)
+		switch {
+		case lastCause == causePushRejected && pushAttempts > 0:
+			return res, fmt.Errorf("could not publish %s to the selected remote: non-force push failed and retries exhausted after %d attempt(s) (%v); the push was never forced and never deleted; local reconciled notes were retained and the remote notes ref was left at its last valid state; resolve the cause and rerun %s", logschema.NoteRef, pushAttempts, lastErr, recovery)
+		case lastCause == causeRemoteUnverified && pushAttempts > 0:
+			return res, fmt.Errorf("could not publish %s to the selected remote: post-push verification failed and retries exhausted after %d push attempt(s) (%v); the published notes head was not verified on the remote notes ref, so publication is not reported as success; local notes were retained; inspect the remote notes ref and rerun %s", logschema.NoteRef, pushAttempts, lastErr, recovery)
+		case lastCause == causeLocalAdvanced && pushAttempts > 0:
+			return res, fmt.Errorf("could not publish %s to the selected remote: local notes head advanced during publication and retries exhausted after %d push attempt(s) (%v); newest local notes are not yet published; local notes were retained; rerun %s", logschema.NoteRef, pushAttempts, lastErr, recovery)
+		case pushAttempts > 0:
+			return res, fmt.Errorf("could not publish %s to the selected remote: publication did not complete after %d attempt(s) (%v); the push is always non-force (never forced, never deleted); local notes were retained; resolve the cause and rerun %s", logschema.NoteRef, pushAttempts, lastErr, recovery)
+		default:
+			return res, fmt.Errorf("could not publish %s to the selected remote: publication failed before any push attempt (%v); the push is always non-force (never forced, never deleted); local notes were retained; resolve the cause and rerun %s", logschema.NoteRef, lastErr, recovery)
 		}
-		return res, fmt.Errorf("could not publish %s to the selected remote: publication failed before any push attempt (%v); the push is always non-force (never forced, never deleted); local notes were retained; resolve the cause and rerun `promptpacket publish --push`", logschema.NoteRef, lastErr)
 	}
 
 	for iter := 1; iter <= MaxPushAttempts; iter++ {
 		if err := ctx.Err(); err != nil {
 			lastErr = errors.New("publication canceled")
+			lastCause = causePrePush
 			return fail()
 		}
 		localOID, localPresent, err := readLocalNotesState(ctx, opts.Repo)
 		if err != nil {
 			lastErr = err
+			lastCause = causePrePush
 			return fail()
 		}
 		remoteOID, remotePresent, err := readRemoteNotesRef(ctx, opts.Repo, remote)
 		if err != nil {
 			lastErr = err
+			lastCause = causePrePush
 			return fail()
 		}
 		lastLocalPresent, lastLocalOID = localPresent, localOID
@@ -692,6 +714,7 @@ func runPublish(ctx context.Context, opts Options, remote string, res Result) (R
 			tempRef, fetchedOID, ferr := fetchRemoteRefToTempRef(ctx, opts.Repo, remote)
 			if ferr != nil {
 				lastErr = ferr
+				lastCause = causePrePush
 				lastRemotePresent, lastRemoteOID = remotePresent, remoteOID
 				continue
 			}
@@ -702,6 +725,7 @@ func runPublish(ctx context.Context, opts Options, remote string, res Result) (R
 			if remoteTree, err = listTreeWithContext(ctx, opts.Repo, remoteOID); err != nil {
 				cleanupTempRef(opts.Repo, tempRef)
 				lastErr = err
+				lastCause = causePrePush
 				lastRemotePresent, lastRemoteOID = true, remoteOID
 				continue
 			}
@@ -714,6 +738,7 @@ func runPublish(ctx context.Context, opts Options, remote string, res Result) (R
 			localTree, err = listTreeWithContext(ctx, opts.Repo, localOID)
 			if err != nil {
 				lastErr = err
+				lastCause = causePrePush
 				return fail()
 			}
 		}
@@ -741,6 +766,7 @@ func runPublish(ctx context.Context, opts Options, remote string, res Result) (R
 		mergedTree, noteEntries, err := planMerge(ctx, opts.Repo, localTree, remoteTree, true)
 		if err != nil {
 			lastErr = err
+			lastCause = causePrePush
 			return fail()
 		}
 		analysis := mergeAnalysis{
@@ -748,12 +774,11 @@ func runPublish(ctx context.Context, opts Options, remote string, res Result) (R
 			remotePresent: remotePresent,
 			localOID:      localOID,
 			remoteOID:     remoteOID,
-			localTree:     localTree,
-			remoteTree:    remoteTree,
 			noteEntries:   noteEntries,
 		}
 		if err := populateResultFromMerge(ctx, opts.Repo, &res, analysis); err != nil {
 			lastErr = err
+			lastCause = causePrePush
 			return fail()
 		}
 		haveAnalysis = true
@@ -769,6 +794,7 @@ func runPublish(ctx context.Context, opts Options, remote string, res Result) (R
 			if !localPresent || localOID != remoteOID {
 				if err := updateLocalNotesRef(ctx, opts.Repo, remoteOID, localOID); err != nil {
 					lastErr = err
+					lastCause = causePrePush
 					continue
 				}
 			}
@@ -796,10 +822,12 @@ func runPublish(ctx context.Context, opts Options, remote string, res Result) (R
 				mergedOID, mergeErr = createNotesCommit(ctx, opts.Repo, mergedTree, []string{localOID})
 				if mergeErr != nil {
 					lastErr = mergeErr
+					lastCause = causePrePush
 					return fail()
 				}
 				if err := updateLocalNotesRef(ctx, opts.Repo, mergedOID, localOID); err != nil {
 					lastErr = err
+					lastCause = causePrePush
 					continue
 				}
 			}
@@ -807,6 +835,7 @@ func runPublish(ctx context.Context, opts Options, remote string, res Result) (R
 			remoteAncestor, aerr := isAncestor(ctx, opts.Repo, remoteOID, localOID)
 			if aerr != nil {
 				lastErr = aerr
+				lastCause = causePrePush
 				return fail()
 			}
 			if remoteAncestor {
@@ -815,10 +844,12 @@ func runPublish(ctx context.Context, opts Options, remote string, res Result) (R
 				mergedOID, mergeErr = createNotesCommit(ctx, opts.Repo, mergedTree, []string{localOID, remoteOID})
 				if mergeErr != nil {
 					lastErr = mergeErr
+					lastCause = causePrePush
 					return fail()
 				}
 				if err := updateLocalNotesRef(ctx, opts.Repo, mergedOID, localOID); err != nil {
 					lastErr = err
+					lastCause = causePrePush
 					continue
 				}
 			}
@@ -831,11 +862,13 @@ func runPublish(ctx context.Context, opts Options, remote string, res Result) (R
 			mergedOID, mergeErr = createNotesCommit(ctx, opts.Repo, mergedTree, parents)
 			if mergeErr != nil {
 				lastErr = mergeErr
+				lastCause = causePrePush
 				return fail()
 			}
 			if !localPresent || mergedOID != localOID {
 				if err := updateLocalNotesRef(ctx, opts.Repo, mergedOID, localOID); err != nil {
 					lastErr = err
+					lastCause = causePrePush
 					continue
 				}
 			}
@@ -844,30 +877,36 @@ func runPublish(ctx context.Context, opts Options, remote string, res Result) (R
 		if opts.beforePush != nil {
 			if err := opts.beforePush(pushAttempts + 1); err != nil {
 				lastErr = err
+				lastCause = causePrePush
 				return fail()
 			}
 		}
 		pushAttempts++
 		if err := PushNotesRef(ctx, opts.Repo, remote); err != nil {
 			lastErr = err
+			lastCause = causePushRejected
 			continue
 		}
 		postOID, postPresent, verr := readRemoteNotesRef(ctx, opts.Repo, remote)
 		if verr != nil {
 			lastErr = fmt.Errorf("could not verify remote %s state after push: %v", logschema.NoteRef, verr)
+			lastCause = causeRemoteUnverified
 			continue
 		}
 		if !postPresent || postOID != mergedOID {
 			lastErr = errors.New("remote notes ref did not match the published notes head after push; publication not verified")
+			lastCause = causeRemoteUnverified
 			continue
 		}
 		curLocal, curPresent, lerr := readLocalNotesState(ctx, opts.Repo)
 		if lerr != nil {
 			lastErr = lerr
+			lastCause = causeLocalAdvanced
 			continue
 		}
 		if !curPresent || curLocal != mergedOID {
 			lastErr = errors.New("local notes ref advanced during publication; newest local notes are not yet published")
+			lastCause = causeLocalAdvanced
 			continue
 		}
 		res.Pushed = true

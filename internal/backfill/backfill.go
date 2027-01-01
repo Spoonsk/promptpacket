@@ -321,18 +321,15 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 			}
 			if strings.HasPrefix(remote, "-") || remote == "" || strings.ContainsAny(remote, " \t\r\n") {
 				res.PublicationStatus = "failed"
-				res.PushRemote = remote
 				return res, fmt.Errorf("invalid remote name (must be a configured git remote name)")
 			}
 			exists, xerr := opts.Repo.NotesRefExistsContext(ctx, logschema.NoteRef)
 			if xerr != nil {
 				res.PublicationStatus = "failed"
-				res.PushRemote = remote
 				return res, fmt.Errorf("could not inspect %s before pushing: %v", logschema.NoteRef, xerr)
 			}
 			if !exists {
 				res.PublicationStatus = "failed"
-				res.PushRemote = remote
 				return res, fmt.Errorf("no local %s ref exists to push", logschema.NoteRef)
 			}
 			// Explicit publication is the only notes push here: it goes
@@ -348,7 +345,10 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 			res.MergedFromRemoteNoteCount = pubRes.MergeFromRemoteNoteCount
 			res.Reconciled = pubRes.Reconciled || pubRes.MergedFromRemote
 			res.Recovery = pubRes.Recovery
-			res.PushRemote = remote
+			// Never echo an arbitrary --remote value: pubRes.Remote is set only
+			// after publish validated it as a configured git remote name, and
+			// stays empty for unconfigured/credential-bearing URL values.
+			res.PushRemote = pubRes.Remote
 			res.Pushed = pubRes.Pushed
 			if pubErr != nil {
 				if res.PublicationStatus == "" {
