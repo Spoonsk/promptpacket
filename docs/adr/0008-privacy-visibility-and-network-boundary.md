@@ -1,6 +1,6 @@
 # ADR 0008: Privacy, visibility, pollution exclusions and network boundary
 
-Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-29)
+Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-29); amended (2027-01-01)
 
 ## Context
 
@@ -102,7 +102,9 @@ consideration, ADR 0010).
 - Local exclusions are per-clone and cannot protect another clone; the
   authorship limitation is explicit and logs do not overclaim identity.
 - Network use is limited to enumerated, user-invoked or notes-push sites, and
-  prompts/secrets are never sent to forges.
+  prompts/secrets are never sent to forges. (2027-01-01, issue #92: notes
+  publication is explicit only; the pre-push hook performs no network writes and
+  no remote ref mutation.)
 
 ## Decision record
 
@@ -240,3 +242,30 @@ consideration, ADR 0010).
 - Evidence: issue #79; [skills.md](../skills.md);
   `internal/history/history.go`;
   [SKILL.md](../../internal/skill/promptpacket-skill-miner/SKILL.md).
+
+### 2027-01-01 — issue #92 no implicit pre-push network writes; explicit publication boundary
+
+- The pre-push hook performs NO network call and NO remote writes: it no longer
+  pushes the notes ref, so the earlier statement that the pre-push helper only
+  pushes the notes ref (and the enumeration of the "warn-only pre-push notes
+  push" call site) is superseded. A normal branch push, `git push --dry-run` and
+  a later-rejected branch push all leave every remote ref unchanged; pushing a
+  branch can no longer upload prompt notes implicitly.
+- Updated network call sites: `promptpacket publish` preview performs a
+  read-only `git ls-remote <remote> refs/notes/promptpacket` query (no writes, no
+  local ref/worktree/index mutation) and `promptpacket publish --push` performs
+  the deliberate, user-initiated, non-force `git push --no-verify <remote>
+  refs/notes/promptpacket:refs/notes/promptpacket`; explicit `promptpacket
+  backfill --push` uses the same non-force push helper. Both write paths require
+  an explicit flag, send no data beyond the git notes ref over existing git
+  credentials, never force or delete remote refs, and fail non-zero with
+  value-free diagnostics and recovery hints. No telemetry, background or
+  implicit network path is introduced; commit hooks remain local/warn-only and
+  the visibility/public-repo-lock posture is unchanged.
+- Preview and `--push` never echo arbitrary git output or credential-bearing
+  remote URLs; the remote argument is validated as a configured git remote name
+  (unconfigured values are rejected value-free).
+- Evidence: issue #92; [transport.md](../transport.md); `internal/publish/publish.go`,
+  `internal/transport/hooks.go`, `internal/backfill/backfill.go`, `internal/cli`
+  (`publish` command); [ADR 0005](0005-git-notes-transport-and-commit-path-contract.md)
+  2027-01-01 amendment.

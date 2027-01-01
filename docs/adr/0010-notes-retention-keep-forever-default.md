@@ -1,6 +1,6 @@
 # ADR 0010: Notes retention — keep forever by default
 
-Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-31)
+Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-31); amended (2027-01-01)
 
 ## Context
 
@@ -149,3 +149,17 @@ Gentlest first:
 - Evidence: issue #65; [configuration.md](../configuration.md);
   [ADR 0007](0007-layered-configuration-and-org-policy.md) 2026-12-31 amendment;
   `internal/config`.
+
+### 2027-01-01 — issue #92 stale-clone notes push is explicit only
+
+- The resurrection-risk wording above referencing the `pre-push` push helper is
+  superseded: the pre-push hook performs no remote writes, so a stale clone no
+  longer publishes notes implicitly on branch push. A stale clone can still
+  resurrect deleted notes only through an explicit `promptpacket publish --push`
+  or `promptpacket backfill --push` (both non-force; never force or delete).
+- The keep-forever default, no v1 cleanup, archive or prune implementation,
+  reserved `notesRetentionDays=0`, future prune requirements and uninstall
+  `--delete-notes` caveats are unchanged.
+- Evidence: issue #92; [transport.md](../transport.md);
+  [ADR 0005](0005-git-notes-transport-and-commit-path-contract.md) 2027-01-01
+  amendment.

@@ -1,6 +1,6 @@
 # ADR 0007: Layered configuration and pinned org policy
 
-Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-29); amended (2026-12-31)
+Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-29); amended (2026-12-31); amended (2027-01-01)
 
 ## Context
 
@@ -278,3 +278,15 @@ in PR #37.
 - Evidence: issue #69; [configuration.md](../configuration.md#canonical-settings-table);
   `internal/config/defs.go`, `internal/config/reasoning.go`, `internal/cli`,
   `internal/reviewtable`.
+
+### 2027-01-01 — issue #92 retired pre-push recursion-guard environment variable
+
+- `PROMPTPACKET_PRE_PUSH_ACTIVE` is retired: the pre-push hook performs no
+  implicit remote writes, so the variable has no effect and is harmless/ignored
+  if set. It is removed from the documented configuration surfaces in
+  [configuration.md](../configuration.md) (recorded there as retired/ignored).
+  It was never a behavior setting; no behavior-setting/config-layer or
+  org-policy semantics change.
+- Evidence: issue #92; [configuration.md](../configuration.md);
+  [ADR 0005](0005-git-notes-transport-and-commit-path-contract.md) 2027-01-01
+  amendment.

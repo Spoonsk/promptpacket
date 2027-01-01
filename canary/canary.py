@@ -282,8 +282,8 @@ def git_env(auth_entries=None):
     env.pop("PROMPTPACKET_RULES_FILE", None)
     env.pop("PROMPTPACKET_CANARY_GIT_AUTH_JSON", None)
     env["GIT_TERMINAL_PROMPT"] = "0"
-    # Canary pushes branches/notes explicitly; suppress the hook's nested push.
-    env["PROMPTPACKET_PRE_PUSH_ACTIVE"] = "1"
+    # Canary pushes branches/notes explicitly; the pre-push hook performs no
+    # implicit remote writes and needs no recursion-guard environment.
     if not auth_entries:
         return env
     entries = []

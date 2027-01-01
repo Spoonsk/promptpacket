@@ -7,7 +7,8 @@
 // (read-only diagnostics with safe reversible --fix repairs), capture (manual
 // hook-time OpenCode/Copilot/Claude Code session capture into the redacted
 // pending spool), redact (apply the redaction engine to prompt text), history
-// (deterministic redacted-log mining input), extract, review-table, rules and
+// (deterministic redacted-log mining input), publish (preview-by-default,
+// explicit non-force notes-ref publication), extract, review-table, rules and
 // the internal hook entry point are implemented.
 package cli
 
@@ -30,6 +31,7 @@ import (
 	"github.com/Spoonsk/promptpacket/internal/history"
 	"github.com/Spoonsk/promptpacket/internal/logschema"
 	"github.com/Spoonsk/promptpacket/internal/orchestrator"
+	"github.com/Spoonsk/promptpacket/internal/publish"
 	"github.com/Spoonsk/promptpacket/internal/redaction"
 	"github.com/Spoonsk/promptpacket/internal/redaction/corpus"
 	"github.com/Spoonsk/promptpacket/internal/reviewtable"
@@ -63,7 +65,10 @@ Usage:
 
 Wires per-clone git config (notes fetch refspec, notes.rewriteRef,
 notes.rewriteMode=concatenate) and installs warn-only commit-msg, post-commit
-and pre-push hook shims, preserving existing user hooks. Writes/updates
+and pre-push hook shims, preserving existing user hooks. The pre-push shim
+performs no implicit remote writes (normal, --dry-run and rejected pushes
+leave every remote ref unchanged); publish notes explicitly with
+promptpacket publish --push. Writes/updates
 .promptpacket.json reviewSkill and installs the embedded promptpacket skill
 family (promptpacket-review, promptpacket-skill-miner,
 promptpacket-decision-miner, promptpacket-friction-map and
@@ -180,7 +185,8 @@ Notes safety: uninstall NEVER deletes prompt notes or the refs/notes/promptpacke
 ref by default. Pass --delete-notes explicitly to delete only the local
 refs/notes/promptpacket ref (local ref deletion only, no network; --dry-run only
 plans it and performs no deletion). Caveats: other clones and remotes may retain
-notes; a fetch or another clone's pre-push push may resurrect deleted notes;
+notes; a fetch or a stale clone's explicit promptpacket publish --push (or
+backfill --push) may resurrect deleted notes;
 existing commit messages remain without PromptPacket trailers; remote notes
 deletion is manual and out of scope.
 
@@ -265,7 +271,9 @@ prompt content, entry content, secrets, credentials or org/rules patterns.
 Checks (each has a status and a plain-language fix):
   - Git hooks: commit-msg, post-commit and pre-push installed as managed shims,
     existing user hooks preserved/chained, core.hooksPath respected, and the
-    binary path stamped in each shim exists and runs (version reported).
+    binary path stamped in each shim exists and runs (version reported). The
+    pre-push shim is an offline safe no-op (no network, no remote writes;
+    notes publication is explicit via promptpacket publish --push).
   - Git notes configuration: notes fetch refspec on the selected remote
     (+refs/notes/promptpacket:refs/notes/promptpacket), notes.rewriteRef
     includes refs/notes/promptpacket, notes.rewriteMode concatenate.
@@ -407,7 +415,10 @@ session data still exists; there is no separate watermark override flag.
 
 --dry-run reads, redacts and plans without writing notes, the watermark or
 pushing. --push pushes refs/notes/promptpacket to the selected remote (default
-origin) after writing notes so a PR pipeline can fetch it; the binary never
+origin) after writing notes so a PR pipeline can fetch it; this is an explicit
+user-initiated non-force publication (the pre-push hook never pushes notes
+implicitly; promptpacket publish --push is also available for existing
+notes). The binary never
 posts forge comments, so rerun your copy-and-own PR pipeline (or its upsert
 helper) to update the PR comment. --json prints a value-free report (no prompt
 text). Effective settings are honoured: when reasoningTailCapture is false the
@@ -424,6 +435,70 @@ Exit codes: 0 success (including nothing to do), 1 repository/git/backfill
 error, 2 usage errors.
 
 Details: docs/backfill.md`,
+	},
+	{
+		name:        "publish",
+		summary:     "Preview or explicitly publish refs/notes/promptpacket to a configured remote (preview by default; --push applies)",
+		docs:        "docs/transport.md",
+		implemented: true,
+		help: `promptpacket publish — preview and explicitly publish the prompt notes ref
+
+Usage:
+  promptpacket publish [--remote <name>] [--dry-run] [--json]
+  promptpacket publish --push [--remote <name>] [--json]
+
+Publishes local refs/notes/promptpacket to the same ref on the selected
+configured git remote (default origin). Preview is the default and --dry-run
+is an explicit synonym: preview reads the remote notes ref with a read-only
+git ls-remote, reports what would be published, and NEVER writes to the
+remote, mutates the local refs/notes/promptpacket ref or changes the
+worktree/index. The installed pre-push hook performs no implicit remote writes:
+normal, --dry-run and later-rejected branch pushes leave every remote ref
+unchanged (including refs/notes/promptpacket). This command and explicit
+promptpacket backfill --push are the only notes publication paths.
+
+--push performs the explicit publication with a NON-FORCE git push of
+refs/notes/promptpacket:refs/notes/promptpacket (never --force, never a +
+refspec, never delete). It never overwrites remote notes: if the remote notes
+ref is ahead of or diverged from this clone the non-force push fails non-zero
+with a value-free error and recovery hint, and the remote stays unchanged.
+When the preview status is no-notes, no-local-notes or synced, --push is a
+safe success no-op (no push needed). remote-ahead and diverged report
+pending=false but still attempt the non-force push and fail non-zero with the
+remote unchanged. --dry-run cannot be combined with --push.
+
+Preview reports honestly when the remote has notes not in this clone:
+status remote-ahead or diverged (never claiming local is a superset; full
+reconciliation is separate future work). Pending previews are deterministic
+and bounded: target commit SHAs with note size (bytes) and parsed entry count,
+listed up to 20 notes/commits with remainder counts. Entry-count parsing reads
+at most 64 KiB per note blob; larger notes report bytes with
+entriesTruncated=true. Networked git commands use internal timeouts
+(ls-remote 30s, push 2m).
+
+Statuses: no-notes | no-local-notes | synced | pending | published |
+remote-ahead | diverged | failed.
+
+--json prints one value-free JSON object (schemaVersion
+"promptpacket-publish/0.1"): schemaVersion, ok, exitCode, error (value-free,
+omitted on success), remote, notesRef, dryRun, status, localRefPresent,
+remoteRefPresent, localOid?, remoteOid? (state before any push),
+pending, pendingCommitCount, pendingCommits (bounded),
+pendingCommitsRemainder, pendingNoteCount, pendingNotes (bounded; entries
+carry action added|updated|deleted, commit, shortCommit, bytes, entries and
+optional entriesTruncated), pendingNotesRemainder, pushed. It never includes prompt text, note bodies,
+secrets, remote URLs or raw git output.
+
+--remote must be a configured git remote name (no whitespace or leading dash;
+URLs are not accepted and never echoed).
+
+Exit codes: 0 success (preview, published or safe no-op), 1 repository/remote
+or git failure (unconfigured remote, ls-remote failure, non-force push
+rejected), 2 usage error (unknown flag, unexpected argument, missing/invalid
+--remote, --push combined with --dry-run).
+
+Details: docs/transport.md (explicit publication and offline pre-push hook),
+docs/backfill.md`,
 	},
 	{
 		name:        "redact",
@@ -692,8 +767,12 @@ a hard internal commit-path timeout from the effective hookTimeoutSeconds
 setting (built-in default 5s): a slow hook warns once, stops work promptly and
 exits 0 (the commit succeeds without a new trailer/note) rather than stalling
 the commit. Commit hooks make no network calls; org rules and org policy come
-from per-clone caches (init fetches/verifies them) and the pre-push notes push
-(network by design) is not on the commit path. Invalid settings or
+from per-clone caches (init fetches/verifies them). The pre-push hook makes no
+network call and performs no implicit remote writes (normal, --dry-run and
+later-rejected branch pushes leave every remote ref unchanged); it remains a
+safe no-op for installed (including legacy) shims. Publish notes explicitly
+with promptpacket publish --push (preview by default) or
+promptpacket backfill --push. Invalid settings or
 out-of-policy explicit overrides warn loudly naming the setting and use the
 documented safe fallback without blocking the commit. Normal use is through
 promptpacket init, not by invoking this directly.
@@ -765,6 +844,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 			return runCapture(args[1:], stdout, stderr)
 		case "backfill":
 			return runBackfill(args[1:], stdout, stderr)
+		case "publish":
+			return runPublish(args[1:], stdout, stderr)
 		case "redact":
 			return runRedact(args[1:], stdout, stderr)
 		case "extract":
@@ -917,7 +998,7 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 	} else {
 		fmt.Fprintf(stdout, "Notes wiring: no remote found (fetch refspec skipped); notes.rewriteRef and rewriteMode configured\n")
 	}
-	fmt.Fprintf(stdout, "Hooks: commit-msg, post-commit, pre-push (warn-only; existing hooks preserved and chained)\n")
+	fmt.Fprintf(stdout, "Hooks: commit-msg, post-commit, pre-push (warn-only; existing hooks preserved and chained; pre-push performs no remote writes — publish notes explicitly with `promptpacket publish --push`)\n")
 	if res.ReviewSkillEnabled {
 		fmt.Fprintf(stdout, "PromptPacket skills: enabled (version %s) — target paths: %s\n", res.ReviewSkillVersion, strings.Join(res.ReviewSkillPaths, ", "))
 	} else {
@@ -1700,6 +1781,132 @@ func runBackfill(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "%s backfill: pushed %s to %s\n", binaryName, logschema.NoteRef, res.PushRemote)
 	}
 	return 0
+}
+
+type publishReport struct {
+	SchemaVersion string `json:"schemaVersion"`
+	OK            bool   `json:"ok"`
+	ExitCode      int    `json:"exitCode"`
+	Error         string `json:"error,omitempty"`
+	publish.Result
+}
+
+func runPublish(args []string, stdout, stderr io.Writer) int {
+	push := false
+	dryRun := false
+	jsonOutput := false
+	remote := "origin"
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "-h" || arg == "--help":
+			cmd, _ := lookup("publish")
+			printCommandHelp(stdout, cmd)
+			return 0
+		case arg == "--push":
+			push = true
+		case arg == "--dry-run":
+			dryRun = true
+		case arg == "--json":
+			jsonOutput = true
+		case arg == "--remote":
+			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+				fmt.Fprintf(stderr, "%s publish: --remote requires a configured git remote name\n", binaryName)
+				return 2
+			}
+			i++
+			remote = args[i]
+		case strings.HasPrefix(arg, "--remote="):
+			remote = strings.TrimPrefix(arg, "--remote=")
+		case strings.HasPrefix(arg, "-"):
+			fmt.Fprintf(stderr, "%s publish: unknown flag %q\n", binaryName, arg)
+			return 2
+		default:
+			fmt.Fprintf(stderr, "%s publish: unexpected argument %q\n", binaryName, arg)
+			return 2
+		}
+	}
+	if push && dryRun {
+		fmt.Fprintf(stderr, "%s publish: --push cannot be combined with --dry-run\n", binaryName)
+		return 2
+	}
+	if err := publish.ValidateRemoteName(remote); err != nil {
+		fmt.Fprintf(stderr, "%s publish: invalid --remote value: %v\n", binaryName, err)
+		return 2
+	}
+	repo, err := gitutil.Discover("")
+	if err != nil {
+		fmt.Fprintf(stderr, "%s publish: not a git work tree: %v\n", binaryName, err)
+		return 1
+	}
+	res, err := publish.Run(context.Background(), publish.Options{Repo: repo, Remote: remote, Push: push})
+	if err != nil {
+		if res.Status == "" {
+			res.Status = "failed"
+		}
+		if jsonOutput {
+			rep := publishReport{SchemaVersion: publish.SchemaVersion, OK: false, ExitCode: 1, Error: err.Error(), Result: res}
+			enc := json.NewEncoder(stdout)
+			enc.SetEscapeHTML(false)
+			enc.SetIndent("", "  ")
+			if werr := enc.Encode(rep); werr != nil {
+				fmt.Fprintf(stderr, "%s publish: failed to write output: %v\n", binaryName, werr)
+			}
+		}
+		fmt.Fprintf(stderr, "%s publish: %v\n", binaryName, err)
+		return 1
+	}
+	if jsonOutput {
+		rep := publishReport{SchemaVersion: publish.SchemaVersion, OK: true, ExitCode: 0, Result: res}
+		enc := json.NewEncoder(stdout)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		if werr := enc.Encode(rep); werr != nil {
+			fmt.Fprintf(stderr, "%s publish: failed to write output: %v\n", binaryName, werr)
+			return 1
+		}
+		return 0
+	}
+	printPublishPlain(stdout, res)
+	return 0
+}
+
+func printPublishPlain(w io.Writer, res publish.Result) {
+	mode := "preview"
+	switch {
+	case res.Pushed:
+		mode = "published"
+	case !res.DryRun:
+		mode = "push (no-op)"
+	}
+	fmt.Fprintf(w, "%s publish (%s): remote %s, %s\n", binaryName, mode, res.Remote, res.NotesRef)
+	switch res.Status {
+	case "no-notes":
+		fmt.Fprintf(w, "Status: no-notes — neither the local nor the remote %s ref exists; nothing to publish.\n", res.NotesRef)
+	case "no-local-notes":
+		fmt.Fprintf(w, "Status: no-local-notes — the remote has %s but this clone has no local %s ref; nothing to publish (fetch to inspect remote notes).\n", res.NotesRef, res.NotesRef)
+	case "synced":
+		fmt.Fprintf(w, "Status: synced — local %s matches the remote ref; nothing to publish.\n", res.NotesRef)
+	case "pending":
+		fmt.Fprintf(w, "Status: pending — %d note commit(s) and %d note(s) are ready to publish to remote %s.\n", res.PendingCommitCount, res.PendingNoteCount, res.Remote)
+		for _, n := range res.PendingNotes {
+			fmt.Fprintf(w, "  %s  %s  %d bytes  %d entr(y/ies)\n", n.Action, n.ShortCommit, n.Bytes, n.Entries)
+		}
+		if res.PendingNotesRemainder > 0 {
+			fmt.Fprintf(w, "  ... and %d more note(s) not shown (bounded preview)\n", res.PendingNotesRemainder)
+		}
+		if res.DryRun {
+			fmt.Fprintf(w, "Preview only: no remote writes and no local ref changes. Run `promptpacket publish --push` to publish explicitly (non-force; never force-push or delete).\n")
+		}
+	case "published":
+		fmt.Fprintf(w, "Status: published — pushed %s to remote %s (non-force; never forced or deleted).\n", res.NotesRef, res.Remote)
+	case "remote-ahead":
+		fmt.Fprintf(w, "Status: remote-ahead — the remote %s has notes not in this clone; non-force publish cannot overwrite them (integrate remote notes first; full reconciliation is not implemented here).\n", res.NotesRef)
+	case "diverged":
+		fmt.Fprintf(w, "Status: diverged — the remote %s has notes not in this clone or a diverged history; non-force publish cannot overwrite them (no force push; integrate remote notes first).\n", res.NotesRef)
+	default:
+		fmt.Fprintf(w, "Status: %s\n", res.Status)
+	}
 }
 
 type redactReport struct {
@@ -2794,7 +3001,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintf(w, "\nFlags:\n")
 	fmt.Fprintf(w, "  -h, --help     Show this help\n")
 	fmt.Fprintf(w, "  -v, --version  Print the version\n")
-	fmt.Fprintf(w, "\ninit (git-notes wiring, hooks, public-repo lock, reviewSkill config, embedded review and mining skills, redaction layers, org policy pinning), uninstall (safe reversal of init-installed hooks, notes config, embedded skills and managed config fields; notes preserved by default), config (effective settings and source layers), doctor (read-only diagnostics with safe reversible --fix repairs), capture (hook-time OpenCode/Copilot/Claude Code capture into the redacted pending spool), redact (capture-time redaction engine on stdin), rules (rules-file validation/test), history (deterministic redacted-log mining input), extract, review-table and hook are implemented. Wrapper/version-pin installation (init --ecosystem) remains planned per docs/init-design.md.\n")
+	fmt.Fprintf(w, "\ninit (git-notes wiring, hooks, public-repo lock, reviewSkill config, embedded review and mining skills, redaction layers, org policy pinning), uninstall (safe reversal of init-installed hooks, notes config, embedded skills and managed config fields; notes preserved by default), config (effective settings and source layers), doctor (read-only diagnostics with safe reversible --fix repairs), capture (hook-time OpenCode/Copilot/Claude Code capture into the redacted pending spool), publish (preview or explicit non-force notes-ref publication), redact (capture-time redaction engine on stdin), rules (rules-file validation/test), history (deterministic redacted-log mining input), extract, review-table and hook are implemented. Wrapper/version-pin installation (init --ecosystem) remains planned per docs/init-design.md.\n")
 }
 
 func printCommandHelp(w io.Writer, cmd command) {

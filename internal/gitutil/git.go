@@ -145,6 +145,14 @@ func (r Repo) RunWithEnv(extraEnv []string, args ...string) (stdout, stderr []by
 	return runGit(r.Root, nil, extraEnv, args...)
 }
 
+// RunWithEnvContext executes git in the repository root with extra environment
+// variables appended to the inherited environment and cancellation/timeout via
+// ctx. Network-facing explicit commands (publish preview/push) use it so a hung
+// helper cannot block indefinitely.
+func (r Repo) RunWithEnvContext(ctx context.Context, extraEnv []string, args ...string) (stdout, stderr []byte, err error) {
+	return runGitContext(ctx, r.Root, nil, extraEnv, args...)
+}
+
 // RunString returns trimmed stdout as a string.
 func (r Repo) RunString(args ...string) (string, error) {
 	out, _, err := r.Run(args...)

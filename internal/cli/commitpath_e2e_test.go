@@ -19,8 +19,9 @@ import (
 //     rules and org policy are missing (no fetch attempt), and the trace
 //     contains no git fetch/push/ls-remote/remote-helper invocation.
 //
-// The pre-push notes push is network by design and is not on the commit path
-// (covered separately by TestE2EPrePushWarnOnlyAndRecursionGuard).
+// The pre-push hook is offline by design (no network, no remote writes) and is
+// not on the commit path; explicit notes publication (promptpacket publish
+// --push / backfill --push) lives outside this closure and commit-path test.
 func TestE2ECommitPathMakesNoNetworkCalls(t *testing.T) {
 	env := newE2EEnv(t)
 	r := newTestRepo(t, env)

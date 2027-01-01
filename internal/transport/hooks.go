@@ -774,45 +774,20 @@ func sequenceCopiedStateWarning(kind string, hasTrailer, hasNote bool) string {
 	}
 }
 
-// prePushActiveEnv guards the nested notes push inside pre-push so it cannot
-// recurse into the pre-push hook again.
-const prePushActiveEnv = "PROMPTPACKET_PRE_PUSH_ACTIVE"
-
-// HookPrePush pushes refs/notes/promptpacket to the remote the user is
-// pushing to. Warn-only: any failure prints a banner and exits 0 so the branch
-// push proceeds. The recursion guard makes the nested push a no-op for this
-// hook.
+// HookPrePush is the git pre-push hook entry point kept for compatibility
+// with installed shims (including legacy managed shims from older versions).
 //
-// Known limitations (documented in docs/transport.md): Git invokes pre-push for
-// `git push --dry-run` with identical arguments/environment/stdin, so the
-// nested notes push is a real remote update even on a dry-run; set
-// PROMPTPACKET_PRE_PUSH_ACTIVE=1 to skip this helper for one push. The hook
-// also runs before the branch is accepted, so a later-rejected branch push may
-// still leave the notes ref pushed.
+// The pre-push hook performs NO implicit remote writes, ever: it does not push
+// notes, does not contact the network and never mutates any remote ref, so a
+// normal push, a `git push --dry-run` and a later-rejected branch push all
+// leave every remote ref (including refs/notes/promptpacket) unchanged. Notes
+// are published only by the explicit, previewable `promptpacket publish --push`
+// command (or explicit `promptpacket backfill --push`), never implicitly from a
+// branch push. Warn-only: always returns nil so a push is never blocked.
+//
+// The remote argument and writer are accepted for shim compatibility; the
+// obsolete PROMPTPACKET_PRE_PUSH_ACTIVE recursion guard is no longer needed
+// (the variable is harmless/ignored if set).
 func HookPrePush(r gitutil.Repo, remote string, stderr io.Writer) error {
-	if os.Getenv(prePushActiveEnv) != "" {
-		return nil
-	}
-	remote = strings.TrimSpace(remote)
-	if remote == "" {
-		warn(stderr, "pre-push hook received no remote name; refs/notes/promptpacket was not pushed (branch push continues)")
-		return nil
-	}
-	exists, err := r.NotesRefExists(logschema.NoteRef)
-	if err != nil {
-		warn(stderr, "could not inspect %s before pushing; notes were not pushed (branch push continues)", logschema.NoteRef)
-		return nil
-	}
-	if !exists {
-		return nil
-	}
-	extraEnv := []string{
-		prePushActiveEnv + "=1",
-		"GIT_TERMINAL_PROMPT=0",
-	}
-	if _, _, err := r.RunWithEnv(extraEnv, "push", "--no-verify", remote, logschema.NoteRef+":"+logschema.NoteRef); err != nil {
-		warn(stderr, "failed to push %s to remote %q; branch push continues (push the notes ref manually if needed)", logschema.NoteRef, remote)
-		return nil
-	}
 	return nil
 }

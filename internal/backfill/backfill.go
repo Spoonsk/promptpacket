@@ -18,6 +18,7 @@ import (
 	"github.com/Spoonsk/promptpacket/internal/gitutil"
 	"github.com/Spoonsk/promptpacket/internal/logschema"
 	"github.com/Spoonsk/promptpacket/internal/orchestrator"
+	"github.com/Spoonsk/promptpacket/internal/publish"
 	"github.com/Spoonsk/promptpacket/internal/redaction"
 	"github.com/Spoonsk/promptpacket/internal/transport"
 )
@@ -323,13 +324,14 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 			if !exists {
 				return res, fmt.Errorf("no local %s ref exists to push", logschema.NoteRef)
 			}
-			// --no-verify plus the recursion guard avoid racing the installed
-			// pre-push notes helper (which would push the same ref itself).
-			extraEnv := []string{"PROMPTPACKET_PRE_PUSH_ACTIVE=1", "GIT_TERMINAL_PROMPT=0"}
-			if _, _, perr := opts.Repo.RunWithEnv(extraEnv, "push", "--no-verify", remote, logschema.NoteRef+":"+logschema.NoteRef); perr != nil {
+			// Explicit publication is the only notes push here: --no-verify
+			// skips any installed pre-push hook (which performs no remote
+			// writes anyway) and the shared non-force push never forces or
+			// deletes. The obsolete pre-push recursion guard env is not used.
+			if err := publish.PushNotesRef(ctx, opts.Repo, remote); err != nil {
 				// Value-free: never echo the remote argument (it can be a URL
 				// containing credentials) or git's Args/stderr.
-				return res, fmt.Errorf("could not push %s to the selected remote: git push failed (exit code %d)", logschema.NoteRef, gitutil.ExitCode(perr))
+				return res, fmt.Errorf("could not push %s to the selected remote: %v", logschema.NoteRef, err)
 			}
 			res.Pushed = true
 			res.PushRemote = remote
