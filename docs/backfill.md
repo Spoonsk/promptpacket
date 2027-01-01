@@ -42,13 +42,16 @@ Options:
 | `--base <ref>` | Explicit base ref required with `--branch` for `<base-ref>..<branch>` targeting (for example `main`, `origin/main`, a tag or a ref name); no default is inferred. Same value validation (whitespace rejected, not trimmed) and value-free errors as `--branch`. |
 | `--include-stale` | Bypasses **only** the effective `attachStaleWindowDays` entry cutoff for this backfill run. Default remains skip stale entries. When active, backfill emits a loud value-free warning naming the override and the effective N-day value, and the JSON report carries `includeStale: true`. Works with `--range` or `--branch`/`--base`, with `--dry-run` (still writes nothing) and explicit `--push`. It is an explicit manual repair override for that one run: it bypasses the effective cutoff even when config layers or an org policy clamp or lock the setting; it is not a config override, and normal capture/hooks still enforce the effective policy. Existing notes are never overwritten; capture exclusions still apply; the watermark-advance gate is unchanged. |
 | `--dry-run` | Read, redact and plan without writing notes, updating the capture watermark or pushing. Cannot be combined with `--push`. |
-| `--json` | Value-free JSON report (`promptpacket-backfill/0.1`): `schemaVersion` plus `range` (the resolved `<base-ref>..<branch>` when branch-targeting), `dryRun`, `includeStale` (additive boolean field; always present), `commitsConsidered`, `commitsAttached`, `entriesAttached`, `commitsAlreadyLogged`, `entriesSkipped`, `excludedCount`, `attachments` (commit SHA/short SHA and entry count), `warnings`, and `pushed`/`pushRemote` when pushed — counts, SHAs, warning text and flags only, never prompt text. |
-| `--push` | After writing notes, push `refs/notes/promptpacket` to the selected remote so a PR pipeline can fetch it. This is the only network operation in `backfill`; it is non-force and uses existing git credentials. Push failures are reported value-free (remote arguments/credentials are not echoed). The binary stays notes-only and never posts forge comments or takes forge tokens; to refresh a PR comment, rerun your copy-and-own PR pipeline (or its upsert helper) after the push. |
+| `--json` | Value-free JSON report (`promptpacket-backfill/0.1`): `schemaVersion`, `ok`, `exitCode`, `error` (value-free, omitted on success; present when a failing `--push` run still emits JSON), plus `range` (the resolved `<base-ref>..<branch>` when branch-targeting), `dryRun`, `includeStale` (additive boolean field; always present), `commitsConsidered`, `commitsAttached`, `entriesAttached`, `commitsAlreadyLogged`, `entriesSkipped`, `excludedCount`, `attachments` (commit SHA/short SHA and entry count), `warnings`, and publication fields when `--push` ran: `pushed`, `pushRemote`, `publicationStatus` (`synced`/`pending`/`failed`), additive `pushAttempts`, `mergedFromRemoteNoteCount`, `reconciled` and `recovery` — counts, SHAs, warning text, status flags and value-free diagnostics only, never prompt text. |
+| `--push` | After writing notes, publish `refs/notes/promptpacket` to the selected remote through the same shared safe publication/reconciliation path as `promptpacket publish --push` (temp-ref fetch with configured refspec mapping cleared, both-authors note merge, non-force push only never force/delete, bounded 3-attempt retry, post-push verification, synced/pending/failed publication status and local value-free status state). This is the only network operation in `backfill`; it uses existing git credentials, never force-pushes the notes ref and cannot overwrite another author's remote notes. Failures exit non-zero, report value-free failed status/recovery and retain local notes (remote arguments/credentials are not echoed). The binary stays notes-only and never posts forge comments or takes forge tokens; to refresh a PR comment, rerun your copy-and-own PR pipeline (or its upsert helper) after the push. |
 | `--remote <name>` | Remote for `--push` (default `origin`). Requires `--push`; names beginning with `-` or containing whitespace are rejected. |
 
 Exit codes: `0` success (including nothing to do), `1` repository/git/backfill
-error (including `--push` when no local `refs/notes/promptpacket` ref exists or
-the non-force push fails/diverges), `2` usage error (including `--branch`
+error (including `--push` when no local `refs/notes/promptpacket` ref exists, or
+the non-force push/reconciliation fails or exhausts its bounded retries; with
+`--json` a failed push still prints a value-free JSON report carrying
+`ok:false`, `exitCode:1`, `error`, `publicationStatus:"failed"` and `recovery`),
+`2` usage error (including `--branch`
 combined with `--range`, `--base` without `--branch`, `--branch` without
 `--base`, and empty/option-like/invalid ref values).
 
@@ -95,8 +98,12 @@ combined with `--range`, `--base` without `--branch`, `--branch` without
    This gate is unchanged under `--include-stale`: stale entries attached by
    the override count as attached, while any skipped entry (including an
    existing note's bucket) still keeps the watermark untouched.
-   `--push` then pushes the notes ref (non-force; a diverged remote notes ref
-   fails loudly).
+   `--push` then publishes the notes ref through the shared safe
+   publication/reconciliation path (non-force; reconciles remote notes with
+   local notes preserving both authors, retries collisions up to 3 attempts,
+   reports synced/pending/failed publication status, and on ultimate failure
+   exits non-zero with a value-free failed status + recovery path while
+   retaining local notes).
 
 ## Branch and base targeting (`--branch`/`--base`)
 
@@ -244,13 +251,15 @@ Backfill is a repair path, not identical to live hook-time capture:
 | Stale window | Pending entries older than `attachStaleWindowDays` are skipped; hooks never bypass | Same default skip by effective `attachStaleWindowDays` against each commit's time; `--include-stale` bypasses only that entry cutoff for the backfill run with a loud value-free warning naming the effective N-day value and `includeStale: true` in JSON. Local exclusions, existing-note preservation and the watermark gate are unchanged; normal capture/hooks never bypass the cutoff. |
 | Redaction enforcement | Capture redaction then transport defensive pass before attach | Backfill entries pass the same capture redaction plus the same transport defensive redaction/normalization pass (built-in + effective repo/org/local rules) before encoding/writing the note; any replacement is warned value-free. |
 | Capture watermark | Advances on hook capture | `capture.FullScan` ignores capture-watermark cursors, so watermark-passed entries are already eligible whenever local session data exists (no separate override flag). The normal watermark advances only if no scanned entry was skipped (pre-range, existing-note bucket, excluded or stale) and no scanned prompt is newer than the last backfilled range commit; otherwise it is left untouched so skipped/newer prompts are not silently consumed (subsequent normal capture may re-emit prompts; transport deduplicates). Under `--include-stale`, entries attached by the override count as attached and the same gate applies. |
-| Push | Explicit `promptpacket publish --push` (preview by default) or `backfill --push`; pre-push hook never pushes | `--push` pushes `refs/notes/promptpacket` explicitly, non-force (shared with `promptpacket publish --push`); a diverged remote notes ref fails loudly. The pre-push hook performs no implicit remote writes. |
+| Push | Explicit `promptpacket publish --push` (preview by default) or `backfill --push`; pre-push hook never pushes | `--push` publishes `refs/notes/promptpacket` explicitly through the shared safe reconciliation path (non-force, never force/delete; bounded retry; both authors' notes preserved; synced/pending/failed publication status + recovery path). A diverged remote is reconciled and published rather than overwritten; a persistent failure exits non-zero with failed status in output/JSON and local notes retained. The pre-push hook performs no implicit remote writes. |
 | PR comment | Pipeline renders the prompt table from notes it fetches on the PR event | The binary never posts forge comments, takes no forge token and has no `--pr`. After `backfill --push` publishes the notes ref, rerun the copy-and-own PR pipeline (or its upsert helper) to update the existing marker comment in place. |
 
 Backfill never stores raw prompt text and never changes code, commits or
 working-tree files; it writes local git notes, may update the local capture
 watermark under the conditions above, and (with `--push`) publishes the notes
-ref. It never posts forge comments or takes forge tokens: PR-comment refresh is
+ref through the shared safe reconciliation path (non-force, bounded retry,
+synced/pending/failed publication status with recovery path; a failed push
+still emits failed status in JSON/human output and retains local notes). It never posts forge comments or takes forge tokens: PR-comment refresh is
 owned by your copy-and-own pipeline after the push and a rerun. Writes are one
 note per commit: if a run fails mid-way, earlier notes
 remain written; re-running backfill is idempotent and skips commits that

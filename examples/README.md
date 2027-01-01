@@ -57,14 +57,19 @@ upsert helpers use the Python 3 standard library only.
   agents; the helpers need only Python's standard library (no pip packages).
 - **Notes must be pushed:** authors or CI must push `refs/notes/promptpacket`
   explicitly. Preview with `promptpacket publish` and publish with
-  `promptpacket publish --push` (non-force; preview writes nothing). The
-  pre-push hook performs no implicit remote writes, so a branch push alone does
-  not publish notes. The pipeline fetches that ref; it never creates notes.
+  `promptpacket publish --push` (non-force, never force/delete; reconciles
+  both authors' notes with bounded retry and reports synced/pending/failed
+  status; preview writes nothing remote or persistently local). The pre-push
+  hook performs no implicit remote writes, so a branch push alone does not
+  publish notes. The pipeline fetches that ref; it never creates notes.
 - **Backfilling an existing PR (binary notes-only):** `promptpacket backfill`
   never posts forge comments and takes no forge token or `--pr` flag. To repair
   an existing branch/PR, publish notes with
   `promptpacket backfill --branch <branch> --base <base-ref> --push` (or
-  `promptpacket backfill --range <range> --push`); it attaches redacted
+  `promptpacket backfill --range <range> --push`); it shares the same safe
+  publication/reconciliation path as `promptpacket publish --push`
+  (non-force, bounded retry, both authors' notes preserved,
+  synced/pending/failed publication status), attaches redacted
   `promptpacket-log/0.2` notes only to commits missing them, never overwrites
   existing notes, and skips entries older than `attachStaleWindowDays` unless
   `--include-stale` is passed (loud value-free warning with the effective N-day

@@ -1,6 +1,6 @@
 # ADR 0005: Git-notes transport and commit-path contract
 
-Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-29); amended (2027-01-01)
+Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-29); amended (2027-01-01); amended (2027-01-01)
 
 ## Context
 
@@ -164,6 +164,13 @@ settings. Issue #31 decided retention (ADR 0010).
   normal, `--dry-run` and later-rejected pushes leave every remote ref unchanged
   and an explicit, previewable `promptpacket publish --push` (or explicit
   `backfill --push`) is required to publish `refs/notes/promptpacket`.
+- (2027-01-01, issue #93) Explicit publication is a shared safe
+  reconciliation path (`promptpacket publish --push` and
+  `promptpacket backfill --push`): it fetches remote notes into a temporary
+  internal ref, merges both authors' notes without dropping either, pushes
+  non-force with bounded retry, never force-pushes the notes ref, and surfaces
+  an accurate synced/pending/failed publication status with a recovery path; a
+  dropped or unverified note never presents as success.
 
 ## Decision record
 
@@ -323,3 +330,98 @@ settings. Issue #31 decided retention (ADR 0010).
   [ADR 0008](0008-privacy-visibility-and-network-boundary.md) 2027-01-01
   amendment; [ADR 0013](0013-init-and-doctor-trust-boundaries.md) 2027-01-01
   amendment.
+
+### 2027-01-01 — issue #93 safe notes reconciliation, bounded retry and publication status
+
+- **Shared safe publication path.** Explicit notes publication lives in one
+  shared implementation in `internal/publish` used by both
+  `promptpacket publish --push` and `promptpacket backfill --push`; backfill
+  keeps its existing JSON/exit semantics plus additive publication status
+  fields and a hard non-zero failure with failed status in JSON/output.
+- **Safe remote fetch, never over local notes.** Publication inspects the
+  remote with read-only `git ls-remote`, fetches `refs/notes/promptpacket` into
+  a fresh temporary internal ref (`refs/promptpacket/publish-remote-*`) and
+  deletes that ref afterwards. The fetch clears configured refspec mapping
+  (`--refmap=`) and never writes `FETCH_HEAD`, so `init`'s forced remote fetch
+  refspec (`+refs/notes/promptpacket:refs/notes/promptpacket`) can never
+  overwrite or discard local unpushed notes. Stale internal temp refs under the
+  exact temp prefix left by an interrupted run are swept on later runs (never
+  user refs or note refs). Local `refs/notes/promptpacket` is
+  only ever updated atomically (compare-and-swap against the observed local
+  head) to a reconciled commit that includes both local and remote notes; a
+  concurrent local attach is never overwritten.
+- **Reconciliation preserves both authors' notes.** When local and remote notes
+  trees differ, the merged tree keeps every local-only note, every remote-only
+  note and (for a commit annotated by both authors) BOTH payloads. Different
+  payloads for the same target commit are merged into a valid container stream
+  by deterministic exact-container union (deduplicated and sorted by content,
+  separating containers like native git-notes concatenation); non-container
+  notes fall back to a deterministic blank-line concatenation preserving both
+  bodies verbatim. Notes are keyed by target commit so mixed flat/fanout
+  notes-tree layouts for the same target merge as one note (deterministic
+  existing-path choice) instead of creating duplicate entries. No note entry is
+  deleted by reconciliation (conservative union), and every reader (`extract`,
+  `history`, `review-table`, backfill) parses the merged note; same-commit
+  two-author entries are all readable. Merged commits record the reconciled
+  histories as parents; a pure fast-forward keeps the existing local/remote
+  commit object.
+- **Never force-push the notes ref; bounded retry.** The push uses one
+  centralized non-force invocation
+  (`git push --no-verify <remote> refs/notes/promptpacket:refs/notes/promptpacket`):
+  never `--force`, never a `+` refspec, never delete, never lease bypass. If a
+  push is rejected because the remote advanced after our fetch (or any push
+  fails), the attempt is retried after refetching and re-merging, bounded to 3
+  total attempts. Each push is verified against the remote notes head
+  (`ls-remote` equals the pushed merged commit) and the current local notes
+  head (still equal to the pushed commit; newest local notes are not silently
+  left behind). On exhaustion the command exits non-zero with a value-free
+  error naming the precise failure cause (rejected non-force push, failed
+  post-push verification, local notes head advancing during publication, or
+  pre-push failure), the failed status and the exact recovery command
+  (`promptpacket publish --push --remote <name>`), keeps the local merged notes
+  (local and remote notes retained), leaves the remote at its last valid state
+  (or explicitly unverified when verification failed) and never reports
+  success/synced. Success is recorded only after the post-push verification
+  confirms the remote notes ref contains the local notes head content.
+- **Visible publication status model.** Results carry a detailed `status`
+  (preview: `no-notes`, `no-local-notes`, `synced`, `pending`, `remote-ahead`,
+  `diverged`; push: `published`, `synced`, `failed`) plus
+  `publicationStatus` (`synced` | `pending` | `failed`), a `synced` boolean,
+  recovery command, and last-failure record (value-free error, attempt count,
+  timestamp, recovery). The per-clone uncommitted state file
+  `<common-git-dir>/promptpacket/publish-status.json` (schema
+  `promptpacket-publish-status/0.1`, atomic best-effort write) records per
+  remote: remote name, notes ref, status, OIDs, attempts, timestamps and
+  value-free last error/recovery; it never stores prompt text, note bodies,
+  secrets or remote URLs. Live local-vs-remote state takes precedence when a
+  stale failure no longer applies; preview reads a recorded failure and shows
+  the failed state plus recovery path without writing state. Pending previews
+  report local-only notes to publish (`pendingNotes`/`pendingCommits`) and notes
+  that will be merged from remote (`mergeFromRemoteNotes`,
+  `mergeFromRemoteNoteCount`, `reconcile`), bounded deterministically at 20 per
+  list with 64 KiB note-entry read bound and remainder counts.
+- **Preview stays read-only.** Preview never writes any remote ref, never
+  mutates local `refs/notes/promptpacket`, and never changes the worktree or
+  index. When the remote notes head object is not already present locally (for
+  an accurate merge preview) it fetches objects into a temporary internal ref
+  with `--refmap=` and removes that ref before returning, leaving no local
+  ref/FETCH_HEAD/worktree change (stale internal temp refs from interrupted
+  runs are swept; only the internal temp prefix is touched). This supersedes the issue #92 statements that
+  `remote-ahead`/`diverged` previews have no reconciliation and that `--push`
+  fails on those states: `--push` now fetches/reconciles (remote-ahead or
+  no-local-notes integrates remote notes into local without a remote write;
+  diverged/conflicting histories publish the merged commit non-force).
+- **Commit-path contract unchanged.** All fetch/reconcile/status code lives in
+  `internal/publish` and `internal/backfill`, outside the commit-path closure;
+  `commit-msg`/`post-commit` remain local-only and `pre-push` remains an offline
+  no-op. Networked commands remain bounded (ls-remote 30s, fetch/push 2m).
+- Evidence: issue #93; `internal/publish` (`publish.go`, `reconcile.go`,
+  `status.go`, real-git E2E tests incl. two-clone concurrent writers,
+  retry-after-collision, same-commit two-author readability, never-force and
+  verification/drop checks), `internal/backfill` (`backfill.go` shared path and
+  tests), `internal/cli` (`publish`/`backfill` output and E2E tests);
+  [transport.md](../transport.md#explicit-notes-publication-promptpacket-publish),
+  [backfill.md](../backfill.md), [configuration.md](../configuration.md),
+  [architecture.md](../architecture.md); [ADR 0004](0004-prompt-log-schema-and-versioning.md)
+  2027-01-01 amendment; [ADR 0008](0008-privacy-visibility-and-network-boundary.md)
+  2027-01-01 amendment.

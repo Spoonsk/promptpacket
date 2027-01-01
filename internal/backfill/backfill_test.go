@@ -845,19 +845,20 @@ func TestRunIncludeStaleWorksWithPush(t *testing.T) {
 	}
 }
 
-func TestRunNonForcePushFailsOnDivergedRemoteAndSanitizesErrors(t *testing.T) {
+func TestRunPushReconcilesRemoteNotesAndSanitizesErrors(t *testing.T) {
 	repo, shaA, shaB, base := newBackfillRepo(t)
 	remote := filepath.Join(t.TempDir(), "origin.git")
-	testGit(t, filepath.Dir(remote), nil, "init", "-q", "--bare", remote)
+	testGit(t, filepath.Dir(remote), nil, "init", "-q", "--bare", "-b", "main", remote)
 	testGit(t, repo.Root, nil, "remote", "add", "origin", remote)
 	testGit(t, repo.Root, nil, "push", "-q", "origin", "main", "feature")
 	baseSHA := testGit(t, repo.Root, nil, "rev-parse", "main")
-	// Seed a remote notes ref with an unrelated note, then remove the local
-	// notes ref so the backfill creates a diverging notes history.
+	// Seed a remote notes ref with another author's note, then remove the
+	// local notes ref so the backfill creates a diverging local notes history.
 	if err := repo.WriteNote(logschema.NoteRef, baseSHA, []byte(`{"entries":[]}`+"\n")); err != nil {
 		t.Fatal(err)
 	}
 	testGit(t, repo.Root, nil, "push", "-q", "origin", logschema.NoteRef+":"+logschema.NoteRef)
+	oldRemoteOID := testGit(t, repo.Root, nil, "--git-dir", remote, "rev-parse", "--verify", logschema.NoteRef)
 	testGit(t, repo.Root, nil, "update-ref", "-d", logschema.NoteRef)
 	provider := fixedProvider{sessions: entriesForTest(base, "sk-BACKFILLsyntheticSecret123456")}
 	dry, err := Run(context.Background(), Options{
@@ -867,8 +868,8 @@ func TestRunNonForcePushFailsOnDivergedRemoteAndSanitizesErrors(t *testing.T) {
 	if err != nil || dry.CommitsAttached != 2 {
 		t.Fatalf("dry plan = %+v err=%v", dry, err)
 	}
-	// Write notes locally first (without pushing), then attempt a non-force push
-	// against the diverged remote notes ref.
+	// Write notes locally first (without pushing), then publish with the shared
+	// reconciliation path against the diverged remote notes ref.
 	if _, err := Run(context.Background(), Options{
 		Repo: repo, CommonGitDir: repo.GitDir, Range: "main..HEAD", StaleWindowDays: 30,
 		Now: time.Now().UTC(), Providers: []capture.Provider{provider},
@@ -879,38 +880,122 @@ func TestRunNonForcePushFailsOnDivergedRemoteAndSanitizesErrors(t *testing.T) {
 		Repo: repo, CommonGitDir: repo.GitDir, Range: "main..HEAD", StaleWindowDays: 30,
 		Now: time.Now().UTC(), Providers: []capture.Provider{provider}, Push: true, Remote: "origin",
 	})
-	if err == nil {
-		t.Fatalf("diverged remote push unexpectedly succeeded: %+v", pushRes)
+	if err != nil {
+		t.Fatalf("reconciled backfill push unexpectedly failed: %v (%+v)", err, pushRes)
 	}
-	if pushRes.Pushed {
-		t.Errorf("Pushed set true on failure")
+	if !pushRes.Pushed || pushRes.PushRemote != "origin" || pushRes.PublicationStatus != "synced" ||
+		pushRes.PushAttempts != 1 || pushRes.MergedFromRemoteNoteCount != 1 || !pushRes.Reconciled {
+		t.Errorf("reconciled backfill push result = %+v", pushRes)
 	}
-	if !strings.Contains(err.Error(), "could not push") {
-		t.Errorf("push error = %q, want could-not-push diagnostic", err.Error())
-	}
-	if strings.Contains(err.Error(), remote) {
-		t.Errorf("push error leaked remote path: %q", err.Error())
-	}
-	// The remote still has the original note on the base commit (not overwritten).
+	// The remote still has the original note on the base commit (not overwritten),
+	// the local backfilled notes landed, and the old remote head is an ancestor of
+	// the new one (non-force push; history never rewritten).
 	remoteNote := testGit(t, repo.Root, nil, "--git-dir", remote, "notes", "--ref", logschema.NoteRef, "show", baseSHA)
 	if !strings.Contains(remoteNote, `"entries":[]`) {
 		t.Errorf("remote note changed: %q", remoteNote)
+	}
+	listed := testGit(t, repo.Root, nil, "--git-dir", remote, "notes", "--ref", logschema.NoteRef, "list")
+	for _, sha := range []string{shaA, shaB} {
+		if !strings.Contains(listed, sha) {
+			t.Errorf("remote notes missing backfilled %s: %q", sha, listed)
+		}
+	}
+	newRemoteOID := testGit(t, repo.Root, nil, "--git-dir", remote, "rev-parse", "--verify", logschema.NoteRef)
+	if newRemoteOID == oldRemoteOID {
+		t.Errorf("reconciled push did not advance remote notes ref")
+	}
+	testGit(t, repo.Root, nil, "--git-dir", remote, "merge-base", "--is-ancestor", oldRemoteOID, newRemoteOID)
+	localOID := testGit(t, repo.Root, nil, "rev-parse", logschema.NoteRef)
+	if localOID != newRemoteOID {
+		t.Errorf("local notes ref = %s, want remote reconciled head %s", localOID, newRemoteOID)
 	}
 	_ = shaA
 	_ = shaB
 
 	// A failing push to a URL with credentials must not echo the argument.
 	badRemote := "https://user:sk-PUSHFAKEsecret123456@127.0.0.1:1/repo.git"
-	_, badErr := Run(context.Background(), Options{
+	badRes, badErr := Run(context.Background(), Options{
 		Repo: repo, CommonGitDir: repo.GitDir, Range: "main..HEAD", StaleWindowDays: 30,
 		Now: time.Now().UTC(), Providers: []capture.Provider{provider}, Push: true, Remote: badRemote,
 	})
 	if badErr == nil {
 		t.Fatal("push to unreachable credential URL unexpectedly succeeded")
 	}
+	if badRes.PublicationStatus != "failed" || badRes.Pushed {
+		t.Errorf("failing push result = %+v", badRes)
+	}
+	if !strings.Contains(badErr.Error(), "could not push") {
+		t.Errorf("push error = %q, want could-not-push diagnostic", badErr.Error())
+	}
 	for _, forbidden := range []string{"sk-PUSHFAKEsecret123456", "https://", "127.0.0.1"} {
 		if strings.Contains(badErr.Error(), forbidden) {
 			t.Errorf("push error leaked %q: %q", forbidden, badErr.Error())
+		}
+	}
+}
+
+func TestRunPushPersistentFailureRetainsLocalNotesAndRecordsFailedStatus(t *testing.T) {
+	repo, shaA, shaB, base := newBackfillRepo(t)
+	remote := filepath.Join(t.TempDir(), "origin.git")
+	testGit(t, filepath.Dir(remote), nil, "init", "-q", "--bare", "-b", "main", remote)
+	testGit(t, repo.Root, nil, "remote", "add", "origin", remote)
+	testGit(t, repo.Root, nil, "push", "-q", "origin", "main", "feature")
+	// Reject every notes-ref push from the pre-receive hook (branch pushes
+	// already happened); the push genuinely fails on the remote side.
+	hook := filepath.Join(remote, "hooks", "pre-receive")
+	if err := os.MkdirAll(filepath.Dir(hook), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\nwhile read old new ref; do\n  case \"$ref\" in refs/notes/promptpacket) echo rejected >&2; exit 1;; esac\ndone\nexit 0\n"
+	if err := os.WriteFile(hook, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(hook, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	provider := fixedProvider{sessions: entriesForTest(base, "sk-BACKFILLsyntheticSecret123456")}
+	res, err := Run(context.Background(), Options{
+		Repo: repo, CommonGitDir: repo.GitDir, Range: "main..HEAD", StaleWindowDays: 30,
+		Now: time.Now().UTC(), Providers: []capture.Provider{provider}, Push: true, Remote: "origin",
+	})
+	if err == nil {
+		t.Fatalf("persistently rejected push unexpectedly succeeded: %+v", res)
+	}
+	if res.PublicationStatus != "failed" || res.Pushed || res.PushAttempts != 3 || res.Recovery == "" {
+		t.Errorf("persistent failure result = %+v", res)
+	}
+	if !strings.Contains(err.Error(), "could not push") || !strings.Contains(err.Error(), "non-force") ||
+		!strings.Contains(err.Error(), "never forced") || !strings.Contains(err.Error(), "promptpacket publish --push") {
+		t.Errorf("persistent failure error = %q", err.Error())
+	}
+	if strings.Contains(err.Error(), remote) {
+		t.Errorf("push error leaked remote path: %q", err.Error())
+	}
+	// Local notes from the backfill are retained.
+	bodyA, exists, rerr := repo.ReadNote(logschema.NoteRef, shaA)
+	if rerr != nil || !exists || !strings.Contains(string(bodyA), `"entryId":"entry-1"`) {
+		t.Errorf("local backfilled note for %s lost on push failure: exists=%v err=%v", shaA, exists, rerr)
+	}
+	_ = shaB
+	// The remote never received the notes ref and the state file records failed.
+	refs := testGit(t, repo.Root, nil, "--git-dir", remote, "for-each-ref", "--format=%(refname)")
+	if strings.Contains(refs, logschema.NoteRef) {
+		t.Errorf("rejected push created remote notes ref: %q", refs)
+	}
+	statusPath := filepath.Join(repo.CommonGitDir(), "promptpacket", "publish-status.json")
+	raw, serr := os.ReadFile(statusPath)
+	if serr != nil {
+		t.Fatalf("publish status file missing: %v", serr)
+	}
+	text := string(raw)
+	for _, want := range []string{`"status": "failed"`, `"attempts": 3`, "promptpacket publish --push"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("publish status file missing %q:\n%s", want, text)
+		}
+	}
+	for _, forbidden := range []string{"sk-BACKFILL", "https://", remote} {
+		if strings.Contains(text, forbidden) {
+			t.Errorf("publish status file leaked %q", forbidden)
 		}
 	}
 }

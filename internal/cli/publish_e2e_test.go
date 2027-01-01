@@ -20,27 +20,46 @@ type publishNoteJSON struct {
 	EntriesTruncated bool   `json:"entriesTruncated"`
 }
 
+type publishFailureJSON struct {
+	Error    string `json:"error"`
+	Attempts int    `json:"attempts"`
+	At       string `json:"at"`
+	Recovery string `json:"recovery"`
+}
+
 type publishJSONReport struct {
-	SchemaVersion           string            `json:"schemaVersion"`
-	OK                      bool              `json:"ok"`
-	ExitCode                int               `json:"exitCode"`
-	Error                   string            `json:"error"`
-	Remote                  string            `json:"remote"`
-	NotesRef                string            `json:"notesRef"`
-	DryRun                  bool              `json:"dryRun"`
-	Status                  string            `json:"status"`
-	LocalRefPresent         bool              `json:"localRefPresent"`
-	RemoteRefPresent        bool              `json:"remoteRefPresent"`
-	LocalOID                string            `json:"localOid"`
-	RemoteOID               string            `json:"remoteOid"`
-	Pending                 bool              `json:"pending"`
-	PendingCommitCount      int               `json:"pendingCommitCount"`
-	PendingCommits          []string          `json:"pendingCommits"`
-	PendingCommitsRemainder int               `json:"pendingCommitsRemainder"`
-	PendingNoteCount        int               `json:"pendingNoteCount"`
-	PendingNotes            []publishNoteJSON `json:"pendingNotes"`
-	PendingNotesRemainder   int               `json:"pendingNotesRemainder"`
-	Pushed                  bool              `json:"pushed"`
+	SchemaVersion                 string              `json:"schemaVersion"`
+	OK                            bool                `json:"ok"`
+	ExitCode                      int                 `json:"exitCode"`
+	Error                         string              `json:"error"`
+	Remote                        string              `json:"remote"`
+	NotesRef                      string              `json:"notesRef"`
+	DryRun                        bool                `json:"dryRun"`
+	Status                        string              `json:"status"`
+	PublicationStatus             string              `json:"publicationStatus"`
+	Synced                        bool                `json:"synced"`
+	Recovery                      string              `json:"recovery"`
+	LastFailure                   *publishFailureJSON `json:"lastFailure"`
+	LocalRefPresent               bool                `json:"localRefPresent"`
+	RemoteRefPresent              bool                `json:"remoteRefPresent"`
+	LocalOID                      string              `json:"localOid"`
+	RemoteOID                     string              `json:"remoteOid"`
+	Pending                       bool                `json:"pending"`
+	PendingCommitCount            int                 `json:"pendingCommitCount"`
+	PendingCommits                []string            `json:"pendingCommits"`
+	PendingCommitsRemainder       int                 `json:"pendingCommitsRemainder"`
+	PendingNoteCount              int                 `json:"pendingNoteCount"`
+	PendingNotes                  []publishNoteJSON   `json:"pendingNotes"`
+	PendingNotesRemainder         int                 `json:"pendingNotesRemainder"`
+	Reconcile                     bool                `json:"reconcile"`
+	MergeFromRemoteNoteCount      int                 `json:"mergeFromRemoteNoteCount"`
+	MergeFromRemoteNotes          []publishNoteJSON   `json:"mergeFromRemoteNotes"`
+	MergeFromRemoteNotesRemainder int                 `json:"mergeFromRemoteNotesRemainder"`
+	Pushed                        bool                `json:"pushed"`
+	PushAttempts                  int                 `json:"pushAttempts"`
+	MergedFromRemote              bool                `json:"mergedFromRemote"`
+	Reconciled                    bool                `json:"reconciled"`
+	PushedOID                     string              `json:"pushedOid"`
 }
 
 func parsePublishJSON(t *testing.T, stdout string) publishJSONReport {
@@ -306,7 +325,8 @@ func TestE2EPublishPreviewNoWritesAndStates(t *testing.T) {
 		if rep.SchemaVersion != "promptpacket-publish/0.1" || !rep.OK || rep.ExitCode != 0 || rep.Error != "" {
 			t.Errorf("publish JSON header = %+v", rep)
 		}
-		if rep.Status != "no-notes" || rep.Pending || rep.Pushed || rep.LocalRefPresent || rep.RemoteRefPresent || !rep.DryRun {
+		if rep.Status != "no-notes" || rep.Pending || rep.Pushed || rep.LocalRefPresent || rep.RemoteRefPresent || !rep.DryRun ||
+			rep.PublicationStatus != "synced" || !rep.Synced || rep.Reconcile || rep.MergeFromRemoteNoteCount != 0 {
 			t.Errorf("publish no-notes report = %+v", rep)
 		}
 		if rep.Remote != "origin" || rep.NotesRef != logschema.NoteRef {
@@ -369,7 +389,8 @@ func TestE2EPublishPreviewNoWritesAndStates(t *testing.T) {
 	if rep.Remote != "origin" || rep.NotesRef != logschema.NoteRef || !rep.DryRun {
 		t.Errorf("publish preview remote/notesRef/dryRun = %+v", rep)
 	}
-	if rep.Status != "pending" || !rep.Pending || rep.Pushed || !rep.LocalRefPresent || rep.RemoteRefPresent {
+	if rep.Status != "pending" || !rep.Pending || rep.Pushed || !rep.LocalRefPresent || rep.RemoteRefPresent ||
+		rep.PublicationStatus != "pending" || rep.Synced || rep.Reconcile || rep.MergeFromRemoteNoteCount != 0 {
 		t.Errorf("publish pending report = %+v", rep)
 	}
 	if rep.LocalOID != localBefore || rep.RemoteOID != "" {
@@ -432,7 +453,8 @@ func TestE2EPublishPreviewNoWritesAndStates(t *testing.T) {
 	}
 	synced := parsePublishJSON(t, syncedRes.stdout)
 	if synced.Status != "synced" || synced.Pending || synced.PendingNoteCount != 0 || len(synced.PendingNotes) != 0 ||
-		synced.Pushed || !synced.LocalRefPresent || !synced.RemoteRefPresent || synced.LocalOID != synced.RemoteOID || !synced.DryRun {
+		synced.Pushed || !synced.LocalRefPresent || !synced.RemoteRefPresent || synced.LocalOID != synced.RemoteOID || !synced.DryRun ||
+		synced.PublicationStatus != "synced" || !synced.Synced || synced.Reconcile || synced.MergeFromRemoteNoteCount != 0 {
 		t.Errorf("publish synced report = %+v", synced)
 	}
 	if synced.LocalOID != localBefore || synced.RemoteOID != localBefore {
@@ -544,7 +566,7 @@ func TestE2EPublishPushAndNonForceDivergedFailure(t *testing.T) {
 		}
 	})
 
-	t.Run("diverged-non-force-failure", func(t *testing.T) {
+	t.Run("diverged-reconciles-and-publishes-without-loss", func(t *testing.T) {
 		env := newE2EEnv(t)
 		r := newTestRepo(t, env)
 		bare := r.addBareRemote("origin")
@@ -576,7 +598,7 @@ func TestE2EPublishPushAndNonForceDivergedFailure(t *testing.T) {
 		remoteBefore := remoteRefsSnapshot(t, env, bare)
 
 		plain := r.cli("publish")
-		if plain.code != 0 || !strings.Contains(plain.stdout, "Status: diverged") || !strings.Contains(plain.stdout, "non-force publish cannot overwrite") {
+		if plain.code != 0 || !strings.Contains(plain.stdout, "Status: diverged") || !strings.Contains(plain.stdout, "merges both authors' notes") || !strings.Contains(plain.stdout, "Publication status: pending") {
 			t.Errorf("publish plain diverged = code %d stdout %q stderr %q", plain.code, plain.stdout, plain.stderr)
 		}
 		prevRes := r.cli("publish", "--json")
@@ -584,46 +606,67 @@ func TestE2EPublishPushAndNonForceDivergedFailure(t *testing.T) {
 			t.Fatalf("publish diverged preview failed (code %d): %s", prevRes.code, prevRes.stderr)
 		}
 		prev := parsePublishJSON(t, prevRes.stdout)
-		if prev.Status != "diverged" || prev.Pending || prev.Pushed || prev.PendingNoteCount != 0 || len(prev.PendingNotes) != 0 ||
-			!prev.RemoteRefPresent || prev.RemoteOID != remoteOID || prev.LocalOID != localOID || !prev.DryRun {
+		if prev.Status != "diverged" || !prev.Pending || prev.Pushed || prev.PendingNoteCount != 1 || len(prev.PendingNotes) != 1 ||
+			!prev.RemoteRefPresent || prev.RemoteOID != remoteOID || prev.LocalOID != localOID || !prev.DryRun ||
+			!prev.Reconcile || prev.MergeFromRemoteNoteCount != 1 || len(prev.MergeFromRemoteNotes) != 1 ||
+			prev.PublicationStatus != "pending" || prev.Synced {
 			t.Errorf("publish diverged report = %+v", prev)
+		}
+		if len(prev.PendingNotes) == 1 && prev.PendingNotes[0].Commit != noted {
+			t.Errorf("diverged pending note preview = %+v, want commit %s", prev.PendingNotes[0], noted)
+		}
+		if len(prev.MergeFromRemoteNotes) == 1 && prev.MergeFromRemoteNotes[0].Commit != seedCommit {
+			t.Errorf("diverged merge-from-remote preview = %+v, want commit %s", prev.MergeFromRemoteNotes[0], seedCommit)
 		}
 		if got := remoteRefsSnapshot(t, env, bare); got != remoteBefore {
 			t.Errorf("diverged preview changed remote refs:\nbefore:\n%s\nafter:\n%s", remoteBefore, got)
 		}
+		if got := repoNotesOID(t, r); got != localOID {
+			t.Errorf("diverged preview changed local notes ref from %s to %s", localOID, got)
+		}
 
-		failRes := r.cli("publish", "--push", "--json")
-		if failRes.code == 0 {
-			t.Fatalf("diverged non-force publish unexpectedly succeeded: %s", failRes.stdout)
+		pubRes := r.cli("publish", "--push", "--json")
+		if pubRes.code != 0 {
+			t.Fatalf("diverged reconciled publish --push failed (code %d): stdout=%s stderr=%s", pubRes.code, pubRes.stdout, pubRes.stderr)
 		}
-		if failRes.code != 1 {
-			t.Errorf("diverged non-force publish exit code = %d, want 1", failRes.code)
+		report := parsePublishJSON(t, pubRes.stdout)
+		if !report.OK || report.ExitCode != 0 || report.Error != "" || report.Status != "published" ||
+			report.PublicationStatus != "synced" || !report.Synced || !report.Pushed || report.DryRun ||
+			report.PushAttempts != 1 || !report.Reconcile || report.MergeFromRemoteNoteCount != 1 ||
+			!report.Reconciled || report.Pending || report.LastFailure != nil || report.Recovery != "" {
+			t.Errorf("diverged reconciled report = %+v", report)
 		}
-		report := parsePublishJSON(t, failRes.stdout)
-		if report.OK || report.ExitCode != 1 || report.Status != "failed" || report.Pushed || report.Error == "" {
-			t.Errorf("diverged failure JSON report = %+v", report)
+		if report.LocalOID != localOID || report.RemoteOID != remoteOID {
+			t.Errorf("diverged reconciled pre-state OIDs = local %s remote %s, want %s/%s", report.LocalOID, report.RemoteOID, localOID, remoteOID)
 		}
-		for _, want := range []string{"non-force", "never forced", "promptpacket publish --push"} {
-			if !strings.Contains(report.Error, want) {
-				t.Errorf("diverged failure JSON error missing %q: %q", want, report.Error)
-			}
-			if !strings.Contains(failRes.stderr, want) {
-				t.Errorf("diverged failure stderr missing %q:\n%s", want, failRes.stderr)
-			}
+		newRemoteOID := remoteRevParse(t, env, bare, logschema.NoteRef)
+		if newRemoteOID == remoteOID {
+			t.Fatalf("diverged reconciled publish did not advance remote notes ref")
 		}
-		for _, forbidden := range []string{filepath.ToSlash(bare), "https://", "sk-PUBLISH"} {
-			if strings.Contains(report.Error, forbidden) || strings.Contains(failRes.stderr, forbidden) {
-				t.Errorf("diverged failure output leaked %q: json=%q stderr=%q", forbidden, report.Error, failRes.stderr)
-			}
+		if report.PushedOID != newRemoteOID || report.PushedOID != repoNotesOID(t, r) {
+			t.Errorf("pushedOid=%q newRemote=%q local=%q, want all equal", report.PushedOID, newRemoteOID, repoNotesOID(t, r))
 		}
-		if got := remoteRefsSnapshot(t, env, bare); got != remoteBefore {
-			t.Errorf("failed diverged publish changed remote refs:\nbefore:\n%s\nafter:\n%s", remoteBefore, got)
-		}
-		if got := remoteRevParse(t, env, bare, logschema.NoteRef); got != remoteOID {
-			t.Errorf("failed diverged publish changed remote notes ref from %s to %s", remoteOID, got)
+		// Non-force: the old remote notes head remains an ancestor of the new
+		// remote notes head (remote history was never rewritten), and the
+		// other author's note content is preserved.
+		anc := runCmdE2E(t, "git", filepath.Dir(bare), env, nil, "--git-dir", bare, "merge-base", "--is-ancestor", remoteOID, newRemoteOID)
+		if anc.code != 0 {
+			t.Errorf("old remote notes head %s is not an ancestor of new remote head %s (force-push or lost history): %s", remoteOID, newRemoteOID, anc.stderr)
 		}
 		if note := remoteNotesShow(t, env, bare, seedCommit); !strings.Contains(note, "seed-note") {
-			t.Errorf("failed diverged publish changed remote note content: %q", note)
+			t.Errorf("diverged reconcile dropped the other author's remote note: %q", note)
+		}
+		remoteNote := remoteNotesShow(t, env, bare, noted)
+		if !strings.Contains(remoteNote, `"entryId":"div1"`) {
+			t.Errorf("diverged reconcile did not publish local note: %q", remoteNote)
+		}
+		if note, ok := r.note(noted); !ok || !strings.Contains(note, `"entryId":"div1"`) {
+			t.Errorf("local note lost after reconcile: %q ok=%v", note, ok)
+		}
+		for _, forbidden := range []string{filepath.ToSlash(bare), "https://", "sk-PUBLISH"} {
+			if strings.Contains(pubRes.stdout, forbidden) || strings.Contains(pubRes.stderr, forbidden) {
+				t.Errorf("diverged reconciled output leaked %q", forbidden)
+			}
 		}
 	})
 }
@@ -743,7 +786,7 @@ func TestE2EPublishRemoteAheadPreviewAndPushFailure(t *testing.T) {
 	behindStatusBefore := behind.git("status", "--porcelain")
 
 	plain := behind.cli("publish")
-	if plain.code != 0 || !strings.Contains(plain.stdout, "Status: remote-ahead") || !strings.Contains(plain.stdout, "non-force publish cannot overwrite") {
+	if plain.code != 0 || !strings.Contains(plain.stdout, "Status: remote-ahead") || !strings.Contains(plain.stdout, "reconciles them into local notes without a remote write") || !strings.Contains(plain.stdout, "Publication status: pending") {
 		t.Errorf("publish plain remote-ahead = code %d stdout %q stderr %q", plain.code, plain.stdout, plain.stderr)
 	}
 	prevRes := behind.cli("publish", "--json")
@@ -753,8 +796,13 @@ func TestE2EPublishRemoteAheadPreviewAndPushFailure(t *testing.T) {
 	prev := parsePublishJSON(t, prevRes.stdout)
 	if !prev.OK || prev.ExitCode != 0 || prev.Status != "remote-ahead" || prev.Pending || prev.Pushed ||
 		prev.PendingNoteCount != 0 || len(prev.PendingNotes) != 0 || prev.PendingCommitCount != 0 ||
-		!prev.LocalRefPresent || !prev.RemoteRefPresent || prev.LocalOID != behindOID || prev.RemoteOID != aheadOID || !prev.DryRun {
+		!prev.LocalRefPresent || !prev.RemoteRefPresent || prev.LocalOID != behindOID || prev.RemoteOID != aheadOID || !prev.DryRun ||
+		!prev.Reconcile || prev.MergeFromRemoteNoteCount != 1 || len(prev.MergeFromRemoteNotes) != 1 ||
+		prev.PublicationStatus != "pending" || prev.Synced {
 		t.Errorf("remote-ahead preview report = %+v", prev)
+	}
+	if len(prev.MergeFromRemoteNotes) == 1 && prev.MergeFromRemoteNotes[0].Commit != second {
+		t.Errorf("remote-ahead merge-from-remote preview = %+v, want commit %s", prev.MergeFromRemoteNotes[0], second)
 	}
 	if got := remoteRefsSnapshot(t, env, bare); got != remoteBefore {
 		t.Errorf("remote-ahead preview changed remote refs:\nbefore:\n%s\nafter:\n%s", remoteBefore, got)
@@ -766,38 +814,38 @@ func TestE2EPublishRemoteAheadPreviewAndPushFailure(t *testing.T) {
 		t.Errorf("remote-ahead preview changed behind clone worktree status")
 	}
 
-	failRes := behind.cli("publish", "--push", "--json")
-	if failRes.code == 0 {
-		t.Fatalf("remote-ahead non-force publish unexpectedly succeeded: %s", failRes.stdout)
+	// --push reconciles the remote-only notes into local without rewriting
+	// the remote (nothing local-only to publish; the local ref advances to the
+	// reconciled remote head and the remote stays untouched).
+	intRes := behind.cli("publish", "--push", "--json")
+	if intRes.code != 0 {
+		t.Fatalf("remote-ahead reconciled publish --push failed (code %d): stdout=%s stderr=%s", intRes.code, intRes.stdout, intRes.stderr)
 	}
-	if failRes.code != 1 {
-		t.Errorf("remote-ahead non-force publish exit code = %d, want 1", failRes.code)
+	report := parsePublishJSON(t, intRes.stdout)
+	if !report.OK || report.ExitCode != 0 || report.Error != "" || report.Status != "synced" ||
+		report.PublicationStatus != "synced" || !report.Synced || report.Pushed || report.PushAttempts != 0 ||
+		!report.MergedFromRemote || !report.Reconcile || report.MergeFromRemoteNoteCount != 1 ||
+		report.Pending || report.DryRun || report.Recovery != "" || report.LastFailure != nil {
+		t.Errorf("remote-ahead reconciled push report = %+v", report)
 	}
-	report := parsePublishJSON(t, failRes.stdout)
-	if report.OK || report.ExitCode != 1 || report.Status != "failed" || report.Pushed || report.Pending || report.Error == "" {
-		t.Errorf("remote-ahead failure JSON report = %+v", report)
-	}
-	for _, want := range []string{"non-force", "never forced", "promptpacket publish --push"} {
-		if !strings.Contains(report.Error, want) {
-			t.Errorf("remote-ahead failure JSON error missing %q: %q", want, report.Error)
-		}
-		if !strings.Contains(failRes.stderr, want) {
-			t.Errorf("remote-ahead failure stderr missing %q:\n%s", want, failRes.stderr)
-		}
-	}
-	for _, forbidden := range []string{filepath.ToSlash(bare), "https://", "sk-PUBLISH"} {
-		if strings.Contains(report.Error, forbidden) || strings.Contains(failRes.stderr, forbidden) {
-			t.Errorf("remote-ahead failure output leaked %q: json=%q stderr=%q", forbidden, report.Error, failRes.stderr)
-		}
+	if report.LocalOID != behindOID || report.RemoteOID != aheadOID {
+		t.Errorf("remote-ahead reconciled pre-state OIDs = local %s remote %s, want %s/%s", report.LocalOID, report.RemoteOID, behindOID, aheadOID)
 	}
 	if got := remoteRefsSnapshot(t, env, bare); got != remoteBefore {
-		t.Errorf("failed remote-ahead publish changed remote refs:\nbefore:\n%s\nafter:\n%s", remoteBefore, got)
+		t.Errorf("remote-ahead reconcile changed remote refs:\nbefore:\n%s\nafter:\n%s", remoteBefore, got)
 	}
-	if got := remoteRevParse(t, env, bare, logschema.NoteRef); got != aheadOID {
-		t.Errorf("failed remote-ahead publish changed remote notes ref from %s to %s", aheadOID, got)
+	if got := repoNotesOID(t, behind); got != aheadOID {
+		t.Errorf("remote-ahead reconcile local notes ref = %s, want %s", got, aheadOID)
 	}
-	if got := repoNotesOID(t, behind); got != behindLocalBefore {
-		t.Errorf("failed remote-ahead publish changed behind clone notes ref from %s to %s", behindLocalBefore, got)
+	if note, ok := behind.note(second); !ok || !strings.Contains(note, `"entryId":"ahead2"`) {
+		t.Errorf("remote-ahead reconcile local note for remote-only commit missing: %q ok=%v", note, ok)
+	}
+	if got := behind.git("status", "--porcelain"); got != behindStatusBefore {
+		t.Errorf("remote-ahead reconcile changed behind clone worktree status")
+	}
+	afterPreview := parsePublishJSON(t, behind.cli("publish", "--json").stdout)
+	if afterPreview.Status != "synced" || afterPreview.PublicationStatus != "synced" || !afterPreview.Synced || afterPreview.Pending || afterPreview.Reconcile {
+		t.Errorf("preview after remote-ahead reconcile = %+v", afterPreview)
 	}
 }
 
@@ -844,13 +892,15 @@ func TestE2ELegacyPrePushShimAndExplicitBackfillPush(t *testing.T) {
 		t.Fatalf("backfill --push failed (code %d):\nstdout: %s\nstderr: %s", bf.code, bf.stdout, bf.stderr)
 	}
 	var bfRep struct {
-		Pushed     bool   `json:"pushed"`
-		PushRemote string `json:"pushRemote"`
+		Pushed            bool   `json:"pushed"`
+		PushRemote        string `json:"pushRemote"`
+		PublicationStatus string `json:"publicationStatus"`
+		PushAttempts      int    `json:"pushAttempts"`
 	}
 	if err := json.Unmarshal([]byte(bf.stdout), &bfRep); err != nil {
 		t.Fatalf("backfill --push JSON invalid: %v\n%s", err, bf.stdout)
 	}
-	if !bfRep.Pushed || bfRep.PushRemote != "origin" {
+	if !bfRep.Pushed || bfRep.PushRemote != "origin" || bfRep.PublicationStatus != "synced" || bfRep.PushAttempts != 1 {
 		t.Errorf("backfill --push report = %+v", bfRep)
 	}
 	if !remoteRefExists(t, env, bare, logschema.NoteRef) {

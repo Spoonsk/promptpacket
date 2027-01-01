@@ -661,6 +661,15 @@ so linked worktrees share the cache:
 - `<git-common-dir>/promptpacket/org-policy.meta.json` (meta storing
   `source`, `path`, `commit`, `sha256`)
 
+Other per-clone uncommitted local state under the common git dir is not
+configuration and is never committed: `<git-common-dir>/promptpacket/publish-status.json`
+(value-free explicit notes publication bookkeeping from `promptpacket publish
+--push` / `backfill --push`: per configured remote name/notes ref/status
+synced|pending|failed/object ids/attempts/timestamps/value-free last
+error/recovery; atomic best-effort write; never prompt text, note bodies,
+secrets or remote URLs; documented in [transport.md](transport.md)). No config
+setting or environment variable controls the status state path.
+
 If an already-valid cache matches the committed pointer, `init` needs no
 fetch (idempotent rerun). `--dry-run` plans the fetch/cache action without
 fetching or writing (and cannot validate overrides against an unfetched new
