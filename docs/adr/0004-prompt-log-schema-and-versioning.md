@@ -1,6 +1,6 @@
 # ADR 0004: Prompt-log schema and independent schema versioning
 
-Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-29); amended (2026-12-31)
+Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-29); amended (2026-12-31); amended (2027-01-01)
 
 ## Context
 
@@ -303,3 +303,26 @@ evidence live in [schema-proposal.md](../schema-proposal.md).
   [schema-proposal.md](../schema-proposal.md) §5.1/D4/§8;
   `internal/reasoningtail`, `internal/config`, `internal/capture`,
   `internal/reviewtable`.
+
+### 2027-01-01 — issue #93 same-commit note merge uses existing container stream semantics (no schema change)
+
+- **Same-commit two-author merge semantics:** when explicit notes publication
+  reconciles one target commit annotated by both local and remote authors, the
+  differing note payloads are kept together as a valid stream of existing
+  `{"entries":[...]}` containers separated like native git-notes concatenation
+  (deterministic exact-container union: duplicate identical containers are
+  omitted and remaining containers are ordered deterministically by content;
+  non-container notes fall back to a deterministic blank-line concatenation
+  preserving both bodies). Readers already parse a stream of containers and
+  flatten/deduplicate entries by the `(conversation.source, conversation.id,
+  entryId)` triple, so `extract`, `history`, `review-table` and backfill readers
+  read every author's entries from the merged note without any parser change.
+- **No schema or version bump:** `promptpacket-log/0.2` remains the writer
+  version and the container/entry schema is unchanged; per-entry self-describing
+  versioning and the existing concatenated-container acceptance rule cover the
+  merged note (no new envelope version, no new optional field). A merged note
+  body is a new blob/tree/commit under `refs/notes/promptpacket`, never a
+  rewrite of existing note objects.
+- Evidence: issue #93; `internal/publish` (`mergeNoteBodies`, tree merge),
+  `internal/logschema` (`ParseStream`, `Dedupe`); [ADR 0005](0005-git-notes-transport-and-commit-path-contract.md)
+  2027-01-01 issue #93 amendment; [transport.md](../transport.md#explicit-notes-publication-promptpacket-publish).

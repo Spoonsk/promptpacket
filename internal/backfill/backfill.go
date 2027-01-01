@@ -54,19 +54,24 @@ type Attachment struct {
 
 // Result is the value-free result of a backfill run.
 type Result struct {
-	Range                string       `json:"range"`
-	DryRun               bool         `json:"dryRun"`
-	IncludeStale         bool         `json:"includeStale"`
-	CommitsConsidered    int          `json:"commitsConsidered"`
-	CommitsAttached      int          `json:"commitsAttached"`
-	EntriesAttached      int          `json:"entriesAttached"`
-	CommitsAlreadyLogged int          `json:"commitsAlreadyLogged"`
-	EntriesSkipped       int          `json:"entriesSkipped"`
-	ExcludedCount        int          `json:"excludedCount,omitempty"`
-	Attachments          []Attachment `json:"attachments,omitempty"`
-	Warnings             []string     `json:"warnings,omitempty"`
-	Pushed               bool         `json:"pushed,omitempty"`
-	PushRemote           string       `json:"pushRemote,omitempty"`
+	Range                     string       `json:"range"`
+	DryRun                    bool         `json:"dryRun"`
+	IncludeStale              bool         `json:"includeStale"`
+	CommitsConsidered         int          `json:"commitsConsidered"`
+	CommitsAttached           int          `json:"commitsAttached"`
+	EntriesAttached           int          `json:"entriesAttached"`
+	CommitsAlreadyLogged      int          `json:"commitsAlreadyLogged"`
+	EntriesSkipped            int          `json:"entriesSkipped"`
+	ExcludedCount             int          `json:"excludedCount,omitempty"`
+	Attachments               []Attachment `json:"attachments,omitempty"`
+	Warnings                  []string     `json:"warnings,omitempty"`
+	Pushed                    bool         `json:"pushed,omitempty"`
+	PushRemote                string       `json:"pushRemote,omitempty"`
+	PublicationStatus         string       `json:"publicationStatus,omitempty"`
+	PushAttempts              int          `json:"pushAttempts,omitempty"`
+	MergedFromRemoteNoteCount int          `json:"mergedFromRemoteNoteCount,omitempty"`
+	Reconciled                bool         `json:"reconciled,omitempty"`
+	Recovery                  string       `json:"recovery,omitempty"`
 }
 
 type commitInfo struct {
@@ -315,26 +320,44 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 				remote = "origin"
 			}
 			if strings.HasPrefix(remote, "-") || remote == "" || strings.ContainsAny(remote, " \t\r\n") {
+				res.PublicationStatus = "failed"
+				res.PushRemote = remote
 				return res, fmt.Errorf("invalid remote name (must be a configured git remote name)")
 			}
 			exists, xerr := opts.Repo.NotesRefExistsContext(ctx, logschema.NoteRef)
 			if xerr != nil {
+				res.PublicationStatus = "failed"
+				res.PushRemote = remote
 				return res, fmt.Errorf("could not inspect %s before pushing: %v", logschema.NoteRef, xerr)
 			}
 			if !exists {
+				res.PublicationStatus = "failed"
+				res.PushRemote = remote
 				return res, fmt.Errorf("no local %s ref exists to push", logschema.NoteRef)
 			}
-			// Explicit publication is the only notes push here: --no-verify
-			// skips any installed pre-push hook (which performs no remote
-			// writes anyway) and the shared non-force push never forces or
-			// deletes. The obsolete pre-push recursion guard env is not used.
-			if err := publish.PushNotesRef(ctx, opts.Repo, remote); err != nil {
+			// Explicit publication is the only notes push here: it goes
+			// through the shared safe publication/reconciliation path
+			// (non-force push only, remote notes fetched into a temporary
+			// internal ref, both authors' notes reconciled, bounded retry and
+			// visible publication status). --no-verify skips any installed
+			// pre-push hook (which performs no remote writes anyway). The
+			// obsolete pre-push recursion guard env is not used.
+			pubRes, pubErr := publish.Run(ctx, publish.Options{Repo: opts.Repo, Remote: remote, Push: true})
+			res.PublicationStatus = pubRes.PublicationStatus
+			res.PushAttempts = pubRes.PushAttempts
+			res.MergedFromRemoteNoteCount = pubRes.MergeFromRemoteNoteCount
+			res.Reconciled = pubRes.Reconciled || pubRes.MergedFromRemote
+			res.Recovery = pubRes.Recovery
+			res.PushRemote = remote
+			res.Pushed = pubRes.Pushed
+			if pubErr != nil {
+				if res.PublicationStatus == "" {
+					res.PublicationStatus = "failed"
+				}
 				// Value-free: never echo the remote argument (it can be a URL
 				// containing credentials) or git's Args/stderr.
-				return res, fmt.Errorf("could not push %s to the selected remote: %v", logschema.NoteRef, err)
+				return res, fmt.Errorf("could not push %s to the selected remote: %v", logschema.NoteRef, pubErr)
 			}
-			res.Pushed = true
-			res.PushRemote = remote
 		}
 	}
 	return res, nil

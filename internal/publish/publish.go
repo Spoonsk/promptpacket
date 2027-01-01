@@ -1,7 +1,9 @@
 // Package publish implements the explicit, user-initiated publication of the
 // prompt notes ref (refs/notes/promptpacket) to a configured git remote.
 // Preview is the default and performs only read-only inspection of local and
-// remote refs; actual publication requires an explicit non-force push. The
+// remote refs (plus a no-ref object fetch when remote notes must be merged in
+// the preview); actual publication requires an explicit non-force push and
+// reconciles both authors' notes without force-pushing or dropping notes. The
 // pre-push hook never performs an implicit remote write.
 package publish
 
@@ -26,8 +28,8 @@ const SchemaVersion = "promptpacket-publish/0.1"
 const (
 	MaxPreviewCommits = 20
 	MaxPreviewNotes   = 20
-	// MaxPreviewNoteBytes bounds how much of any single pending note blob is
-	// read to compute its entry count; larger notes report their size with
+	// MaxPreviewNoteBytes bounds how much of any single note blob is read to
+	// compute its entry count; larger notes report their size with
 	// entriesTruncated=true instead of reading the full body into memory.
 	MaxPreviewNoteBytes = 64 * 1024
 )
@@ -44,9 +46,22 @@ type Options struct {
 	Repo   gitutil.Repo
 	Remote string
 	Push   bool // explicit apply; false means preview only (no remote writes)
+
+	// Unexported test seams (nil/zero in production) used by real-git tests to
+	// deterministically interleave a concurrent remote update between fetch and
+	// push without faking the git push failure itself.
+	beforePush func(attempt int) error
+	now        func() time.Time
 }
 
-// NotePreview is one pending note in the bounded preview. It carries no prompt
+func (o Options) nowTime() time.Time {
+	if o.now != nil {
+		return o.now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+// NotePreview is one note in a bounded preview list. It carries no prompt
 // text: only the target commit SHA, note blob size and parsed entry count.
 type NotePreview struct {
 	Action           string `json:"action"`
@@ -59,22 +74,40 @@ type NotePreview struct {
 
 // Result is the value-free result of a preview or publication run.
 type Result struct {
-	Remote                  string        `json:"remote"`
-	NotesRef                string        `json:"notesRef"`
-	DryRun                  bool          `json:"dryRun"`
-	Status                  string        `json:"status"`
-	LocalRefPresent         bool          `json:"localRefPresent"`
-	RemoteRefPresent        bool          `json:"remoteRefPresent"`
-	LocalOID                string        `json:"localOid,omitempty"`
-	RemoteOID               string        `json:"remoteOid,omitempty"`
-	Pending                 bool          `json:"pending"`
-	PendingCommitCount      int           `json:"pendingCommitCount"`
-	PendingCommits          []string      `json:"pendingCommits,omitempty"`
-	PendingCommitsRemainder int           `json:"pendingCommitsRemainder"`
-	PendingNoteCount        int           `json:"pendingNoteCount"`
-	PendingNotes            []NotePreview `json:"pendingNotes,omitempty"`
-	PendingNotesRemainder   int           `json:"pendingNotesRemainder"`
-	Pushed                  bool          `json:"pushed"`
+	Remote                        string        `json:"remote"`
+	NotesRef                      string        `json:"notesRef"`
+	DryRun                        bool          `json:"dryRun"`
+	Status                        string        `json:"status"`
+	PublicationStatus             string        `json:"publicationStatus"`
+	Synced                        bool          `json:"synced"`
+	Recovery                      string        `json:"recovery,omitempty"`
+	LastFailure                   *FailureInfo  `json:"lastFailure,omitempty"`
+	LocalRefPresent               bool          `json:"localRefPresent"`
+	RemoteRefPresent              bool          `json:"remoteRefPresent"`
+	LocalOID                      string        `json:"localOid,omitempty"`
+	RemoteOID                     string        `json:"remoteOid,omitempty"`
+	Pending                       bool          `json:"pending"`
+	PendingCommitCount            int           `json:"pendingCommitCount"`
+	PendingCommits                []string      `json:"pendingCommits,omitempty"`
+	PendingCommitsRemainder       int           `json:"pendingCommitsRemainder"`
+	PendingNoteCount              int           `json:"pendingNoteCount"`
+	PendingNotes                  []NotePreview `json:"pendingNotes,omitempty"`
+	PendingNotesRemainder         int           `json:"pendingNotesRemainder"`
+	Reconcile                     bool          `json:"reconcile"`
+	MergeFromRemoteNoteCount      int           `json:"mergeFromRemoteNoteCount"`
+	MergeFromRemoteNotes          []NotePreview `json:"mergeFromRemoteNotes,omitempty"`
+	MergeFromRemoteNotesRemainder int           `json:"mergeFromRemoteNotesRemainder"`
+	Pushed                        bool          `json:"pushed"`
+	PushAttempts                  int           `json:"pushAttempts,omitempty"`
+	MergedFromRemote              bool          `json:"mergedFromRemote,omitempty"`
+	Reconciled                    bool          `json:"reconciled,omitempty"`
+	PushedOID                     string        `json:"pushedOid,omitempty"`
+}
+
+// RecoveryCommand is the value-free recovery hint surfaced when publication
+// fails. The remote is a validated configured remote name (never a URL).
+func RecoveryCommand(remote string) string {
+	return fmt.Sprintf("promptpacket publish --push --remote %s", remote)
 }
 
 // PushNotesRef performs the explicit non-force notes-ref publication push.
@@ -91,7 +124,7 @@ func PushNotesRef(ctx context.Context, r gitutil.Repo, remote string) error {
 	_, _, err := r.RunWithEnvContext(
 		pushCtx,
 		[]string{"GIT_TERMINAL_PROMPT=0"},
-		"push", "--no-verify", remote, logschema.NoteRef+":"+logschema.NoteRef,
+		notesPushArgs(remote)...,
 	)
 	if err != nil {
 		switch {
@@ -214,73 +247,6 @@ func isAncestor(ctx context.Context, r gitutil.Repo, ancestor, descendant string
 	return false, fmt.Errorf("could not compare notes ref histories (exit code %d)", gitutil.ExitCode(err))
 }
 
-func revListCommits(ctx context.Context, r gitutil.Repo, args ...string) ([]string, error) {
-	full := append([]string{"rev-list"}, args...)
-	out, err := r.RunStringContext(ctx, full...)
-	if err != nil {
-		return nil, fmt.Errorf("could not list notes ref commits (exit code %d)", gitutil.ExitCode(err))
-	}
-	return strings.Fields(out), nil
-}
-
-type noteCandidate struct {
-	action string
-	target string
-	blob   string
-}
-
-func fromLS(treeOutput string) []noteCandidate {
-	var out []noteCandidate
-	for _, line := range strings.Split(strings.ReplaceAll(treeOutput, "\r\n", "\n"), "\n") {
-		meta, path, ok := strings.Cut(strings.TrimSpace(line), "\t")
-		if !ok {
-			continue
-		}
-		fields := strings.Fields(meta)
-		if len(fields) < 3 {
-			continue
-		}
-		target := strings.ReplaceAll(strings.TrimSpace(path), "/", "")
-		if !isFullSHA(target) {
-			continue
-		}
-		out = append(out, noteCandidate{action: "added", target: strings.ToLower(target), blob: fields[2]})
-	}
-	return out
-}
-
-func fromDiffTree(diffOutput string) []noteCandidate {
-	var out []noteCandidate
-	for _, line := range strings.Split(strings.ReplaceAll(diffOutput, "\r\n", "\n"), "\n") {
-		meta, path, ok := strings.Cut(strings.TrimSpace(line), "\t")
-		if !ok {
-			continue
-		}
-		fields := strings.Fields(meta)
-		if len(fields) < 5 {
-			continue
-		}
-		target := strings.ReplaceAll(strings.TrimSpace(path), "/", "")
-		if !isFullSHA(target) {
-			continue
-		}
-		status := fields[4]
-		cand := noteCandidate{target: strings.ToLower(target)}
-		switch {
-		case strings.HasPrefix(status, "A"):
-			cand.action = "added"
-			cand.blob = fields[3]
-		case strings.HasPrefix(status, "D"):
-			cand.action = "deleted"
-		default:
-			cand.action = "updated"
-			cand.blob = fields[3]
-		}
-		out = append(out, cand)
-	}
-	return out
-}
-
 func blobSize(ctx context.Context, r gitutil.Repo, blob string) (int, error) {
 	out, err := r.RunStringContext(ctx, "cat-file", "-s", blob)
 	if err != nil {
@@ -305,47 +271,6 @@ func blobEntryCount(ctx context.Context, r gitutil.Repo, blob string) int {
 	return len(entries)
 }
 
-func previewNotes(ctx context.Context, r gitutil.Repo, candidates []noteCandidate) (listed []NotePreview, total int, remainder int, err error) {
-	sort.SliceStable(candidates, func(i, j int) bool {
-		if candidates[i].target != candidates[j].target {
-			return candidates[i].target < candidates[j].target
-		}
-		return candidates[i].action < candidates[j].action
-	})
-	total = len(candidates)
-	limit := total
-	if limit > MaxPreviewNotes {
-		limit = MaxPreviewNotes
-	}
-	for _, c := range candidates[:limit] {
-		np := NotePreview{
-			Action:      c.action,
-			Commit:      c.target,
-			ShortCommit: c.target,
-		}
-		if len(np.ShortCommit) > 7 {
-			np.ShortCommit = np.ShortCommit[:7]
-		}
-		if c.action != "deleted" && c.blob != "" {
-			size, serr := blobSize(ctx, r, c.blob)
-			if serr != nil {
-				return nil, total, 0, serr
-			}
-			np.Bytes = size
-			if size > MaxPreviewNoteBytes {
-				// Bounded preview: never read an arbitrarily large note blob
-				// into memory just to count entries; report the size and mark
-				// the entry count truncated.
-				np.EntriesTruncated = true
-			} else {
-				np.Entries = blobEntryCount(ctx, r, c.blob)
-			}
-		}
-		listed = append(listed, np)
-	}
-	return listed, total, total - limit, nil
-}
-
 func previewCommits(commits []string) (listed []string, remainder int) {
 	total := len(commits)
 	if total > MaxPreviewCommits {
@@ -355,136 +280,609 @@ func previewCommits(commits []string) (listed []string, remainder int) {
 	return append(listed, commits...), 0
 }
 
-// Run computes the publication preview and, only when opts.Push is true and
-// there is something to publish (or a non-force publish attempt is needed),
-// performs the explicit non-force push. Preview never mutates local refs, the
-// worktree/index or any remote ref.
+type previewItem struct {
+	action       string
+	target       string
+	blob         string
+	body         []byte
+	hasBody      bool
+	fallbackBlob string
+}
+
+type mergeAnalysis struct {
+	localPresent  bool
+	remotePresent bool
+	localOID      string
+	remoteOID     string
+	localTree     map[string]treeEntry
+	remoteTree    map[string]treeEntry
+	noteEntries   map[string]mergedEntry
+}
+
+func noteDiffersFrom(me mergedEntry, side *treeEntry) bool {
+	if side == nil || me.unbounded {
+		return true
+	}
+	if me.entry.oid == "" {
+		return true
+	}
+	return me.entry.oid != side.oid
+}
+
+func makePreviewItem(me mergedEntry, action string) previewItem {
+	item := previewItem{action: action, target: noteTarget(me.entry.path)}
+	if me.mergedBody != nil {
+		item.body = me.mergedBody
+		item.hasBody = true
+		return item
+	}
+	if me.unbounded || me.entry.oid == "" {
+		if me.local != nil {
+			item.fallbackBlob = me.local.oid
+		} else if me.remote != nil {
+			item.fallbackBlob = me.remote.oid
+		}
+		return item
+	}
+	item.blob = me.entry.oid
+	return item
+}
+
+func buildPreviews(ctx context.Context, r gitutil.Repo, items []previewItem) (listed []NotePreview, total int, remainder int, err error) {
+	sort.SliceStable(items, func(i, j int) bool {
+		if items[i].target != items[j].target {
+			return items[i].target < items[j].target
+		}
+		return items[i].action < items[j].action
+	})
+	total = len(items)
+	limit := total
+	if limit > MaxPreviewNotes {
+		limit = MaxPreviewNotes
+	}
+	for _, it := range items[:limit] {
+		np := NotePreview{Action: it.action, Commit: it.target, ShortCommit: it.target}
+		if len(np.ShortCommit) > 7 {
+			np.ShortCommit = np.ShortCommit[:7]
+		}
+		switch {
+		case it.hasBody:
+			np.Bytes = len(it.body)
+			if len(it.body) > MaxPreviewNoteBytes {
+				np.EntriesTruncated = true
+			} else if entries, perr := logschema.ParseStream(it.body); perr == nil {
+				np.Entries = len(entries)
+			} else {
+				np.EntriesTruncated = true
+			}
+		case it.blob != "":
+			size, serr := blobSize(ctx, r, it.blob)
+			if serr != nil {
+				return nil, total, 0, serr
+			}
+			np.Bytes = size
+			if size > MaxPreviewNoteBytes {
+				np.EntriesTruncated = true
+			} else {
+				np.Entries = blobEntryCount(ctx, r, it.blob)
+			}
+		case it.fallbackBlob != "":
+			size, serr := blobSize(ctx, r, it.fallbackBlob)
+			if serr != nil {
+				return nil, total, 0, serr
+			}
+			np.Bytes = size
+			np.EntriesTruncated = true
+		}
+		listed = append(listed, np)
+	}
+	return listed, total, total - limit, nil
+}
+
+func detailedPreviewStatus(a mergeAnalysis, synced bool, pendingCount, mergeCount int) string {
+	switch {
+	case !a.localPresent && !a.remotePresent:
+		return "no-notes"
+	case !a.localPresent && a.remotePresent:
+		return "no-local-notes"
+	case synced:
+		return "synced"
+	case pendingCount > 0 && mergeCount > 0:
+		return "diverged"
+	case pendingCount > 0:
+		return "pending"
+	case mergeCount > 0:
+		return "remote-ahead"
+	default:
+		return "synced"
+	}
+}
+
+// populateResultFromMerge fills the preview/publication fields from the
+// reconciled note plan without writing anything.
+func populateResultFromMerge(ctx context.Context, r gitutil.Repo, res *Result, a mergeAnalysis) error {
+	paths := make([]string, 0, len(a.noteEntries))
+	for p := range a.noteEntries {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	var pendingItems, mergeItems []previewItem
+	for _, p := range paths {
+		me := a.noteEntries[p]
+		if noteDiffersFrom(me, me.remote) {
+			action := "added"
+			if me.remote != nil {
+				action = "updated"
+			}
+			pendingItems = append(pendingItems, makePreviewItem(me, action))
+		}
+		if noteDiffersFrom(me, me.local) {
+			action := "added"
+			if me.local != nil {
+				action = "updated"
+			}
+			mergeItems = append(mergeItems, makePreviewItem(me, action))
+		}
+	}
+	pendingListed, pendingTotal, pendingRem, err := buildPreviews(ctx, r, pendingItems)
+	if err != nil {
+		return err
+	}
+	mergeListed, mergeTotal, mergeRem, err := buildPreviews(ctx, r, mergeItems)
+	if err != nil {
+		return err
+	}
+	res.PendingNoteCount = pendingTotal
+	res.PendingNotes = pendingListed
+	res.PendingNotesRemainder = pendingRem
+	res.MergeFromRemoteNoteCount = mergeTotal
+	res.MergeFromRemoteNotes = mergeListed
+	res.MergeFromRemoteNotesRemainder = mergeRem
+	res.Reconcile = mergeTotal > 0
+	res.Pending = pendingTotal > 0
+	res.Synced = pendingTotal == 0 && mergeTotal == 0
+	// Pending commit list = distinct target commits with note content to
+	// publish, bounded like pendingNotes.
+	targetSet := map[string]bool{}
+	for _, it := range pendingItems {
+		targetSet[it.target] = true
+	}
+	targets := make([]string, 0, len(targetSet))
+	for t := range targetSet {
+		targets = append(targets, t)
+	}
+	sort.Strings(targets)
+	res.PendingCommitCount = len(targets)
+	res.PendingCommits, res.PendingCommitsRemainder = previewCommits(targets)
+	res.Status = detailedPreviewStatus(a, res.Synced, pendingTotal, mergeTotal)
+	if res.Synced {
+		res.PublicationStatus = "synced"
+	} else {
+		res.PublicationStatus = "pending"
+	}
+	return nil
+}
+
+func applyRecordedFailure(res *Result, commonGitDir, remote, defaultRecovery string) {
+	if res.PublicationStatus == "synced" {
+		return
+	}
+	sf := LoadStatusFile(commonGitDir)
+	st, ok := sf.Remotes[remote]
+	if !ok || st.Status != "failed" {
+		return
+	}
+	res.PublicationStatus = "failed"
+	res.Synced = false
+	res.Recovery = st.Recovery
+	if res.Recovery == "" {
+		res.Recovery = defaultRecovery
+	}
+	res.LastFailure = &FailureInfo{
+		Error:    st.LastError,
+		Attempts: st.Attempts,
+		At:       st.LastFailureAt,
+		Recovery: res.Recovery,
+	}
+}
+
+// Run computes the publication preview and, only when opts.Push is true,
+// performs the explicit non-force publication with reconciliation and bounded
+// retry. Preview never mutates local refs, the worktree/index or any remote
+// ref; it fetches remote note objects without updating refs only when the
+// remote notes head is not already present locally and must be inspected for
+// an accurate reconciliation preview.
 func Run(ctx context.Context, opts Options) (Result, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	remote := strings.TrimSpace(opts.Remote)
-	res := Result{NotesRef: logschema.NoteRef, DryRun: !opts.Push}
+	res := Result{NotesRef: logschema.NoteRef, DryRun: !opts.Push, PublicationStatus: "pending"}
 	if err := ValidateRemoteName(remote); err != nil {
+		res.Status = "failed"
+		res.PublicationStatus = "failed"
 		return res, err
 	}
 	if err := ctx.Err(); err != nil {
+		res.Status = "failed"
+		res.PublicationStatus = "failed"
 		return res, err
 	}
 	configured, err := remoteConfigured(ctx, opts.Repo, remote)
 	if err != nil {
+		res.Status = "failed"
+		res.PublicationStatus = "failed"
 		return res, err
 	}
 	if !configured {
+		res.Status = "failed"
+		res.PublicationStatus = "failed"
 		return res, errors.New("selected remote not found (must be a configured git remote name; run git remote to list remotes)")
 	}
 	res.Remote = remote
 
-	localExists, err := opts.Repo.NotesRefExistsContext(ctx, logschema.NoteRef)
+	if !opts.Push {
+		return runPreview(ctx, opts, remote, res)
+	}
+	return runPublish(ctx, opts, remote, res)
+}
+
+func runPreview(ctx context.Context, opts Options, remote string, res Result) (Result, error) {
+	localOID, localPresent, err := readLocalNotesState(ctx, opts.Repo)
 	if err != nil {
-		return res, fmt.Errorf("could not inspect local %s ref (exit code %d)", logschema.NoteRef, gitutil.ExitCode(err))
+		res.Status = "failed"
+		res.PublicationStatus = "failed"
+		return res, err
 	}
-	if localExists {
-		oid, oerr := localNotesOID(ctx, opts.Repo)
-		if oerr != nil {
-			return res, oerr
-		}
-		res.LocalRefPresent = true
-		res.LocalOID = oid
-	}
+	res.LocalRefPresent = localPresent
+	res.LocalOID = localOID
 	remoteOID, remotePresent, err := readRemoteNotesRef(ctx, opts.Repo, remote)
 	if err != nil {
+		res.Status = "failed"
+		res.PublicationStatus = "failed"
 		return res, err
 	}
 	res.RemoteRefPresent = remotePresent
 	res.RemoteOID = remoteOID
 
-	var pendingCommitArgs []string
-	var candidates []noteCandidate
-	switch {
-	case !localExists && !remotePresent:
-		res.Status = "no-notes"
-	case !localExists && remotePresent:
-		res.Status = "no-local-notes"
-	case localExists && !remotePresent:
-		res.Status = "pending"
-		res.Pending = true
-		pendingCommitArgs = []string{"--reverse", res.LocalOID}
-		treeOut, terr := opts.Repo.RunStringContext(ctx, "ls-tree", "-r", res.LocalOID)
-		if terr != nil {
-			return res, fmt.Errorf("could not inspect local %s notes tree (exit code %d)", logschema.NoteRef, gitutil.ExitCode(terr))
-		}
-		candidates = fromLS(treeOut)
-	case localExists && remotePresent:
-		if res.LocalOID == remoteOID {
-			res.Status = "synced"
-			break
-		}
-		if !commitExistsLocally(ctx, opts.Repo, remoteOID) {
-			res.Status = "diverged"
-			break
-		}
-		remoteAncestor, aerr := isAncestor(ctx, opts.Repo, remoteOID, res.LocalOID)
-		if aerr != nil {
-			return res, aerr
-		}
-		if remoteAncestor {
-			res.Status = "pending"
-			res.Pending = true
-			pendingCommitArgs = []string{"--reverse", remoteOID + ".." + res.LocalOID}
-			diffOut, derr := opts.Repo.RunStringContext(ctx, "diff-tree", "-r", "--raw", "--no-commit-id", "--no-renames", "--no-abbrev", remoteOID, res.LocalOID)
-			if derr != nil {
-				return res, fmt.Errorf("could not inspect pending local notes changes (exit code %d)", gitutil.ExitCode(derr))
-			}
-			candidates = fromDiffTree(diffOut)
-			break
-		}
-		localAncestor, lerr := isAncestor(ctx, opts.Repo, res.LocalOID, remoteOID)
-		if lerr != nil {
-			return res, lerr
-		}
-		if localAncestor {
-			res.Status = "remote-ahead"
-		} else {
-			res.Status = "diverged"
-		}
-	}
-
-	if res.Pending {
-		commits, cerr := revListCommits(ctx, opts.Repo, pendingCommitArgs...)
-		if cerr != nil {
-			return res, cerr
-		}
-		res.PendingCommitCount = len(commits)
-		res.PendingCommits, res.PendingCommitsRemainder = previewCommits(commits)
-		listed, total, remainder, perr := previewNotes(ctx, opts.Repo, candidates)
-		if perr != nil {
-			return res, perr
-		}
-		res.PendingNotes = listed
-		res.PendingNoteCount = total
-		res.PendingNotesRemainder = remainder
-	}
-
-	if !opts.Push {
-		return res, nil
-	}
-
-	switch res.Status {
-	case "no-notes", "no-local-notes", "synced":
-		// Safe success no-op: nothing to publish, no remote write.
-		return res, nil
-	case "pending", "remote-ahead", "diverged":
-		if err := PushNotesRef(ctx, opts.Repo, remote); err != nil {
+	if remotePresent && !commitExistsLocally(ctx, opts.Repo, remoteOID) {
+		if ferr := fetchRemoteObjectsForPreview(ctx, opts.Repo, remote); ferr != nil {
 			res.Status = "failed"
+			res.PublicationStatus = "failed"
+			return res, ferr
+		}
+	}
+	for attempt := 0; remotePresent && !commitExistsLocally(ctx, opts.Repo, remoteOID) && attempt < 2; attempt++ {
+		oid, present, rerr := readRemoteNotesRef(ctx, opts.Repo, remote)
+		if rerr != nil {
+			res.Status = "failed"
+			res.PublicationStatus = "failed"
+			return res, rerr
+		}
+		remotePresent = present
+		if !present {
+			remoteOID = ""
+			res.RemoteRefPresent = false
+			res.RemoteOID = ""
+			break
+		}
+		remoteOID = oid
+		res.RemoteOID = oid
+		if !commitExistsLocally(ctx, opts.Repo, oid) {
+			if ferr := fetchRemoteObjectsForPreview(ctx, opts.Repo, remote); ferr != nil {
+				res.Status = "failed"
+				res.PublicationStatus = "failed"
+				return res, ferr
+			}
+		}
+	}
+	if remotePresent && !commitExistsLocally(ctx, opts.Repo, remoteOID) {
+		res.Status = "failed"
+		res.PublicationStatus = "failed"
+		return res, fmt.Errorf("could not read remote %s notes state for preview (remote changed during preview; rerun)", logschema.NoteRef)
+	}
+
+	localTree := map[string]treeEntry{}
+	if localPresent {
+		localTree, err = listTreeWithContext(ctx, opts.Repo, localOID)
+		if err != nil {
+			res.Status = "failed"
+			res.PublicationStatus = "failed"
+			return res, err
+		}
+	}
+	remoteTree := map[string]treeEntry{}
+	if remotePresent {
+		remoteTree, err = listTreeWithContext(ctx, opts.Repo, remoteOID)
+		if err != nil {
+			res.Status = "failed"
+			res.PublicationStatus = "failed"
+			return res, err
+		}
+	}
+	_, noteEntries, err := planMerge(ctx, opts.Repo, localTree, remoteTree, false)
+	if err != nil {
+		res.Status = "failed"
+		res.PublicationStatus = "failed"
+		return res, err
+	}
+	analysis := mergeAnalysis{
+		localPresent:  localPresent,
+		remotePresent: remotePresent,
+		localOID:      localOID,
+		remoteOID:     remoteOID,
+		localTree:     localTree,
+		remoteTree:    remoteTree,
+		noteEntries:   noteEntries,
+	}
+	if err := populateResultFromMerge(ctx, opts.Repo, &res, analysis); err != nil {
+		res.Status = "failed"
+		res.PublicationStatus = "failed"
+		return res, err
+	}
+	commonGitDir := opts.Repo.CommonGitDirContext(ctx)
+	applyRecordedFailure(&res, commonGitDir, remote, RecoveryCommand(remote))
+	return res, nil
+}
+
+func runPublish(ctx context.Context, opts Options, remote string, res Result) (Result, error) {
+	commonGitDir := opts.Repo.CommonGitDirContext(ctx)
+	recovery := RecoveryCommand(remote)
+	pushAttempts := 0
+	var lastErr error
+	haveAnalysis := false
+	var lastLocalPresent bool
+	var lastLocalOID string
+	var lastRemotePresent bool
+	var lastRemoteOID string
+	fail := func() (Result, error) {
+		if lastErr == nil {
+			lastErr = errors.New("publication could not complete")
+		}
+		reason := lastErr.Error()
+		res.Status = "failed"
+		res.PublicationStatus = "failed"
+		res.Synced = false
+		if haveAnalysis {
+			res.Pending = res.PendingNoteCount > 0
+			if res.PendingNoteCount == 0 && lastLocalPresent && (!lastRemotePresent || lastRemoteOID != lastLocalOID) {
+				res.Pending = true
+			}
+		} else if lastLocalPresent && (!lastRemotePresent || lastRemoteOID != lastLocalOID) {
+			res.Pending = true
+		}
+		res.PushAttempts = pushAttempts
+		res.Pushed = false
+		now := opts.nowTime()
+		at := now.Format(time.RFC3339)
+		res.Recovery = recovery
+		res.LastFailure = &FailureInfo{Error: reason, Attempts: pushAttempts, At: at, Recovery: recovery}
+		recordFailure(commonGitDir, remote, lastLocalOID, lastRemoteOID, reason, recovery, pushAttempts, now)
+		if pushAttempts > 0 {
+			return res, fmt.Errorf("could not publish %s to the selected remote: non-force push failed, retries exhausted after %d attempt(s) (%v); the push was never forced and never deleted; local reconciled notes were retained and the remote notes ref was left at its last valid state; resolve the cause and rerun `promptpacket publish --push`", logschema.NoteRef, pushAttempts, lastErr)
+		}
+		return res, fmt.Errorf("could not publish %s to the selected remote: publication failed before any push attempt (%v); the push is always non-force (never forced, never deleted); local notes were retained; resolve the cause and rerun `promptpacket publish --push`", logschema.NoteRef, lastErr)
+	}
+
+	for iter := 1; iter <= MaxPushAttempts; iter++ {
+		if err := ctx.Err(); err != nil {
+			lastErr = errors.New("publication canceled")
+			return fail()
+		}
+		localOID, localPresent, err := readLocalNotesState(ctx, opts.Repo)
+		if err != nil {
+			lastErr = err
+			return fail()
+		}
+		remoteOID, remotePresent, err := readRemoteNotesRef(ctx, opts.Repo, remote)
+		if err != nil {
+			lastErr = err
+			return fail()
+		}
+		lastLocalPresent, lastLocalOID = localPresent, localOID
+		if iter == 1 {
+			res.LocalRefPresent = localPresent
+			res.LocalOID = localOID
+			res.RemoteRefPresent = remotePresent
+			res.RemoteOID = remoteOID
+		}
+
+		remoteTree := map[string]treeEntry{}
+		if remotePresent {
+			tempRef, fetchedOID, ferr := fetchRemoteRefToTempRef(ctx, opts.Repo, remote)
+			if ferr != nil {
+				lastErr = ferr
+				lastRemotePresent, lastRemoteOID = remotePresent, remoteOID
+				continue
+			}
+			remoteOID = fetchedOID
+			if iter == 1 {
+				res.RemoteOID = fetchedOID
+			}
+			if remoteTree, err = listTreeWithContext(ctx, opts.Repo, remoteOID); err != nil {
+				cleanupTempRef(opts.Repo, tempRef)
+				lastErr = err
+				lastRemotePresent, lastRemoteOID = true, remoteOID
+				continue
+			}
+			cleanupTempRef(opts.Repo, tempRef)
+		}
+		lastRemotePresent, lastRemoteOID = remotePresent, remoteOID
+
+		localTree := map[string]treeEntry{}
+		if localPresent {
+			localTree, err = listTreeWithContext(ctx, opts.Repo, localOID)
+			if err != nil {
+				lastErr = err
+				return fail()
+			}
+		}
+
+		if !localPresent && !remotePresent {
+			res.Status = "no-notes"
+			res.PublicationStatus = "synced"
+			res.Synced = true
 			res.Pending = false
-			return res, fmt.Errorf("could not publish %s to the selected remote: %v; the push was non-force (never forced, never deleted); fetch/integrate remote notes and retry `promptpacket publish --push`", logschema.NoteRef, err)
+			res.PendingNoteCount = 0
+			res.PendingCommitCount = 0
+			res.PendingNotes = nil
+			res.PendingCommits = nil
+			res.MergeFromRemoteNoteCount = 0
+			res.MergeFromRemoteNotes = nil
+			res.Reconcile = false
+			res.PushAttempts = pushAttempts
+			res.Pushed = false
+			res.Recovery = ""
+			res.LastFailure = nil
+			recordSuccess(commonGitDir, remote, "", "", pushAttempts, opts.nowTime())
+			return res, nil
+		}
+
+		mergedTree, noteEntries, err := planMerge(ctx, opts.Repo, localTree, remoteTree, true)
+		if err != nil {
+			lastErr = err
+			return fail()
+		}
+		analysis := mergeAnalysis{
+			localPresent:  localPresent,
+			remotePresent: remotePresent,
+			localOID:      localOID,
+			remoteOID:     remoteOID,
+			localTree:     localTree,
+			remoteTree:    remoteTree,
+			noteEntries:   noteEntries,
+		}
+		if err := populateResultFromMerge(ctx, opts.Repo, &res, analysis); err != nil {
+			lastErr = err
+			return fail()
+		}
+		haveAnalysis = true
+
+		mergedEqualsRemote := remotePresent && treesEqual(mergedTree, remoteTree)
+		mergedEqualsLocal := localPresent && treesEqual(mergedTree, localTree)
+
+		if mergedEqualsRemote {
+			// The remote already contains every note the merged result would
+			// have. Integrate remote notes into local (never discarding
+			// local notes, since the merged tree equals remote) and finish
+			// synced without a remote write.
+			if !localPresent || localOID != remoteOID {
+				if err := updateLocalNotesRef(ctx, opts.Repo, remoteOID, localOID); err != nil {
+					lastErr = err
+					continue
+				}
+			}
+			res.Status = "synced"
+			res.PublicationStatus = "synced"
+			res.Synced = true
+			res.Pending = false
+			res.MergedFromRemote = res.Reconcile || !localPresent || localOID != remoteOID
+			res.Reconciled = res.Reconcile
+			res.Recovery = ""
+			res.LastFailure = nil
+			res.PushAttempts = pushAttempts
+			res.Pushed = false
+			recordSuccess(commonGitDir, remote, remoteOID, remoteOID, pushAttempts, opts.nowTime())
+			return res, nil
+		}
+
+		mergedOID := ""
+		var mergeErr error
+		switch {
+		case !remotePresent:
+			// Remote notes ref absent: publish local notes head directly.
+			mergedOID = localOID
+			if !mergedEqualsLocal && localPresent {
+				mergedOID, mergeErr = createNotesCommit(ctx, opts.Repo, mergedTree, []string{localOID})
+				if mergeErr != nil {
+					lastErr = mergeErr
+					return fail()
+				}
+				if err := updateLocalNotesRef(ctx, opts.Repo, mergedOID, localOID); err != nil {
+					lastErr = err
+					continue
+				}
+			}
+		case mergedEqualsLocal && localPresent:
+			remoteAncestor, aerr := isAncestor(ctx, opts.Repo, remoteOID, localOID)
+			if aerr != nil {
+				lastErr = aerr
+				return fail()
+			}
+			if remoteAncestor {
+				mergedOID = localOID
+			} else {
+				mergedOID, mergeErr = createNotesCommit(ctx, opts.Repo, mergedTree, []string{localOID, remoteOID})
+				if mergeErr != nil {
+					lastErr = mergeErr
+					return fail()
+				}
+				if err := updateLocalNotesRef(ctx, opts.Repo, mergedOID, localOID); err != nil {
+					lastErr = err
+					continue
+				}
+			}
+		default:
+			parents := make([]string, 0, 2)
+			if localPresent {
+				parents = append(parents, localOID)
+			}
+			parents = append(parents, remoteOID)
+			mergedOID, mergeErr = createNotesCommit(ctx, opts.Repo, mergedTree, parents)
+			if mergeErr != nil {
+				lastErr = mergeErr
+				return fail()
+			}
+			if !localPresent || mergedOID != localOID {
+				if err := updateLocalNotesRef(ctx, opts.Repo, mergedOID, localOID); err != nil {
+					lastErr = err
+					continue
+				}
+			}
+		}
+		lastLocalPresent, lastLocalOID = true, mergedOID
+		if opts.beforePush != nil {
+			if err := opts.beforePush(pushAttempts + 1); err != nil {
+				lastErr = err
+				return fail()
+			}
+		}
+		pushAttempts++
+		if err := PushNotesRef(ctx, opts.Repo, remote); err != nil {
+			lastErr = err
+			continue
+		}
+		postOID, postPresent, verr := readRemoteNotesRef(ctx, opts.Repo, remote)
+		if verr != nil {
+			lastErr = fmt.Errorf("could not verify remote %s state after push: %v", logschema.NoteRef, verr)
+			continue
+		}
+		if !postPresent || postOID != mergedOID {
+			lastErr = errors.New("remote notes ref did not match the published notes head after push; publication not verified")
+			continue
+		}
+		curLocal, curPresent, lerr := readLocalNotesState(ctx, opts.Repo)
+		if lerr != nil {
+			lastErr = lerr
+			continue
+		}
+		if !curPresent || curLocal != mergedOID {
+			lastErr = errors.New("local notes ref advanced during publication; newest local notes are not yet published")
+			continue
 		}
 		res.Pushed = true
+		res.PushedOID = mergedOID
+		res.PushAttempts = pushAttempts
 		res.Status = "published"
+		res.PublicationStatus = "synced"
+		res.Synced = true
 		res.Pending = false
-		return res, nil
-	default:
+		res.Reconciled = res.Reconcile
+		res.MergedFromRemote = res.Reconcile
+		res.Recovery = ""
+		res.LastFailure = nil
+		recordSuccess(commonGitDir, remote, mergedOID, mergedOID, pushAttempts, opts.nowTime())
 		return res, nil
 	}
+	return fail()
 }

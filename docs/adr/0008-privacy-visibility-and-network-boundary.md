@@ -1,6 +1,6 @@
 # ADR 0008: Privacy, visibility, pollution exclusions and network boundary
 
-Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-29); amended (2027-01-01)
+Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-29); amended (2027-01-01); amended (2027-01-01)
 
 ## Context
 
@@ -269,3 +269,39 @@ consideration, ADR 0010).
   `internal/transport/hooks.go`, `internal/backfill/backfill.go`, `internal/cli`
   (`publish` command); [ADR 0005](0005-git-notes-transport-and-commit-path-contract.md)
   2027-01-01 amendment.
+
+### 2027-01-01 — issue #93 explicit publication fetches/reconciles remote notes without force-push
+
+- **Network call sites updated (no new site or telemetry):** explicit
+  `promptpacket publish --push` and explicit `promptpacket backfill --push`
+  share one safe publication path that performs bounded git network operations
+  against the selected configured remote using existing git credentials:
+  read-only `git ls-remote` of `refs/notes/promptpacket`; a fetch of
+  `refs/notes/promptpacket` into a temporary internal ref
+  (`refs/promptpacket/publish-remote-*`) with `--refmap=` (configured forced
+  fetch refspecs are cleared so the fetch can never overwrite local
+  `refs/notes/promptpacket`) and the temporary ref is removed afterwards; the
+  same non-force push invocation (`git push --no-verify <remote>
+  refs/notes/promptpacket:refs/notes/promptpacket`, never `--force`, `+` refspec,
+  delete or lease bypass) with bounded retry (max 3 attempts) and a read-only
+  `ls-remote` post-push verification. Only the git notes ref is sent; no
+  prompt data goes anywhere else, no telemetry/background/implicit network path
+  is added, and pre-push remains an offline no-op. Commit hooks remain
+  local/warn-only.
+- **Preview read-only network surface:** `promptpacket publish` preview
+  performs the read-only `ls-remote`; when the remote notes head object is not
+  already present locally it fetches remote notes objects into a temporary
+  internal ref via the same `--refmap=` fetch and removes that ref before
+  returning, never writing any persistent local ref, `FETCH_HEAD`, worktree or
+  index change and never writing to the remote.
+- **Local state boundary:** the publication status file
+  `<common-git-dir>/promptpacket/publish-status.json` is per-clone, uncommitted,
+  local-only, value-free (remote name, notes ref, OIDs, attempts, timestamps,
+  status, value-free last error/recovery) and never stores prompt text, note
+  bodies, secrets or remote URLs. Visibility/public-repo-lock posture and
+  redaction rules are unchanged; value-free diagnostics continue to avoid
+  echoing remote URLs or raw git output.
+- Evidence: issue #93; `internal/publish` (`publish.go`, `reconcile.go`,
+  `status.go`), `internal/backfill/backfill.go`, `internal/cli` (`publish`,
+  `backfill`), [transport.md](../transport.md); [ADR 0005](0005-git-notes-transport-and-commit-path-contract.md)
+  2027-01-01 issue #93 amendment.

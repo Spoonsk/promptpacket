@@ -414,16 +414,24 @@ cursors, so entries behind the capture watermark are eligible whenever local
 session data still exists; there is no separate watermark override flag.
 
 --dry-run reads, redacts and plans without writing notes, the watermark or
-pushing. --push pushes refs/notes/promptpacket to the selected remote (default
-origin) after writing notes so a PR pipeline can fetch it; this is an explicit
-user-initiated non-force publication (the pre-push hook never pushes notes
-implicitly; promptpacket publish --push is also available for existing
-notes). The binary never
-posts forge comments, so rerun your copy-and-own PR pipeline (or its upsert
-helper) to update the PR comment. --json prints a value-free report (no prompt
-text). Effective settings are honoured: when reasoningTailCapture is false the
-optional reasoningTail is omitted entirely; an older/unparseable/dev binary
-below an effective minPromptPacketVersion fails this command loud.
+pushing. --push publishes notes through the shared safe publication path
+after writing notes (the same path as promptpacket publish --push): it fetches
+the remote notes ref into a temporary internal ref, reconciles both authors'
+notes without dropping either (same-commit payloads preserved), pushes
+refs/notes/promptpacket non-force with bounded retry after collisions and never
+force-pushes or deletes, verifies the push, and reports a visible publication
+status (synced/pending/failed) plus recovery path. The default remote is
+origin. This is an explicit user-initiated publication (the pre-push hook never
+pushes notes implicitly; promptpacket publish --push is the stand-alone path
+for existing notes). The binary never posts forge comments, so rerun your
+copy-and-own PR pipeline (or its upsert helper) to update the PR comment.
+--json prints a value-free report (no prompt text) including additive ok,
+exitCode, error (on failed push), publicationStatus, pushAttempts,
+mergedFromRemoteNoteCount, reconciled and recovery fields; a failed --push
+still prints the JSON report with failed status and exits 1. Effective settings
+are honoured: when reasoningTailCapture is false the optional reasoningTail
+is omitted entirely; an older/unparseable/dev binary below an effective
+minPromptPacketVersion fails this command loud.
 
 Hard limits: local harness session data must still exist on this machine;
 entries older than the effective attachStaleWindowDays window are skipped unless
@@ -432,7 +440,8 @@ trailers cannot be added without rewriting history; PR comment updates remain
 pipeline-owned.
 
 Exit codes: 0 success (including nothing to do), 1 repository/git/backfill
-error, 2 usage errors.
+error including a failed --push publication/reconciliation with value-free
+failed status and recovery path, 2 usage errors.
 
 Details: docs/backfill.md`,
 	},
@@ -459,43 +468,67 @@ promptpacket backfill --push are the only notes publication paths.
 
 --push performs the explicit publication with a NON-FORCE git push of
 refs/notes/promptpacket:refs/notes/promptpacket (never --force, never a +
-refspec, never delete). It never overwrites remote notes: if the remote notes
-ref is ahead of or diverged from this clone the non-force push fails non-zero
-with a value-free error and recovery hint, and the remote stays unchanged.
-When the preview status is no-notes, no-local-notes or synced, --push is a
-safe success no-op (no push needed). remote-ahead and diverged report
-pending=false but still attempt the non-force push and fail non-zero with the
-remote unchanged. --dry-run cannot be combined with --push.
+refspec, never delete). Before pushing it fetches the remote notes ref into a
+temporary internal ref (never over local refs/notes/promptpacket) and reconciles
+local and remote notes: every local-only note and every remote-only note is
+kept, and when both authors annotated the same commit both note payloads are
+preserved in a valid container stream readable by extract/history/review-table.
+Local refs/notes/promptpacket is updated to the reconciled commit (no local note
+lost; remote-only notes are now present locally too). A colliding or failed
+push is retried after refetching and re-merging, bounded to 3 attempts; the
+notes ref is never force-pushed or deleted. On ultimate failure the command
+exits non-zero with a value-free error, retains local reconciled notes, leaves
+the remote at its last valid state and prints the failed status plus a recovery
+path (rerun promptpacket publish --push). When no notes exist or local and
+remote already match, --push is a safe success no-op; a remote-only or diverged
+history reconciles (fetch + merge; remote-ahead integrates remote notes into
+local without a remote write, a diverged/conflicting history pushes the merged
+notes commit non-force). --dry-run cannot be combined with --push.
 
-Preview reports honestly when the remote has notes not in this clone:
-status remote-ahead or diverged (never claiming local is a superset; full
-reconciliation is separate future work). Pending previews are deterministic
-and bounded: target commit SHAs with note size (bytes) and parsed entry count,
-listed up to 20 notes/commits with remainder counts. Entry-count parsing reads
+Preview is read-only: it makes no remote writes, no local refs/notes/promptpacket
+mutation and no worktree/index change. It reports accurately what --push would
+do: pending local-only notes to publish, remote notes that will be merged from
+remote, conflicts preserved from both authors, and whether local and remote are
+already synced (remote-ahead/diverged previews never claim local is a superset).
+When the remote notes head is not already present locally, preview fetches only
+its objects into the local object database without writing any ref or FETCH_HEAD
+so merge counts are accurate. Pending/merge previews are deterministic and
+bounded: target commit SHAs with note size (bytes) and parsed entry count, listed
+up to 20 notes/commits per list with remainder counts. Entry-count parsing reads
 at most 64 KiB per note blob; larger notes report bytes with
-entriesTruncated=true. Networked git commands use internal timeouts
-(ls-remote 30s, push 2m).
+entriesTruncated=true. Networked git commands use internal timeouts (ls-remote
+30s, fetch/push 2m).
 
 Statuses: no-notes | no-local-notes | synced | pending | published |
-remote-ahead | diverged | failed.
+remote-ahead | diverged | failed. Publication status (publicationStatus):
+synced | pending | failed. A published/synced status is recorded only after the
+push is confirmed against the remote notes ref (post-push ls-remote compare and
+local-head check); a dropped/unverified note never reports synced/success. The
+value-free publication state is stored per clone at
+<common-git-dir>/promptpacket/publish-status.json (never committed, no prompt
+text or secrets).
 
 --json prints one value-free JSON object (schemaVersion
 "promptpacket-publish/0.1"): schemaVersion, ok, exitCode, error (value-free,
-omitted on success), remote, notesRef, dryRun, status, localRefPresent,
-remoteRefPresent, localOid?, remoteOid? (state before any push),
-pending, pendingCommitCount, pendingCommits (bounded),
-pendingCommitsRemainder, pendingNoteCount, pendingNotes (bounded; entries
-carry action added|updated|deleted, commit, shortCommit, bytes, entries and
-optional entriesTruncated), pendingNotesRemainder, pushed. It never includes prompt text, note bodies,
-secrets, remote URLs or raw git output.
+omitted on success), remote, notesRef, dryRun, status, publicationStatus,
+synced, recovery?, lastFailure? {error, attempts, at, recovery}, localRefPresent,
+remoteRefPresent, localOid?, remoteOid? (state before any push), pending,
+pendingCommitCount, pendingCommits (bounded), pendingCommitsRemainder,
+pendingNoteCount, pendingNotes (bounded; entries carry action added|updated,
+commit, shortCommit, bytes, entries and optional entriesTruncated),
+pendingNotesRemainder, reconcile, mergeFromRemoteNoteCount, mergeFromRemoteNotes
+(bounded), mergeFromRemoteNotesRemainder, pushed, pushAttempts?, mergedFromRemote?,
+reconciled?, pushedOid?. It never includes prompt text, note bodies, secrets,
+remote URLs or raw git output.
 
 --remote must be a configured git remote name (no whitespace or leading dash;
 URLs are not accepted and never echoed).
 
-Exit codes: 0 success (preview, published or safe no-op), 1 repository/remote
-or git failure (unconfigured remote, ls-remote failure, non-force push
-rejected), 2 usage error (unknown flag, unexpected argument, missing/invalid
---remote, --push combined with --dry-run).
+Exit codes: 0 success (preview, published/synced or safe no-op), 1
+repository/remote or git failure (unconfigured remote, ls-remote/fetch failure,
+non-force push/reconciliation failed or bounded retries exhausted, failed
+post-push verification, not a git work tree), 2 usage error (unknown flag,
+unexpected argument, missing/invalid --remote, --push combined with --dry-run).
 
 Details: docs/transport.md (explicit publication and offline pre-push hook),
 docs/backfill.md`,
@@ -1571,6 +1604,9 @@ func runCapture(args []string, stdout, stderr io.Writer) int {
 
 type backfillReport struct {
 	SchemaVersion string `json:"schemaVersion"`
+	OK            bool   `json:"ok"`
+	ExitCode      int    `json:"exitCode"`
+	Error         string `json:"error,omitempty"`
 	backfill.Result
 }
 
@@ -1745,11 +1781,22 @@ func runBackfill(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "%s: warning: backfill: %s\n", binaryName, w)
 	}
 	if err != nil {
+		if jsonOutput {
+			rep := backfillReport{SchemaVersion: "promptpacket-backfill/0.1", OK: false, ExitCode: 1, Error: err.Error(), Result: res}
+			enc := json.NewEncoder(stdout)
+			enc.SetEscapeHTML(false)
+			enc.SetIndent("", "  ")
+			if werr := enc.Encode(rep); werr != nil {
+				fmt.Fprintf(stderr, "%s backfill: failed to write output: %v\n", binaryName, werr)
+			}
+		} else if push {
+			printBackfillPublicationFailure(stdout, res)
+		}
 		fmt.Fprintf(stderr, "%s backfill: %v\n", binaryName, err)
 		return 1
 	}
 	if jsonOutput {
-		rep := backfillReport{SchemaVersion: "promptpacket-backfill/0.1", Result: res}
+		rep := backfillReport{SchemaVersion: "promptpacket-backfill/0.1", OK: true, ExitCode: 0, Result: res}
 		enc := json.NewEncoder(stdout)
 		enc.SetEscapeHTML(false)
 		enc.SetIndent("", "  ")
@@ -1777,10 +1824,42 @@ func runBackfill(args []string, stdout, stderr io.Writer) int {
 	if res.IncludeStale {
 		fmt.Fprintf(stdout, "%s backfill: --include-stale bypassed the attachStaleWindowDays cutoff for this run; stale entries were eligible (existing notes never overwritten; watermark-advance gate unchanged)\n", binaryName)
 	}
+	if push && res.PublicationStatus != "" {
+		fmt.Fprintf(stdout, "%s backfill: publication status: %s", binaryName, res.PublicationStatus)
+		if res.PushRemote != "" {
+			fmt.Fprintf(stdout, " (remote %s", res.PushRemote)
+			if res.PushAttempts > 0 {
+				fmt.Fprintf(stdout, ", push attempts: %d", res.PushAttempts)
+			}
+			fmt.Fprintf(stdout, ")")
+		}
+		fmt.Fprintf(stdout, "\n")
+		if res.MergedFromRemoteNoteCount > 0 {
+			fmt.Fprintf(stdout, "%s backfill: reconciled %d remote note(s) into local notes (both authors' notes preserved, no note dropped)\n", binaryName, res.MergedFromRemoteNoteCount)
+		}
+		if res.Recovery != "" {
+			fmt.Fprintf(stdout, "%s backfill: recovery: %s\n", binaryName, res.Recovery)
+		}
+	}
 	if res.Pushed {
 		fmt.Fprintf(stdout, "%s backfill: pushed %s to %s\n", binaryName, logschema.NoteRef, res.PushRemote)
 	}
 	return 0
+}
+
+func printBackfillPublicationFailure(w io.Writer, res backfill.Result) {
+	fmt.Fprintf(w, "%s backfill: publication status: failed", binaryName)
+	if res.PushRemote != "" {
+		fmt.Fprintf(w, " (remote %s", res.PushRemote)
+		if res.PushAttempts > 0 {
+			fmt.Fprintf(w, ", push attempts: %d", res.PushAttempts)
+		}
+		fmt.Fprintf(w, ")")
+	}
+	fmt.Fprintf(w, "\n")
+	if res.Recovery != "" {
+		fmt.Fprintf(w, "%s backfill: recovery: %s\n", binaryName, res.Recovery)
+	}
 }
 
 type publishReport struct {
@@ -1852,6 +1931,8 @@ func runPublish(args []string, stdout, stderr io.Writer) int {
 			if werr := enc.Encode(rep); werr != nil {
 				fmt.Fprintf(stderr, "%s publish: failed to write output: %v\n", binaryName, werr)
 			}
+		} else if res.Remote != "" {
+			printPublishPlain(stdout, res)
 		}
 		fmt.Fprintf(stderr, "%s publish: %v\n", binaryName, err)
 		return 1
@@ -1877,35 +1958,78 @@ func printPublishPlain(w io.Writer, res publish.Result) {
 	case res.Pushed:
 		mode = "published"
 	case !res.DryRun:
-		mode = "push (no-op)"
+		mode = "push"
 	}
 	fmt.Fprintf(w, "%s publish (%s): remote %s, %s\n", binaryName, mode, res.Remote, res.NotesRef)
 	switch res.Status {
 	case "no-notes":
 		fmt.Fprintf(w, "Status: no-notes — neither the local nor the remote %s ref exists; nothing to publish.\n", res.NotesRef)
 	case "no-local-notes":
-		fmt.Fprintf(w, "Status: no-local-notes — the remote has %s but this clone has no local %s ref; nothing to publish (fetch to inspect remote notes).\n", res.NotesRef, res.NotesRef)
+		fmt.Fprintf(w, "Status: no-local-notes — remote %s has %d note(s) not in this clone; `promptpacket publish --push` fetches and reconciles them into local notes (non-force; never forced or deleted).\n", res.NotesRef, res.MergeFromRemoteNoteCount)
 	case "synced":
-		fmt.Fprintf(w, "Status: synced — local %s matches the remote ref; nothing to publish.\n", res.NotesRef)
+		fmt.Fprintf(w, "Status: synced — local %s matches the remote notes content; nothing left to publish or reconcile.\n", res.NotesRef)
 	case "pending":
-		fmt.Fprintf(w, "Status: pending — %d note commit(s) and %d note(s) are ready to publish to remote %s.\n", res.PendingCommitCount, res.PendingNoteCount, res.Remote)
-		for _, n := range res.PendingNotes {
-			fmt.Fprintf(w, "  %s  %s  %d bytes  %d entr(y/ies)\n", n.Action, n.ShortCommit, n.Bytes, n.Entries)
-		}
+		fmt.Fprintf(w, "Status: pending — %d note commit(s) and %d note(s) are ready to publish to remote %s (non-force).\n", res.PendingCommitCount, res.PendingNoteCount, res.Remote)
+		printPublishNoteList(w, res.PendingNotes)
 		if res.PendingNotesRemainder > 0 {
 			fmt.Fprintf(w, "  ... and %d more note(s) not shown (bounded preview)\n", res.PendingNotesRemainder)
 		}
 		if res.DryRun {
-			fmt.Fprintf(w, "Preview only: no remote writes and no local ref changes. Run `promptpacket publish --push` to publish explicitly (non-force; never force-push or delete).\n")
+			fmt.Fprintf(w, "Preview only: no remote writes and no local ref changes. Run `promptpacket publish --push` to publish explicitly (non-force; never force-push or delete; reconciles both authors' notes with bounded retry).\n")
 		}
-	case "published":
-		fmt.Fprintf(w, "Status: published — pushed %s to remote %s (non-force; never forced or deleted).\n", res.NotesRef, res.Remote)
 	case "remote-ahead":
-		fmt.Fprintf(w, "Status: remote-ahead — the remote %s has notes not in this clone; non-force publish cannot overwrite them (integrate remote notes first; full reconciliation is not implemented here).\n", res.NotesRef)
+		fmt.Fprintf(w, "Status: remote-ahead — remote %s has %d note(s) not in this clone; `promptpacket publish --push` fetches and reconciles them into local notes without a remote write (non-force; never forced or deleted).\n", res.NotesRef, res.MergeFromRemoteNoteCount)
 	case "diverged":
-		fmt.Fprintf(w, "Status: diverged — the remote %s has notes not in this clone or a diverged history; non-force publish cannot overwrite them (no force push; integrate remote notes first).\n", res.NotesRef)
+		fmt.Fprintf(w, "Status: diverged — local and remote %s histories differ; `promptpacket publish --push` fetches the remote notes, merges both authors' notes without dropping either, and pushes the reconciled commit non-force (never forced or deleted).\n", res.NotesRef)
+	case "published":
+		fmt.Fprintf(w, "Status: published — pushed reconciled %s to remote %s (non-force; never forced or deleted, %d push attempt(s)).\n", res.NotesRef, res.Remote, res.PushAttempts)
+	case "failed":
+		fmt.Fprintf(w, "Status: failed — publication to remote %s did not complete; local notes were retained (including reconciled remote notes) and the remote stayed at its last valid state. Recovery: %s\n", res.Remote, res.Recovery)
 	default:
 		fmt.Fprintf(w, "Status: %s\n", res.Status)
+	}
+	if res.Status != "remote-ahead" && res.Status != "diverged" && res.MergeFromRemoteNoteCount > 0 {
+		fmt.Fprintf(w, "Remote notes merged into local: %d", res.MergeFromRemoteNoteCount)
+		if res.MergedFromRemote || !res.DryRun {
+			fmt.Fprintf(w, " (reconciled; both authors' notes preserved)")
+		}
+		fmt.Fprintf(w, "\n")
+		if len(res.MergeFromRemoteNotes) > 0 {
+			printPublishNoteList(w, res.MergeFromRemoteNotes)
+		}
+		if res.MergeFromRemoteNotesRemainder > 0 {
+			fmt.Fprintf(w, "  ... and %d more note(s) not shown (bounded preview)\n", res.MergeFromRemoteNotesRemainder)
+		}
+	}
+	if res.MergedFromRemote && res.Status == "synced" {
+		fmt.Fprintf(w, "Reconciled remote notes into local %s (no remote write needed; both authors' notes preserved).\n", res.NotesRef)
+	}
+	fmt.Fprintf(w, "Publication status: %s\n", res.PublicationStatus)
+	if res.PublicationStatus == "failed" {
+		if res.LastFailure != nil {
+			fmt.Fprintf(w, "Last failure: %s", res.LastFailure.Error)
+			if res.LastFailure.Attempts > 0 {
+				fmt.Fprintf(w, " (attempts: %d", res.LastFailure.Attempts)
+				if res.LastFailure.At != "" {
+					fmt.Fprintf(w, ", at: %s", res.LastFailure.At)
+				}
+				fmt.Fprintf(w, ")")
+			}
+			fmt.Fprintf(w, "\n")
+		}
+		if res.Recovery != "" {
+			fmt.Fprintf(w, "Recovery: %s\n", res.Recovery)
+		}
+	}
+}
+
+func printPublishNoteList(w io.Writer, notes []publish.NotePreview) {
+	for _, n := range notes {
+		if n.EntriesTruncated {
+			fmt.Fprintf(w, "  %s  %s  %d bytes  entries truncated (large note)\n", n.Action, n.ShortCommit, n.Bytes)
+			continue
+		}
+		fmt.Fprintf(w, "  %s  %s  %d bytes  %d entr(y/ies)\n", n.Action, n.ShortCommit, n.Bytes, n.Entries)
 	}
 }
 

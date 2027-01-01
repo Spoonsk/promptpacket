@@ -22,7 +22,9 @@ see [retention decision](#retention-decision-and-future-options-2026-12-28) and
 [ADR 0010 amendment](adr/0010-notes-retention-keep-forever-default.md)), and
 pre-push performs no implicit remote writes while explicit previewable notes
 publication (`promptpacket publish`, preview by default, non-force `--push`)
-was implemented for issue #92.
+was implemented for issue #92 and made safe under concurrent authors with
+shared reconciliation, bounded retry and a visible publication status model
+for issue #93.
 Recorded in [ADR 0005](adr/0005-git-notes-transport-and-commit-path-contract.md)
 and [ADR 0010](adr/0010-notes-retention-keep-forever-default.md).
 Notes live under
@@ -45,6 +47,7 @@ for hooks/notes wiring); see [doctor.md](doctor.md).*
 | Redacted transcript | Git note for the commit under `refs/notes/promptpacket` | JSON container `{"entries":[...]}` per [schema-proposal.md](schema-proposal.md) §5.3; every entry carries its own `schemaVersion` (`promptpacket-log/0.2`); entries include optional attach-time branch attribution (`branch`, `branchBasis`) |
 | Pending input | `<git-dir>/promptpacket/pending.json` (normal clone: `.git/promptpacket/pending.json`) | Already-redacted container(s) written by hook-time capture or fixtures, waiting for the next commit |
 | Capture watermark (local) | `<common-git-dir>/promptpacket/capture-watermark.json` (per-clone, uncommitted) | Per `(source, conversation.id)` captured cursor and provider scan signature/file identity; never prompt text |
+| Publication status (local) | `<common-git-dir>/promptpacket/publish-status.json` (per-clone, uncommitted) | Per-remote value-free publication bookkeeping from explicit `publish --push`/`backfill --push`: remote name, notes ref, synced/pending/failed status, object ids, attempt count, timestamps, value-free last error and recovery command; never prompt text, note bodies, secrets or remote URLs |
 
 Notes are pushed and fetched explicitly; notes do not travel by default:
 
@@ -131,70 +134,129 @@ from a branch push:
 
 `promptpacket publish` is the deliberate, previewable publication path for
 `refs/notes/promptpacket` (recorded in [ADR 0005](adr/0005-git-notes-transport-and-commit-path-contract.md)
-2027-01-01 amendment and [ADR 0008](adr/0008-privacy-visibility-and-network-boundary.md)
-2027-01-01 amendment). Preview is the default and `--dry-run` is an explicit
+2027-01-01 amendments and [ADR 0008](adr/0008-privacy-visibility-and-network-boundary.md)
+2027-01-01 amendments). Preview is the default and `--dry-run` is an explicit
 synonym; `--push` applies. `--remote <name>` selects a configured git remote
 (default `origin`; must be a configured remote name, not a URL).
 
 ```bash
-promptpacket publish                         # preview: no remote writes
+promptpacket publish                         # preview: no remote or ref writes
 promptpacket publish --dry-run --json        # same preview, machine-readable
-promptpacket publish --push                  # explicit non-force publication
+promptpacket publish --push                  # explicit reconciled non-force publication
 promptpacket publish --push --remote origin  # explicit remote name
 ```
 
-- **Preview writes nothing.** It performs a read-only
-  `git ls-remote <remote> refs/notes/promptpacket`, reports what would be
-  published, and NEVER writes to the remote, mutates the local
-  `refs/notes/promptpacket` ref or changes the worktree/index. It reports
-  honestly when the remote has notes not in the clone (`remote-ahead` or
-  `diverged`; it never claims local is a superset and full reconciliation is
-  separate future work).
-- **Preview is deterministic and bounded.** Pending notes are listed as target
-  commit SHAs with note blob size (bytes) and parsed entry count, up to 20
-  notes/commits per list with remainder counts (`pendingNotesRemainder`,
-  `pendingCommitsRemainder`); note bodies and prompt text are never included.
-  Entry-count parsing reads at most 64 KiB per note blob; a larger note reports
-  its size with `entriesTruncated: true` and `entries: 0` instead of loading
-  the full body.
-- **Network timeouts:** the read-only `ls-remote` preview query is bounded to
-  30s and the explicit `--push` to 2m; a timeout fails value-free instead of
-  blocking indefinitely.
-- **`--push` is explicit and non-force.** It runs
-  `git push --no-verify <remote> refs/notes/promptpacket:refs/notes/promptpacket`
-  with `GIT_TERMINAL_PROMPT=0`: never `--force`, never a `+` refspec, never
-  delete. If the remote notes ref is ahead of or diverged from this clone the
-  non-force push fails; the command exits non-zero with a value-free error and
-  a clear recovery hint (and never presents a failed/partial publication as
-  success) while the remote stays unchanged. When the preview `status` is
-  `no-notes`, `no-local-notes` or `synced`, `--push` is a safe success no-op
-  (no push needed); `remote-ahead` and `diverged` report `pending: false` but
-  still attempt the non-force push and fail non-zero with the remote unchanged.
-  `--push` cannot be combined with `--dry-run`.
-- **Statuses:** `no-notes` (neither local nor remote ref exists),
-  `no-local-notes` (remote has notes, local clone has none), `synced` (local
-  and remote OIDs match), `pending` (publishable local notes), `published`
-  (explicit push succeeded), `remote-ahead` (remote has notes not in local),
-  `diverged` (remote notes not in local or diverged histories), `failed`
-  (error exit).
+- **Preview makes no remote writes and no persistent local changes.** It
+  performs a read-only `git ls-remote <remote> refs/notes/promptpacket` and
+  NEVER writes to the remote, mutates local `refs/notes/promptpacket`, or
+  changes the worktree/index. It reports accurately what `--push` would do:
+  pending local-only notes to publish (`pending`, with `pendingNotes` /
+  `pendingCommits`), remote notes that will be merged from remote
+  (`mergeFromRemoteNoteCount`, `mergeFromRemoteNotes`, `reconcile`),
+  same-commit conflicts (both payloads preserved), and whether local and remote
+  are already `synced` (`synced` boolean / `publicationStatus`). When the
+  remote notes head commit object is not already present locally, preview
+  fetches the remote notes objects into a fresh temporary internal ref
+  (`refs/promptpacket/publish-remote-*`) with configured refspec mapping
+  cleared (`--refmap=`) and deletes that ref before returning; no persistent
+  local ref, `FETCH_HEAD`, worktree or index change remains. Preview detail
+  states: `no-notes`, `no-local-notes`, `synced`, `pending` (local-only),
+  `remote-ahead` (remote-only notes to merge into local), `diverged` (both
+  sides have unique/conflicting content).
+- **Preview is deterministic and bounded.** Notes are listed as target commit
+  SHAs with note blob size (bytes) and parsed entry count, up to 20 notes per
+  list with remainder counts (`pendingNotesRemainder`,
+  `pendingCommitsRemainder`, `mergeFromRemoteNotesRemainder`); note bodies and
+  prompt text are never included. Entry-count parsing reads at most 64 KiB per
+  note blob; a larger note reports its size with `entriesTruncated: true` and
+  `entries: 0` instead of loading the full body.
+- **Network timeouts:** the read-only `ls-remote` query is bounded to 30s and
+  fetch/push operations to 2m; a timeout fails value-free instead of blocking
+  indefinitely.
+- **`--push` is explicit, reconciled and never force-pushes.** Publication is
+  shared with `promptpacket backfill --push` (`internal/publish`):
+  1. **Safe remote fetch:** read the remote notes ref with `ls-remote`, then
+     fetch `refs/notes/promptpacket` into a temporary internal ref
+     (`refs/promptpacket/publish-remote-*`) with `--refmap=` so `init`'s forced
+     remote fetch refspec cannot overwrite local unpushed notes. The temporary
+     ref is removed after use and local `refs/notes/promptpacket` is never
+     force-fetched or discarded.
+  2. **Reconcile both authors' notes:** build a merged notes tree keeping every
+     local-only note, every remote-only note and, for a commit annotated by
+     both authors, BOTH payloads. Same-commit differing payloads merge into a
+     valid container stream by deterministic exact-container union separated
+     like native git-notes concatenation (non-container notes fall back to
+     deterministic blank-line concatenation preserving both bodies). No note
+     entry is deleted by reconciliation. Readers (`extract`, `history`,
+     `review-table`, backfill) parse the merged stream and expose every
+     author's entries (ADR 0004 2027-01-01 amendment; no schema/version bump).
+     Local `refs/notes/promptpacket` is moved atomically (compare-and-swap) to
+     the reconciled commit that includes both local and remote notes; a
+     concurrent local note attach is never overwritten. A pure fast-forward
+     reuses an existing commit object; remote-ahead or local-empty states
+     integrate remote notes into local without any remote write.
+  3. **Non-force push only:** one centralized invocation
+     `git push --no-verify <remote> refs/notes/promptpacket:refs/notes/promptpacket`
+     with `GIT_TERMINAL_PROMPT=0`: never `--force`, never a `+` refspec, never
+     delete, never lease bypass. The reconciled commit descends from the remote
+     notes head so the push is a fast-forward; a remote that advanced after
+     our fetch rejects it.
+  4. **Bounded retry and verification:** on a rejected/failed push (including
+     a collision where the remote notes ref advanced after our fetch) the
+     attempt is retried after refetching and re-merging, bounded to **3 total
+     attempts**. Each push is verified after the fact: `ls-remote` must equal
+     the pushed reconciled commit AND the current local notes head must still
+     equal it (newest local notes are not left behind). Only verified
+     success records `published`/`synced`; a dropped or unverified note never
+     presents as success. On ultimate failure the command exits non-zero with
+     a value-free error (naming the failed status and retry exhaustion), keeps
+     local reconciled notes (including fetched remote notes), leaves the
+     remote at its last valid state and prints a recovery path (rerun
+     `promptpacket publish --push`).
+- **Statuses:** detailed `status` is `no-notes` (neither ref exists),
+  `no-local-notes` (remote has notes, local clone has none; `--push` integrates
+  them into local), `synced` (local and remote notes content match), `pending`
+  (publishable local-only notes), `remote-ahead` (remote-only notes to merge
+  into local), `diverged` (both sides/conflicts), `published` (verified push
+  succeeded), or `failed` (error exit). The publication status model
+  (`publicationStatus`) is `synced` | `pending` | `failed`, with `synced`
+  boolean, `recovery`, and `lastFailure` (`error`, `attempts`, `at`,
+  `recovery`) fields. Preview also surfaces a recorded failed state and
+  recovery path while staying read-only.
+- **Publication status state:** per-clone value-free bookkeeping is stored at
+  `<common-git-dir>/promptpacket/publish-status.json` (schema
+  `promptpacket-publish-status/0.1`; atomic best-effort write; never committed,
+  no prompt text, note bodies, secrets or remote URLs) keyed by configured
+  remote name with status, notes ref, object ids, attempt count, timestamps,
+  value-free last error and recovery command. Live local-vs-remote state takes
+  precedence over an obsolete failure record; later notes attached locally show
+  `pending`.
 - **JSON (`--json`)** prints one value-free object with schemaVersion
   `promptpacket-publish/0.1`: `schemaVersion`, `ok`, `exitCode`, `error`
   (value-free, omitted on success), `remote`, `notesRef`, `dryRun`, `status`,
-  `localRefPresent`, `remoteRefPresent`, `localOid?`, `remoteOid?` (state
-  before any push), `pending`, `pendingCommitCount`, `pendingCommits` (bounded),
-  `pendingCommitsRemainder`, `pendingNoteCount`, `pendingNotes` (bounded;
-  each entry carries `action` `added`/`updated`/`deleted`, `commit`,
-  `shortCommit`, `bytes`, `entries` and optional `entriesTruncated`),
-  `pendingNotesRemainder`, `pushed`. Never
-  prompt text, note bodies, secrets, remote URLs or raw git output.
-- **Exit codes:** 0 success (preview, published or safe no-op), 1
-  repository/remote/git failure (unconfigured remote, `ls-remote` failure,
-  non-force push rejected, not a git work tree), 2 usage error (unknown flag,
-  unexpected argument, missing/invalid `--remote`, `--push` with `--dry-run`).
-- **Explicit `backfill --push`** remains supported and shares the same non-force
-  push helper; it does not depend on the pre-push hook and never double-pushes.
-  `promptpacket publish --push` is the stand-alone publication path for notes
-  already attached locally.
+  `publicationStatus`, `synced`, `recovery?`, `lastFailure?`, `localRefPresent`,
+  `remoteRefPresent`, `localOid?`, `remoteOid?` (state before any push),
+  `pending`, `pendingCommitCount`, `pendingCommits` (bounded),
+  `pendingCommitsRemainder`, `pendingNoteCount`, `pendingNotes` (bounded; each
+  entry carries `action` `added`/`updated`, `commit`, `shortCommit`, `bytes`,
+  `entries` and optional `entriesTruncated`), `pendingNotesRemainder`,
+  `reconcile`, `mergeFromRemoteNoteCount`, `mergeFromRemoteNotes` (bounded),
+  `mergeFromRemoteNotesRemainder`, `pushed`, `pushAttempts?`,
+  `mergedFromRemote?`, `reconciled?`, `pushedOid?`. Never prompt text, note
+  bodies, secrets, remote URLs or raw git output.
+- **Exit codes:** 0 success (preview, published/synced or safe no-op), 1
+  repository/remote/git failure (unconfigured remote, ls-remote/fetch/push
+  failure, retry exhaustion, failed verification, not a git work tree), 2
+  usage error (unknown flag, unexpected argument, missing/invalid `--remote`,
+  `--push` with `--dry-run`).
+- **Explicit `backfill --push`** shares the same safe publication/reconciliation
+  path (same temp-ref fetch, both-authors merge, non-force push, bounded retry,
+  verification and publication status state); it does not depend on the
+  pre-push hook and never double-pushes. `promptpacket publish --push` is the
+  stand-alone publication path for notes already attached locally.
+- **Manual `git push origin refs/notes/promptpacket:refs/notes/promptpacket`**
+  remains a manual fallback (non-force) but does not reconcile concurrent
+  remote notes automatically; prefer `promptpacket publish --push`.
 
 ### Warning banners
 
@@ -528,19 +590,23 @@ history rescan runs on the commit path.
   `FetchOrgRules`/`FetchOrgRulesWithTimeout`), `init`'s pinned org-policy
   `git fetch` (`internal/rulelayers/org.go`, `FetchOrgPolicyWithTimeout`), the
   explicit `promptpacket publish` command (`internal/publish`: preview does a
-  read-only `git ls-remote`; `--push` performs the explicit non-force notes
-  push) and the explicit `promptpacket backfill --push` notes push
-  (`internal/backfill/backfill.go`, only when requested; never `--dry-run`,
-  sharing the same non-force push helper). The `pre-push` hook performs no
-  network call and no remote writes. `commit-msg` and `post-commit` use only
-  local git commands and file reads;
+  read-only `git ls-remote`, plus a temp-internal-ref object fetch with
+  `--refmap=` when the remote notes head is not local and must be merge-planned;
+  `--push` fetches remote notes into a temp internal ref, reconciles both
+  authors' notes, performs the explicit non-force notes push bounded to 3
+  attempts and verifies it afterwards) and the explicit `promptpacket backfill
+  --push` notes push (`internal/backfill/backfill.go`, only when requested;
+  never `--dry-run`, routed through the same shared publication/reconciliation
+  path). The `pre-push` hook performs no network call and no remote writes.
+  `commit-msg` and `post-commit` use only local git commands and file reads;
   org rules are served from the per-clone cache (`rulelayers.CheckOrgCache`
   reads files, verifies the pinned sha256 and parses rules), org policy is
   served from its per-clone cache (`rulelayers.CheckOrgPolicyCache` +
   `internal/config` parse; read-only), and the refresh stays off the commit
   path (`init` only). Explicit `publish` and `backfill --push` are real
   network operations by design and are not the commit path; `backfill` without
-  `--push` and `publish` preview's read-only query never write remote refs.
+  `--push` and `publish` preview never write remote refs, and preview removes
+  its temporary internal ref so no persistent local ref/worktree change stays.
 - **Proofs:** `TestE2ECommitPathMakesNoNetworkCalls` points both `origin` and
   the committed `orgRules` source at unreachable URLs with the org cache
   absent: the commit succeeds, attaches its note with a synthetic fake key
@@ -1148,10 +1214,13 @@ Verified native behaviour (real-git tests):
 
 Trade-off of the forced (`+`) fetch refspec: a fetch updates
 `refs/notes/promptpacket` even after a rewritten remote notes ref, matching
-the Pro Git notes pattern; a forced fetch can overwrite local unpushed notes.
-Publish notes promptly with the explicit `promptpacket publish --push` (or the
-README manual push fallback) after committing to keep that window small; branch
-pushes no longer publish notes implicitly. The rejected
+the Pro Git notes pattern; an explicit or automatic forced fetch can overwrite
+local unpushed notes. Explicit publication (`promptpacket publish --push` /
+`backfill --push`, issue #93) avoids that hazard by fetching into a temporary
+internal ref with configured refspec mapping cleared (`--refmap=`), reconciling
+both authors' notes without discarding local notes and never force-pushing the
+notes ref. Publish notes promptly after committing to keep the ordinary fetch
+window small; branch pushes no longer publish notes implicitly. The rejected
 alternative was adding the notes ref to `remote.<remote>.push` (it changes
 default push ref selection).
 
@@ -1505,11 +1574,19 @@ Real-git tests build the binary and exercise temporary repositories:
   checks;
 - pre-push is an offline safe no-op (normal, --dry-run and rejected pushes
   leave every remote ref unchanged; legacy shim compatibility, retired guard
-  env ignored); explicit `promptpacket publish` preview/--push (dry-run/rejected
-  push unchanged remote refs, preview no writes/states/bounded metadata,
-  non-force publish success and diverged failure remote unchanged, --json
-  consistency, usage/help/value-free remote validation) plus explicit
-  `backfill --push`; existing user-hook chaining;
+  env ignored); explicit `promptpacket publish` preview/--push and explicit
+  `backfill --push` through the shared safe publication path: preview no
+  writes/states/bounded metadata and local notes untouched even with `init`'s
+  forced fetch refspec, two-clone concurrent writers both notes land via
+  reconciliation, retry-after-collision (first push genuinely rejected then
+  retried/reconciled without loss), same-commit two-author notes preserved and
+  readable by logschema/`extract`/`history`/`review-table`, never force-push
+  (old remote head ancestor of new; args contain no force/+ /delete), bounded
+  retry exhaustion failing non-zero with local notes retained/remote unchanged
+  and failed status state, dropped-note verification never reporting success,
+  remote-ahead integration without a remote write, pending/failed/synced
+  publication status + recovery path in human/JSON/state file, and backfill
+  `--push` shared reconciliation/status; existing user-hook chaining;
 - commit-path budget (issue #27): `TestCommitPathLatencyReport` and
   `BenchmarkCommitPath` run the small and large-history/guards fixtures through
   the real built binary/hooks with fixture facts and median/mean latency logged
