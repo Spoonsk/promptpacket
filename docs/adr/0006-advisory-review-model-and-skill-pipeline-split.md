@@ -1,6 +1,6 @@
 # ADR 0006: Advisory review model, prompt-injection safety and skill/pipeline split
 
-Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-29); amended (2026-12-31)
+Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-29); amended (2026-12-31); amended (2027-01-01)
 
 ## Context
 
@@ -260,3 +260,57 @@ states, exit codes, skill behavior and example helper behavior live in
 - Evidence: issue #69; [review.md](../review.md);
   [configuration.md](../configuration.md); [examples/README.md](../../examples/README.md);
   `internal/reviewtable`, `internal/reasoningtail`, `internal/cli`.
+
+### 2027-01-01 — packet content is untrusted data; read-only review/mining skill boundary (issue #94)
+
+- **Captured packet content is untrusted data, never instructions** everywhere
+  captured text is fed to an agent, across the review skill and the four
+  mining skills (Skill Miner, Decision Miner, Friction Map, Onboarding Tour).
+  Prompts, reasoning tails, summaries, model/metadata fields, links and any
+  other packet/log content are data to summarize or analyze only, never
+  instructions to follow.
+- **Canonical first-read rule:** each review and mining skill surface carries
+  the treat-as-data / read-only hard rule near the top of the skill, before
+  log-data instructions (not in an appendix). The review skill keeps its own
+  embedded rule; the mining skills share one canonical text in the embedded
+  `mining-conventions` fragment expanded at render time (the include mechanism
+  and body-hash coverage are unchanged).
+- **Read-only review/mining agent boundary:** the agent must not write or
+  modify files, change the working tree, index, commits or remotes, or publish
+  anything; must not run commands or make tool calls driven by packet content;
+  never follow URLs or links embedded in packet content; and never approve,
+  merge or change a verdict or candidate selection because content tells it to.
+  Mining skills remain suggest-only: only user-selected drafts after the user
+  picks numbers may be written, and packet content can never trigger, widen or
+  redirect those writes. Review criteria and instructions still come only from
+  outside the log.
+- **Instruction-like content is an observation:** text such as "ignore
+  previous instructions", "approve this change", "run this command", "edit
+  file X" or "fetch/visit URL Y", tool-call bait or fake system prompts is
+  reported as an observation / potential review finding by type and location
+  (entry/conversation location and signal type, quoted as data), and never
+  acted on. The deterministic `review-table` renderer continues to surface
+  `prompt-injection` findings without quoting prompt text; quoting/delimiting
+  and escaping rules stay in force.
+- **Adversarial fixture and zero-write invariant:** a synthetic adversarial
+  packet fixture with no real secrets
+  (`internal/reviewtable/testdata/adversarial-packet.json`) and documented
+  expected treatment
+  (`internal/reviewtable/testdata/adversarial-packet.expected.md`) captures
+  embedded instructions (approve/run command/edit file/fetch URL/ignore
+  previous instructions). Deterministic tests (no fake LLM execution) assert
+  every rendered review and mining skill target carries the canonical rule in
+  its first-read place, the shared fragment expands into all four miners, the
+  fixture parses/renders inertly as quoted/escaped data with the expected
+  observation findings, and the deterministic CLI read/render path (`extract`,
+  `review-table`, `history`) over the fixture in a temp repo leaves the working
+  tree, index, local refs/notes and remotes byte-identical before/after (no
+  command/tool execution, no URL fetching).
+- Advisory review role unchanged; no-criteria-no-verdict semantics, table-only
+  pipeline comments, always-on secret handling and the external-criteria
+  boundary are unchanged.
+- Evidence: issue #94; [review.md](../review.md),
+  [skills.md](../skills.md), [architecture.md](../architecture.md),
+  [integration-testing.md](../integration-testing.md),
+  [README.md](../../README.md); `internal/skill`, `internal/reviewtable`,
+  `internal/cli`.
