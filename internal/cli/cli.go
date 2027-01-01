@@ -462,14 +462,19 @@ refs/notes/promptpacket:refs/notes/promptpacket (never --force, never a +
 refspec, never delete). It never overwrites remote notes: if the remote notes
 ref is ahead of or diverged from this clone the non-force push fails non-zero
 with a value-free error and recovery hint, and the remote stays unchanged.
-When there are no local notes or no pending notes, --push is a safe success
-no-op. --dry-run cannot be combined with --push.
+When the preview status is no-notes, no-local-notes or synced, --push is a
+safe success no-op (no push needed). remote-ahead and diverged report
+pending=false but still attempt the non-force push and fail non-zero with the
+remote unchanged. --dry-run cannot be combined with --push.
 
 Preview reports honestly when the remote has notes not in this clone:
 status remote-ahead or diverged (never claiming local is a superset; full
 reconciliation is separate future work). Pending previews are deterministic
 and bounded: target commit SHAs with note size (bytes) and parsed entry count,
-listed up to 20 notes/commits with remainder counts.
+listed up to 20 notes/commits with remainder counts. Entry-count parsing reads
+at most 64 KiB per note blob; larger notes report bytes with
+entriesTruncated=true. Networked git commands use internal timeouts
+(ls-remote 30s, push 2m).
 
 Statuses: no-notes | no-local-notes | synced | pending | published |
 remote-ahead | diverged | failed.
@@ -480,8 +485,8 @@ omitted on success), remote, notesRef, dryRun, status, localRefPresent,
 remoteRefPresent, localOid?, remoteOid? (state before any push),
 pending, pendingCommitCount, pendingCommits (bounded),
 pendingCommitsRemainder, pendingNoteCount, pendingNotes (bounded; entries
-carry action added|updated|deleted, commit, shortCommit, bytes, entries),
-pendingNotesRemainder, pushed. It never includes prompt text, note bodies,
+carry action added|updated|deleted, commit, shortCommit, bytes, entries and
+optional entriesTruncated), pendingNotesRemainder, pushed. It never includes prompt text, note bodies,
 secrets, remote URLs or raw git output.
 
 --remote must be a configured git remote name (no whitespace or leading dash;

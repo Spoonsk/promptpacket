@@ -328,7 +328,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 			// skips any installed pre-push hook (which performs no remote
 			// writes anyway) and the shared non-force push never forces or
 			// deletes. The obsolete pre-push recursion guard env is not used.
-			if err := publish.PushNotesRef(opts.Repo, remote); err != nil {
+			if err := publish.PushNotesRef(ctx, opts.Repo, remote); err != nil {
 				// Value-free: never echo the remote argument (it can be a URL
 				// containing credentials) or git's Args/stderr.
 				return res, fmt.Errorf("could not push %s to the selected remote: %v", logschema.NoteRef, err)

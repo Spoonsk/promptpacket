@@ -154,15 +154,23 @@ promptpacket publish --push --remote origin  # explicit remote name
   commit SHAs with note blob size (bytes) and parsed entry count, up to 20
   notes/commits per list with remainder counts (`pendingNotesRemainder`,
   `pendingCommitsRemainder`); note bodies and prompt text are never included.
+  Entry-count parsing reads at most 64 KiB per note blob; a larger note reports
+  its size with `entriesTruncated: true` and `entries: 0` instead of loading
+  the full body.
+- **Network timeouts:** the read-only `ls-remote` preview query is bounded to
+  30s and the explicit `--push` to 2m; a timeout fails value-free instead of
+  blocking indefinitely.
 - **`--push` is explicit and non-force.** It runs
   `git push --no-verify <remote> refs/notes/promptpacket:refs/notes/promptpacket`
   with `GIT_TERMINAL_PROMPT=0`: never `--force`, never a `+` refspec, never
   delete. If the remote notes ref is ahead of or diverged from this clone the
   non-force push fails; the command exits non-zero with a value-free error and
   a clear recovery hint (and never presents a failed/partial publication as
-  success) while the remote stays unchanged. With no local notes or no pending
-  notes, `--push` is a safe success no-op. `--push` cannot be combined with
-  `--dry-run`.
+  success) while the remote stays unchanged. When the preview `status` is
+  `no-notes`, `no-local-notes` or `synced`, `--push` is a safe success no-op
+  (no push needed); `remote-ahead` and `diverged` report `pending: false` but
+  still attempt the non-force push and fail non-zero with the remote unchanged.
+  `--push` cannot be combined with `--dry-run`.
 - **Statuses:** `no-notes` (neither local nor remote ref exists),
   `no-local-notes` (remote has notes, local clone has none), `synced` (local
   and remote OIDs match), `pending` (publishable local notes), `published`
@@ -176,7 +184,8 @@ promptpacket publish --push --remote origin  # explicit remote name
   before any push), `pending`, `pendingCommitCount`, `pendingCommits` (bounded),
   `pendingCommitsRemainder`, `pendingNoteCount`, `pendingNotes` (bounded;
   each entry carries `action` `added`/`updated`/`deleted`, `commit`,
-  `shortCommit`, `bytes`, `entries`), `pendingNotesRemainder`, `pushed`. Never
+  `shortCommit`, `bytes`, `entries` and optional `entriesTruncated`),
+  `pendingNotesRemainder`, `pushed`. Never
   prompt text, note bodies, secrets, remote URLs or raw git output.
 - **Exit codes:** 0 success (preview, published or safe no-op), 1
   repository/remote/git failure (unconfigured remote, `ls-remote` failure,

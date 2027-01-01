@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Spoonsk/promptpacket/internal/gitutil"
 	"github.com/Spoonsk/promptpacket/internal/logschema"
@@ -25,6 +26,17 @@ const SchemaVersion = "promptpacket-publish/0.1"
 const (
 	MaxPreviewCommits = 20
 	MaxPreviewNotes   = 20
+	// MaxPreviewNoteBytes bounds how much of any single pending note blob is
+	// read to compute its entry count; larger notes report their size with
+	// entriesTruncated=true instead of reading the full body into memory.
+	MaxPreviewNoteBytes = 64 * 1024
+)
+
+// Internal timeouts bound the networked git commands used by preview and
+// --push so a hung remote/helper cannot block forever.
+const (
+	RemoteQueryTimeout = 30 * time.Second
+	PushTimeout        = 2 * time.Minute
 )
 
 // Options controls one preview or publication run.
@@ -37,11 +49,12 @@ type Options struct {
 // NotePreview is one pending note in the bounded preview. It carries no prompt
 // text: only the target commit SHA, note blob size and parsed entry count.
 type NotePreview struct {
-	Action      string `json:"action"`
-	Commit      string `json:"commit"`
-	ShortCommit string `json:"shortCommit"`
-	Bytes       int    `json:"bytes"`
-	Entries     int    `json:"entries"`
+	Action           string `json:"action"`
+	Commit           string `json:"commit"`
+	ShortCommit      string `json:"shortCommit"`
+	Bytes            int    `json:"bytes"`
+	Entries          int    `json:"entries"`
+	EntriesTruncated bool   `json:"entriesTruncated,omitempty"`
 }
 
 // Result is the value-free result of a preview or publication run.
@@ -66,14 +79,29 @@ type Result struct {
 
 // PushNotesRef performs the explicit non-force notes-ref publication push.
 // It never forces, never uses a + refspec, never deletes and never echoes the
-// remote argument or raw git output (value-free error category only).
-func PushNotesRef(r gitutil.Repo, remote string) error {
-	_, _, err := r.RunWithEnv(
+// remote argument or raw git output (value-free error category only). The push
+// is bounded by PushTimeout so a hung network/helper fails rather than blocking
+// forever.
+func PushNotesRef(ctx context.Context, r gitutil.Repo, remote string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	pushCtx, cancel := context.WithTimeout(ctx, PushTimeout)
+	defer cancel()
+	_, _, err := r.RunWithEnvContext(
+		pushCtx,
 		[]string{"GIT_TERMINAL_PROMPT=0"},
 		"push", "--no-verify", remote, logschema.NoteRef+":"+logschema.NoteRef,
 	)
 	if err != nil {
-		return fmt.Errorf("git push failed (exit code %d)", gitutil.ExitCode(err))
+		switch {
+		case errors.Is(pushCtx.Err(), context.DeadlineExceeded):
+			return fmt.Errorf("git push timed out after %s", PushTimeout)
+		case ctx.Err() != nil:
+			return errors.New("git push canceled")
+		default:
+			return fmt.Errorf("git push failed (exit code %d)", gitutil.ExitCode(err))
+		}
 	}
 	return nil
 }
@@ -108,15 +136,26 @@ func remoteConfigured(ctx context.Context, r gitutil.Repo, remote string) (bool,
 	return false, nil
 }
 
-// readRemoteNotesRef reads the remote notes ref with a read-only ls-remote.
-// It never writes to the remote and never fetches into or over local refs.
-func readRemoteNotesRef(r gitutil.Repo, remote string) (oid string, present bool, err error) {
-	stdout, _, runErr := r.RunWithEnv(
+// readRemoteNotesRef reads the remote notes ref with a read-only ls-remote
+// bounded by RemoteQueryTimeout. It never writes to the remote and never
+// fetches into or over local refs.
+func readRemoteNotesRef(ctx context.Context, r gitutil.Repo, remote string) (oid string, present bool, err error) {
+	queryCtx, cancel := context.WithTimeout(ctx, RemoteQueryTimeout)
+	defer cancel()
+	stdout, _, runErr := r.RunWithEnvContext(
+		queryCtx,
 		[]string{"GIT_TERMINAL_PROMPT=0"},
 		"ls-remote", "--refs", remote, logschema.NoteRef,
 	)
 	if runErr != nil {
-		return "", false, fmt.Errorf("could not read %s state from the selected remote: git ls-remote failed (exit code %d)", logschema.NoteRef, gitutil.ExitCode(runErr))
+		switch {
+		case errors.Is(queryCtx.Err(), context.DeadlineExceeded):
+			return "", false, fmt.Errorf("could not read %s state from the selected remote: git ls-remote timed out after %s", logschema.NoteRef, RemoteQueryTimeout)
+		case ctx.Err() != nil:
+			return "", false, errors.New("could not read remote notes ref state: git ls-remote canceled")
+		default:
+			return "", false, fmt.Errorf("could not read %s state from the selected remote: git ls-remote failed (exit code %d)", logschema.NoteRef, gitutil.ExitCode(runErr))
+		}
 	}
 	for _, line := range strings.Split(strings.ReplaceAll(string(stdout), "\r\n", "\n"), "\n") {
 		fields := strings.Fields(line)
@@ -293,7 +332,14 @@ func previewNotes(ctx context.Context, r gitutil.Repo, candidates []noteCandidat
 				return nil, total, 0, serr
 			}
 			np.Bytes = size
-			np.Entries = blobEntryCount(ctx, r, c.blob)
+			if size > MaxPreviewNoteBytes {
+				// Bounded preview: never read an arbitrarily large note blob
+				// into memory just to count entries; report the size and mark
+				// the entry count truncated.
+				np.EntriesTruncated = true
+			} else {
+				np.Entries = blobEntryCount(ctx, r, c.blob)
+			}
 		}
 		listed = append(listed, np)
 	}
@@ -346,7 +392,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		res.LocalRefPresent = true
 		res.LocalOID = oid
 	}
-	remoteOID, remotePresent, err := readRemoteNotesRef(opts.Repo, remote)
+	remoteOID, remotePresent, err := readRemoteNotesRef(ctx, opts.Repo, remote)
 	if err != nil {
 		return res, err
 	}
@@ -429,7 +475,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		// Safe success no-op: nothing to publish, no remote write.
 		return res, nil
 	case "pending", "remote-ahead", "diverged":
-		if err := PushNotesRef(opts.Repo, remote); err != nil {
+		if err := PushNotesRef(ctx, opts.Repo, remote); err != nil {
 			res.Status = "failed"
 			res.Pending = false
 			return res, fmt.Errorf("could not publish %s to the selected remote: %v; the push was non-force (never forced, never deleted); fetch/integrate remote notes and retry `promptpacket publish --push`", logschema.NoteRef, err)

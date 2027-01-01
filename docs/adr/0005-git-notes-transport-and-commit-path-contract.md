@@ -295,15 +295,20 @@ settings. Issue #31 decided retention (ADR 0010).
   `refs/notes/promptpacket` mutation and no worktree/index change, determines
   remote state read-only (`git ls-remote <remote> refs/notes/promptpacket`), and
   reports pending notes deterministically and bounded (target commit SHAs,
-  note size bytes, parsed entry count, remainder count; value-free, never note
-  bodies or remote URLs). It reports remote-ahead/diverged states honestly and
-  never claims local is a superset; full reconciliation is future work.
+  note size bytes, parsed entry count bounded to 64 KiB read per note blob,
+  remainder count; value-free, never note bodies or remote URLs). Network
+  commands are bounded by internal timeouts (`ls-remote` 30s, push 2m). It
+  reports remote-ahead/diverged states honestly and never claims local is a
+  superset; full reconciliation is future work.
 - **`promptpacket publish --push`** (and explicit `promptpacket backfill
   --push`, which shares the same non-force push helper) performs the explicit,
   user-initiated, **non-force** push of `refs/notes/promptpacket` to a configured
   remote: never `--force`, never a `+` refspec, never delete. Failures exit
   non-zero with value-free diagnostics and a clear recovery hint and never
-  present as success; no pending notes is a safe success no-op. `backfill --push`
+  present as success; when the preview status is `no-notes`, `no-local-notes`
+  or `synced`, `--push` is a safe success no-op, while `remote-ahead` and
+  `diverged` (which report `pending: false`) still attempt the non-force push and
+  fail non-zero with the remote unchanged. `backfill --push`
   does not depend on the pre-push hook.
 - **Commit-path contract:** commit hooks stay network-free; `pre-push` is also
   offline (no network call, no remote writes) and is not a commit-path hook.

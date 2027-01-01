@@ -72,6 +72,18 @@ func TestPreviewNotesBoundedAndSorted(t *testing.T) {
 	}
 }
 
+func TestNetworkedCommandsHonorCanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	repo := gitutil.Repo{Root: t.TempDir()}
+	if _, _, err := readRemoteNotesRef(ctx, repo, "origin"); err == nil || !strings.Contains(err.Error(), "canceled") {
+		t.Errorf("readRemoteNotesRef with canceled context = %v, want value-free canceled error", err)
+	}
+	if err := PushNotesRef(ctx, repo, "origin"); err == nil || !strings.Contains(err.Error(), "canceled") {
+		t.Errorf("PushNotesRef with canceled context = %v, want value-free canceled error", err)
+	}
+}
+
 func TestTreeParsersIgnoreNonNotePaths(t *testing.T) {
 	const a = "1111111111111111111111111111111111111111"
 	const b = "2222222222222222222222222222222222222222"

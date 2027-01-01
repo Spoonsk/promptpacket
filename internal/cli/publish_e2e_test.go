@@ -8,14 +8,16 @@ import (
 	"testing"
 
 	"github.com/Spoonsk/promptpacket/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/publish"
 )
 
 type publishNoteJSON struct {
-	Action      string `json:"action"`
-	Commit      string `json:"commit"`
-	ShortCommit string `json:"shortCommit"`
-	Bytes       int    `json:"bytes"`
-	Entries     int    `json:"entries"`
+	Action           string `json:"action"`
+	Commit           string `json:"commit"`
+	ShortCommit      string `json:"shortCommit"`
+	Bytes            int    `json:"bytes"`
+	Entries          int    `json:"entries"`
+	EntriesTruncated bool   `json:"entriesTruncated"`
 }
 
 type publishJSONReport struct {
@@ -93,6 +95,51 @@ func repoNotesExists(t *testing.T, r *testRepo) bool {
 	return r.gitRes("show-ref", "--verify", "--quiet", logschema.NoteRef).code == 0
 }
 
+// addChainedPrePushMarker installs a pre-existing user pre-push hook that
+// appends to marker before `init` runs. init preserves it as
+// pre-push.pre-promptpacket and chains it from the managed shim, so the marker
+// proves the installed pre-push hook actually fired.
+func addChainedPrePushMarker(t *testing.T, r *testRepo, marker string) {
+	t.Helper()
+	hooksDir := r.hooksDir()
+	if err := os.MkdirAll(hooksDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hookPath := filepath.Join(hooksDir, "pre-push")
+	script := "#!/bin/sh\necho ran >> \"" + marker + "\"\n"
+	if err := os.WriteFile(hookPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(hookPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func markerLines(t *testing.T, marker string) int {
+	t.Helper()
+	data, err := os.ReadFile(marker)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0
+		}
+		t.Fatal(err)
+	}
+	n := 0
+	for _, line := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
+		if strings.TrimSpace(line) != "" {
+			n++
+		}
+	}
+	return n
+}
+
+func removeMarker(t *testing.T, marker string) {
+	t.Helper()
+	if err := os.Remove(marker); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+}
+
 // TestE2EPushDryRunLeavesRemoteRefsUnchanged covers issue #92 acceptance 1:
 // with init-managed hooks installed and a local noted commit, `git push
 // --dry-run` (no guard env) leaves every remote ref byte-identical, and the
@@ -101,13 +148,22 @@ func TestE2EPushDryRunLeavesRemoteRefsUnchanged(t *testing.T) {
 	env := newE2EEnv(t)
 	r := newTestRepo(t, env)
 	bare := r.addBareRemote("origin")
+	marker := filepath.ToSlash(filepath.Join(t.TempDir(), "dry-run-pre-push-ran.txt"))
+	addChainedPrePushMarker(t, r, marker)
 	r.initWired()
+	if _, err := os.Stat(filepath.Join(r.hooksDir(), "pre-push.pre-promptpacket")); err != nil {
+		t.Fatalf("existing user pre-push hook was not preserved as pre-push.pre-promptpacket: %v", err)
+	}
 
 	r.commit("Base without prompts", map[string]string{"base.txt": "base\n"})
 	basePush := r.gitRes("push", "-u", "-q", "origin", "main")
 	if basePush.code != 0 {
 		t.Fatalf("base push failed (code %d): %s", basePush.code, basePush.stderr)
 	}
+	if markerLines(t, marker) == 0 {
+		t.Fatalf("chained user pre-push hook did not fire on base push (managed shim not running the chain)")
+	}
+	removeMarker(t, marker)
 	r.writePending(e2eEntry("dry1", "opencode", "ses_dry", 1, "Dry-run prompt", "GPT-4o", "", "gpt-4o"))
 	noted := r.commit("Noted commit", map[string]string{"noted.txt": "noted\n"})
 	if _, ok := r.note(noted); !ok {
@@ -129,6 +185,9 @@ func TestE2EPushDryRunLeavesRemoteRefsUnchanged(t *testing.T) {
 	if strings.Contains(dry.stderr, "promptpacket: warning") {
 		t.Errorf("pre-push hook warned on dry-run push:\n%s", dry.stderr)
 	}
+	if markerLines(t, marker) == 0 {
+		t.Errorf("installed pre-push hook did not actually fire on git push --dry-run (chained user hook marker absent)")
+	}
 	after := remoteRefsSnapshot(t, env, bare)
 	if after != before {
 		t.Errorf("git push --dry-run changed remote refs:\nbefore:\n%s\nafter:\n%s", before, after)
@@ -149,13 +208,22 @@ func TestE2ERejectedAndNormalPushLeaveRemoteNotesUnchanged(t *testing.T) {
 	env := newE2EEnv(t)
 	r := newTestRepo(t, env)
 	bare := r.addBareRemote("origin")
+	marker := filepath.ToSlash(filepath.Join(t.TempDir(), "rejected-pre-push-ran.txt"))
+	addChainedPrePushMarker(t, r, marker)
 	r.initWired()
+	if _, err := os.Stat(filepath.Join(r.hooksDir(), "pre-push.pre-promptpacket")); err != nil {
+		t.Fatalf("existing user pre-push hook was not preserved as pre-push.pre-promptpacket: %v", err)
+	}
 
 	r.commit("Base without prompts", map[string]string{"base.txt": "base\n"})
 	basePush := r.gitRes("push", "-u", "-q", "origin", "main")
 	if basePush.code != 0 {
 		t.Fatalf("base push failed (code %d): %s", basePush.code, basePush.stderr)
 	}
+	if markerLines(t, marker) == 0 {
+		t.Fatalf("chained user pre-push hook did not fire on base push (managed shim not running the chain)")
+	}
+	removeMarker(t, marker)
 	r.writePending(e2eEntry("rej1", "opencode", "ses_rejected", 1, "Rejected push prompt", "GPT-4o", "", "gpt-4o"))
 	noted := r.commit("Noted commit", map[string]string{"noted.txt": "noted\n"})
 	if _, ok := r.note(noted); !ok {
@@ -177,6 +245,10 @@ func TestE2ERejectedAndNormalPushLeaveRemoteNotesUnchanged(t *testing.T) {
 	if rejected.code == 0 {
 		t.Fatalf("push was not rejected by the pre-receive hook")
 	}
+	if markerLines(t, marker) == 0 {
+		t.Errorf("installed pre-push hook did not actually fire on the rejected push (chained user hook marker absent)")
+	}
+	removeMarker(t, marker)
 	after := remoteRefsSnapshot(t, env, bare)
 	if after != before {
 		t.Errorf("rejected push changed remote refs:\nbefore:\n%s\nafter:\n%s", before, after)
@@ -191,6 +263,9 @@ func TestE2ERejectedAndNormalPushLeaveRemoteNotesUnchanged(t *testing.T) {
 	normal := r.gitRes("push", "origin", "main")
 	if normal.code != 0 {
 		t.Fatalf("normal push failed after removing reject hook (code %d): %s", normal.code, normal.stderr)
+	}
+	if markerLines(t, marker) == 0 {
+		t.Errorf("installed pre-push hook did not actually fire on the normal push (chained user hook marker absent)")
 	}
 	if remoteRefExists(t, env, bare, logschema.NoteRef) {
 		t.Errorf("normal branch push implicitly published remote notes ref")
@@ -304,7 +379,7 @@ func TestE2EPublishPreviewNoWritesAndStates(t *testing.T) {
 		t.Fatalf("publish pendingNoteCount/notes = %d/%+v rem=%d", rep.PendingNoteCount, rep.PendingNotes, rep.PendingNotesRemainder)
 	}
 	n := rep.PendingNotes[0]
-	if n.Action != "added" || n.Commit != noted || n.ShortCommit != noted[:7] || n.Bytes <= 0 || n.Entries != 1 {
+	if n.Action != "added" || n.Commit != noted || n.ShortCommit != noted[:7] || n.Bytes <= 0 || n.Entries != 1 || n.EntriesTruncated {
 		t.Errorf("publish pending note preview = %+v", n)
 	}
 	if rep.PendingCommitCount != 1 || len(rep.PendingCommits) != 1 || rep.PendingCommitsRemainder != 0 {
@@ -551,6 +626,179 @@ func TestE2EPublishPushAndNonForceDivergedFailure(t *testing.T) {
 			t.Errorf("failed diverged publish changed remote note content: %q", note)
 		}
 	})
+}
+
+// TestE2EPublishPreviewBoundsLargeNoteBlob verifies the per-note preview read
+// bound: a pending note larger than publish.MaxPreviewNoteBytes reports its
+// size with entriesTruncated=true instead of reading the whole body into memory.
+func TestE2EPublishPreviewBoundsLargeNoteBlob(t *testing.T) {
+	env := newE2EEnv(t)
+	r := newTestRepo(t, env)
+	bare := r.addBareRemote("origin")
+	r.initWired()
+	r.commit("Base without prompts", map[string]string{"base.txt": "base\n"})
+	if res := r.gitRes("push", "-u", "-q", "origin", "main"); res.code != 0 {
+		t.Fatalf("base push failed: %s", res.stderr)
+	}
+	big := r.commit("Commit with oversized note", map[string]string{"big.txt": "big\n"})
+	body := `{"entries":[{"pad":"` + strings.Repeat("x", publish.MaxPreviewNoteBytes+128) + `"}]}` + "\n"
+	if len(body) <= publish.MaxPreviewNoteBytes {
+		t.Fatalf("test setup body len %d does not exceed bound %d", len(body), publish.MaxPreviewNoteBytes)
+	}
+	add := r.gitResEnv(nil, []byte(body), "notes", "--ref="+logschema.NoteRef, "add", "-f", "-F", "-", big)
+	if add.code != 0 {
+		t.Fatalf("adding oversized note failed (code %d): %s", add.code, add.stderr)
+	}
+	remoteBefore := remoteRefsSnapshot(t, env, bare)
+	localBefore := repoNotesOID(t, r)
+
+	prevRes := r.cli("publish", "--json")
+	if prevRes.code != 0 {
+		t.Fatalf("publish preview failed (code %d): %s", prevRes.code, prevRes.stderr)
+	}
+	rep := parsePublishJSON(t, prevRes.stdout)
+	if rep.Status != "pending" || !rep.Pending || rep.PendingNoteCount != 1 || len(rep.PendingNotes) != 1 {
+		t.Fatalf("oversized-note preview report = %+v", rep)
+	}
+	n := rep.PendingNotes[0]
+	if n.Commit != big || n.Bytes != len(body) || n.Entries != 0 || !n.EntriesTruncated {
+		t.Errorf("oversized pending note preview = %+v, want commit %s bytes %d entries 0 truncated true", n, big, len(body))
+	}
+	if got := remoteRefsSnapshot(t, env, bare); got != remoteBefore {
+		t.Errorf("oversized-note preview changed remote refs")
+	}
+	if got := repoNotesOID(t, r); got != localBefore {
+		t.Errorf("oversized-note preview changed local notes ref")
+	}
+}
+
+// TestE2EPublishRemoteAheadPreviewAndPushFailure covers the remote-ahead state:
+// a clone whose local notes ref is an ancestor of the remote notes ref previews
+// remote-ahead honestly (pending false, not synced) and --push rejects the
+// non-force update non-zero with every remote ref unchanged.
+func TestE2EPublishRemoteAheadPreviewAndPushFailure(t *testing.T) {
+	env := newE2EEnv(t)
+	r := newTestRepo(t, env)
+	bare := r.addBareRemote("origin")
+	r.initWired()
+	r.commit("Base without prompts", map[string]string{"base.txt": "base\n"})
+	if res := r.gitRes("push", "-u", "-q", "origin", "main"); res.code != 0 {
+		t.Fatalf("base push failed: %s", res.stderr)
+	}
+	r.writePending(e2eEntry("ahead1", "opencode", "ses_ahead1", 1, "Ahead first prompt", "GPT-4o", "", "gpt-4o"))
+	first := r.commit("First noted commit", map[string]string{"first.txt": "one\n"})
+	if _, ok := r.note(first); !ok {
+		t.Fatalf("local note missing on %s", first)
+	}
+	if res := r.gitRes("push", "-q", "origin", "main"); res.code != 0 {
+		t.Fatalf("branch push failed: %s", res.stderr)
+	}
+	pub1 := r.cli("publish", "--push", "--json")
+	if pub1.code != 0 {
+		t.Fatalf("first publish --push failed (code %d): %s", pub1.code, pub1.stderr)
+	}
+	behindOID := repoNotesOID(t, r)
+	if got := remoteRevParse(t, env, bare, logschema.NoteRef); got != behindOID {
+		t.Fatalf("remote notes ref after first publish = %s, want %s", got, behindOID)
+	}
+
+	// A second clone that fetched the notes ref at behindOID stays behind when
+	// the origin repo publishes a newer notes commit.
+	behindDir := filepath.Join(t.TempDir(), "behind")
+	clone := runCmdE2E(t, "git", filepath.Dir(behindDir), env, nil, "clone", "-q", filepath.ToSlash(bare), behindDir)
+	if clone.code != 0 {
+		t.Fatalf("clone failed: %s", clone.stderr)
+	}
+	behind := &testRepo{t: t, dir: behindDir, env: env}
+	behind.git("config", "user.name", "Test User")
+	behind.git("config", "user.email", "test@example.com")
+	behind.git("config", "--add", "remote.origin.fetch", "+refs/notes/promptpacket:refs/notes/promptpacket")
+	behind.git("fetch", "-q", "origin")
+	if got := repoNotesOID(t, behind); got != behindOID {
+		t.Fatalf("behind clone notes OID = %s, want %s", got, behindOID)
+	}
+
+	r.writePending(e2eEntry("ahead2", "opencode", "ses_ahead2", 1, "Ahead second prompt", "GPT-4o", "", "gpt-4o"))
+	second := r.commit("Second noted commit", map[string]string{"second.txt": "two\n"})
+	if _, ok := r.note(second); !ok {
+		t.Fatalf("local note missing on %s", second)
+	}
+	pub2 := r.cli("publish", "--push", "--json")
+	if pub2.code != 0 {
+		t.Fatalf("second publish --push failed (code %d): %s", pub2.code, pub2.stderr)
+	}
+	aheadOID := remoteRevParse(t, env, bare, logschema.NoteRef)
+	if aheadOID == behindOID {
+		t.Fatalf("remote notes ref did not advance (still %s)", aheadOID)
+	}
+	// Fetch the newer remote notes commit into a temporary test ref so its
+	// object exists locally while this clone's local notes ref stays behind
+	// (the state needed for the remote-ahead ancestry classification).
+	behind.git("fetch", "-q", filepath.ToSlash(bare), "+"+logschema.NoteRef+":refs/promptpacket/test-remote-state")
+	if got := repoNotesOID(t, behind); got != behindOID {
+		t.Fatalf("behind clone notes ref changed during temp fetch: %s, want %s", got, behindOID)
+	}
+	remoteBefore := remoteRefsSnapshot(t, env, bare)
+	behindLocalBefore := repoNotesOID(t, behind)
+	behindStatusBefore := behind.git("status", "--porcelain")
+
+	plain := behind.cli("publish")
+	if plain.code != 0 || !strings.Contains(plain.stdout, "Status: remote-ahead") || !strings.Contains(plain.stdout, "non-force publish cannot overwrite") {
+		t.Errorf("publish plain remote-ahead = code %d stdout %q stderr %q", plain.code, plain.stdout, plain.stderr)
+	}
+	prevRes := behind.cli("publish", "--json")
+	if prevRes.code != 0 {
+		t.Fatalf("remote-ahead preview failed (code %d): %s", prevRes.code, prevRes.stderr)
+	}
+	prev := parsePublishJSON(t, prevRes.stdout)
+	if !prev.OK || prev.ExitCode != 0 || prev.Status != "remote-ahead" || prev.Pending || prev.Pushed ||
+		prev.PendingNoteCount != 0 || len(prev.PendingNotes) != 0 || prev.PendingCommitCount != 0 ||
+		!prev.LocalRefPresent || !prev.RemoteRefPresent || prev.LocalOID != behindOID || prev.RemoteOID != aheadOID || !prev.DryRun {
+		t.Errorf("remote-ahead preview report = %+v", prev)
+	}
+	if got := remoteRefsSnapshot(t, env, bare); got != remoteBefore {
+		t.Errorf("remote-ahead preview changed remote refs:\nbefore:\n%s\nafter:\n%s", remoteBefore, got)
+	}
+	if got := repoNotesOID(t, behind); got != behindLocalBefore {
+		t.Errorf("remote-ahead preview changed behind clone notes ref from %s to %s", behindLocalBefore, got)
+	}
+	if got := behind.git("status", "--porcelain"); got != behindStatusBefore {
+		t.Errorf("remote-ahead preview changed behind clone worktree status")
+	}
+
+	failRes := behind.cli("publish", "--push", "--json")
+	if failRes.code == 0 {
+		t.Fatalf("remote-ahead non-force publish unexpectedly succeeded: %s", failRes.stdout)
+	}
+	if failRes.code != 1 {
+		t.Errorf("remote-ahead non-force publish exit code = %d, want 1", failRes.code)
+	}
+	report := parsePublishJSON(t, failRes.stdout)
+	if report.OK || report.ExitCode != 1 || report.Status != "failed" || report.Pushed || report.Pending || report.Error == "" {
+		t.Errorf("remote-ahead failure JSON report = %+v", report)
+	}
+	for _, want := range []string{"non-force", "never forced", "promptpacket publish --push"} {
+		if !strings.Contains(report.Error, want) {
+			t.Errorf("remote-ahead failure JSON error missing %q: %q", want, report.Error)
+		}
+		if !strings.Contains(failRes.stderr, want) {
+			t.Errorf("remote-ahead failure stderr missing %q:\n%s", want, failRes.stderr)
+		}
+	}
+	for _, forbidden := range []string{filepath.ToSlash(bare), "https://", "sk-PUBLISH"} {
+		if strings.Contains(report.Error, forbidden) || strings.Contains(failRes.stderr, forbidden) {
+			t.Errorf("remote-ahead failure output leaked %q: json=%q stderr=%q", forbidden, report.Error, failRes.stderr)
+		}
+	}
+	if got := remoteRefsSnapshot(t, env, bare); got != remoteBefore {
+		t.Errorf("failed remote-ahead publish changed remote refs:\nbefore:\n%s\nafter:\n%s", remoteBefore, got)
+	}
+	if got := remoteRevParse(t, env, bare, logschema.NoteRef); got != aheadOID {
+		t.Errorf("failed remote-ahead publish changed remote notes ref from %s to %s", aheadOID, got)
+	}
+	if got := repoNotesOID(t, behind); got != behindLocalBefore {
+		t.Errorf("failed remote-ahead publish changed behind clone notes ref from %s to %s", behindLocalBefore, got)
+	}
 }
 
 // TestE2ELegacyPrePushShimAndExplicitBackfillPush covers acceptance 5: an
