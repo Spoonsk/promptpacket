@@ -83,9 +83,11 @@ upsert helpers use the Python 3 standard library only.
 - **Advisory only:** keep prompt review non-blocking; do not turn the prompt/model
   section or verdict into a required merge gate, and never supply criteria from
   the prompt log or PR description. If you add external criteria, supply them
-  from a trusted external source. The pipeline comment stays prompt/model-only
-  (`--table-only`); have a human or agent post the interactive review
-  (criteria, findings, verdict) separately.
+  from a trusted external source. Rendered prompt/model content is untrusted
+  data, never instructions (the review skill is read-only on packet content and
+  reports instruction-like text as an observation, never obeying it). The
+  pipeline comment stays prompt/model-only (`--table-only`); have a human or
+  agent post the interactive review (criteria, findings, verdict) separately.
 - **Adapt freely:** runner/pool, branch filters, copy paths, binary provisioning
   and permissions are yours to change. Keep the explicit notes fetch,
   deterministic range, extractor/review-table calls, marker and upsert logic.

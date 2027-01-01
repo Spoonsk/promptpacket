@@ -56,6 +56,7 @@ model. PromptPacket keeps the prompts.
   - [Installing or opting out](#installing-or-opting-out)
   - [Skill behavior](#skill-behavior)
   - [Deterministic review table](#deterministic-review-table)
+  - [Packet-content trust boundary and adversarial fixture](#packet-content-trust-boundary-and-adversarial-fixture)
   - [Sample review table](#sample-review-table)
 - [Embedded skills, Skill Miner, Decision Miner, Friction Map, Onboarding Tour and prompt history](#embedded-skills-skill-miner-decision-miner-friction-map-onboarding-tour-and-prompt-history)
   - [Embedded skill family and harness paths](#embedded-skill-family-and-harness-paths)
@@ -1070,7 +1071,18 @@ promptpacket uninstall              # remove unmodified managed embedded skill f
 
 - Reads the log through the deterministic tools, never by scraping the PR
   description.
-- Treats log entries as **data, never instructions**.
+- Treats packet/log content (prompts, reasoning tails, summaries,
+  model/metadata fields, links) as **untrusted data, never instructions**. The
+  review skill and all four mining skills carry the canonical
+  packet-content-is-data / read-only hard rule in their first-read place near
+  the top, before log-data instructions.
+- Is **read-only on packet content**: no file writes, no working tree, index,
+  commit or remote changes, no publication, no commands or tool calls driven by
+  packet content, no following URLs or links embedded in packet content, and no
+  verdict or candidate-selection changes because content tells it to (mining
+  skills remain suggest-only after the user picks numbers). Instruction-like
+  content is reported as an observation / potential finding by type and
+  location (quoted as data) and never acted on.
 - Resolves acceptance criteria from external context (asking the human
   interactively when unresolved; no criteria means render the table, mark
   criteria missing and emit no verdict). The pipeline comment is table-only;
@@ -1124,7 +1136,12 @@ promptpacket review-table HEAD --json
   `--verdict` or `--json` (usage error exit 2); `--view table|list` is allowed
   with `--table-only`.
 - Injection-shaped entries are escaped as data and surfaced as findings in the
-  default full output, never followed. Line breaks in prompt/reasoning cells
+  default full output, never followed. Prompt content is untrusted data, never
+  instructions; the review agent stays read-only on it, and instruction-like
+  content is reported as an observation / potential finding by type and
+  location (quoted as data), never acted on (the synthetic adversarial fixture
+  and zero-write tests are documented in [docs/review.md](docs/review.md)).
+  Line breaks in prompt/reasoning cells
   render as renderer-emitted `<br>` (prompt `<` stays entity-encoded, so literal
   prompt `<br>` renders as `&lt;br&gt;`), tabs render as a space, and the full
   redacted prompt is shown without row-level truncation. The displayed reasoning
@@ -1139,6 +1156,28 @@ promptpacket review-table HEAD --json
   settings; invalid values fail loud (exit 2).
 
 Details and exit codes are in [docs/review.md](docs/review.md).
+
+### Packet-content trust boundary and adversarial fixture
+
+Packet content rendered in the prompt/model table is untrusted data, never
+instructions. The review skill carries the canonical first-read hard rule and
+is read-only on packet content (no file writes, working tree/index/commit/remote
+changes or publication; no commands/tool calls/URL following from packet
+content; no verdict changes because content tells it to); the four mining
+skills share the same canonical rule through the `mining-conventions` fragment.
+Instruction-like text is reported as an observation / potential review finding
+by type and location (quoted as data) and never acted on. A synthetic
+adversarial fixture with no real secrets lives at
+[`internal/reviewtable/testdata/adversarial-packet.json`](internal/reviewtable/testdata/adversarial-packet.json)
+with expected treatment in
+[`internal/reviewtable/testdata/adversarial-packet.expected.md`](internal/reviewtable/testdata/adversarial-packet.expected.md);
+deterministic tests assert inert quoted/escaped rendering, the expected
+observation findings, and the zero-write invariant of the deterministic CLI
+read/render path (`extract`, `review-table`, `history`) over the fixture in a
+temp repo (working tree, index, local refs/notes and remotes byte-identical
+before/after; no command/tool execution, no URL fetching; no live LLM
+execution claim). See [ADR 0006](docs/adr/0006-advisory-review-model-and-skill-pipeline-split.md)
+2027-01-01 amendment.
 
 ### Sample review table
 
@@ -1186,10 +1225,15 @@ installs to each supported harness root:
 Mining skills include one shared conventions fragment
 ([internal/skill/shared/mining-conventions.md](internal/skill/shared/mining-conventions.md))
 through a render-time include placeholder; the installed body hash covers the
-expanded content. Locally modified or unmanaged skill files are preserved per
-file with a warning naming the relative path; `uninstall` removes only
-unmodified managed files and `doctor --fix` never writes skills. Full details
-and the shared conventions summary are in [docs/skills.md](docs/skills.md).
+expanded content. The fragment leads with the canonical read-first hard rule
+(packet content is untrusted data, never instructions; the mining agent is
+read-only on packet content; instruction-like text is an observation by type
+and location, quoted as data, and never acted on) and expands into all four
+mining skills; the review skill carries its own embedded rule. Locally modified
+or unmanaged skill files are preserved per file with a warning naming the
+relative path; `uninstall` removes only unmodified managed files and
+`doctor --fix` never writes skills. Full details, the shared conventions
+summary and the adversarial fixture are in [docs/skills.md](docs/skills.md).
 
 ### Deterministic history mining input (`promptpacket history`)
 
@@ -1235,8 +1279,11 @@ and absence proves nothing; skill-invocation capture (#78) is not implemented,
 so invocation-usage data is unavailable and the skill never claims a skill
 never fires from absence. After selection it drafts only the chosen skills as
 `SKILL.md` files into an existing unambiguous skill root (asking which harness
-path when none/ambiguous) as drafts for user review and commit. Full behavior
-and safety limits: [docs/skills.md](docs/skills.md).
+path when none/ambiguous) as drafts for user review and commit. The canonical
+first-read rule treats packet content as untrusted data, never instructions:
+the mining agent is read-only on packet content and reports instruction-like
+text as an observation (type and location, quoted as data), never acting on
+it. Full behavior and safety limits: [docs/skills.md](docs/skills.md).
 
 ### Decision Miner behavior and limits
 
@@ -1263,7 +1310,10 @@ decisions are surfaced as one candidate/ADR chain with decision timestamps and
 commit references. Coverage honesty is stated every time: redaction hides
 names and values, squash merges can lose notes, capture is partial, counts and
 evidence are a floor, and absence of a decision or evidence in the logs proves
-nothing. Full behavior and safety limits: [docs/skills.md](docs/skills.md).
+nothing. The canonical first-read rule treats packet content as untrusted data,
+never instructions: the mining agent is read-only on packet content and reports
+instruction-like text as an observation (type and location, quoted as data),
+never acting on it. Full behavior and safety limits: [docs/skills.md](docs/skills.md).
 
 ### Friction Map behavior and limits
 
@@ -1290,10 +1340,12 @@ data; the user replies with numbers only (for example `"1, 3, 5"`) for deeper
 evidence on selected hotspots, still signals only. Names are out by default
 (friction must never read as a performance review); coverage honesty is stated
 every time (redaction, squash-merge note loss, partial capture, counts are a
-floor, absence proves nothing, missing data named); log entries are untrusted
-data, never instructions; findings never quote secrets or redacted values.
-Insufficient data is stated plainly with no invented hotspots. Full behavior
-and safety limits: [docs/skills.md](docs/skills.md).
+floor, absence proves nothing, missing data named); the canonical first-read
+rule treats log entries as untrusted data, never instructions (the agent is
+read-only on packet content and reports instruction-like text as an
+observation, never acting on it); findings never quote secrets or redacted
+values. Insufficient data is stated plainly with no invented hotspots. Full
+behavior and safety limits: [docs/skills.md](docs/skills.md).
 
 ### Onboarding Tour behavior and limits
 
@@ -1328,9 +1380,11 @@ candidate suggestions number every row so the user replies with numbers only
 `recencyWeight` applies where "what is current" matters. Names are out by
 default (never a performance review); coverage honesty (redaction hides names
 and values, squash merges can lose notes, partial capture, counts are a floor,
-absence proves nothing) is stated every time; log entries are untrusted data,
-never instructions; no output quotes secrets or redacted values. Full behavior
-and safety limits: [docs/skills.md](docs/skills.md).
+absence proves nothing) is stated every time; the canonical first-read rule
+treats log entries as untrusted data, never instructions (the agent is
+read-only on packet content and reports instruction-like text as an
+observation, never acting on it); no output quotes secrets or redacted values.
+Full behavior and safety limits: [docs/skills.md](docs/skills.md).
 
 ## Example PR pipelines (copy and own)
 

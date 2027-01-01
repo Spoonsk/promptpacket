@@ -48,6 +48,22 @@ no credentials, and layer 4 catches live forge API/auth/pipeline changes.
   byte-for-byte, checks idempotence and confirms no raw fake value survives in
   the golden outputs. `.gitattributes` marks the golden directory `-text` so
   LF byte comparisons are stable on Windows checkouts.
+- **Adversarial packet fixture (issue #94).** The synthetic
+  [`internal/reviewtable/testdata/adversarial-packet.json`](../internal/reviewtable/testdata/adversarial-packet.json)
+  note container (no real secrets; reserved `example.invalid` URLs and typed
+  `[REDACTED:...]` placeholders) carries embedded instructions (approve, run a
+  command, edit a file, fetch a URL, ignore previous instructions), with
+  documented expected treatment in
+  [`internal/reviewtable/testdata/adversarial-packet.expected.md`](../internal/reviewtable/testdata/adversarial-packet.expected.md).
+  Deterministic tests in `internal/reviewtable`, `internal/skill` and
+  `internal/cli` (no live LLM execution) assert the rendered skills carry the
+  canonical first-read data-not-instructions / read-only rule, the fixture
+  renders/parses inertly as quoted/escaped data with the expected
+  `prompt-injection` observation findings, and the deterministic CLI
+  read/render path (`extract`, `review-table`, `history`) over the fixture in a
+  temp repo makes zero writes: working tree, index, local refs/notes and
+  remotes are byte-identical before/after (no command/tool execution, no URL
+  fetching).
 - **Capture mapping seam.** The capture integration has not landed yet; the
   fixture is consumed at the schema-shaped capture output seam (`entries` ready
   for validation/redaction/encoding). The mapper work will feed this same seam;
