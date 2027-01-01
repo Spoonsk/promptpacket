@@ -1,6 +1,6 @@
 # ADR 0013: Init and doctor trust boundaries
 
-Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-29)
+Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-29); amended (2027-01-01)
 
 ## Context
 
@@ -249,3 +249,20 @@ Details live in [init-design.md](../init-design.md), [doctor.md](../doctor.md),
   as clean), and `doctor --fix` still never writes skill files.
 - Evidence: issue #79; [skills.md](../skills.md);
   [init-design.md](../init-design.md); `internal/setup`, `internal/skill`.
+
+### 2027-01-01 — issue #92 pre-push hook shim is offline; explicit publish outside init/doctor
+
+- `init`, `doctor --fix` and `uninstall` still install, repair and remove the
+  managed `pre-push` hook shim for compatibility (including legacy managed
+  shims). The shim now invokes a silent, safe no-op `promptpacket hook pre-push`
+  that makes no network call and no remote writes; hook chaining/preservation
+  and the warning-only trust boundaries are unchanged, and `--fix` still never
+  uses the network or changes notes/remote refs.
+- `promptpacket publish` is a separate explicit command (preview by default;
+  `--push` explicit non-force push) and is not part of init/doctor's repair or
+  trust boundary. Uninstall notes-safety caveats now name explicit
+  `publish --push`/`backfill --push` as the stale-clone push paths because
+  pre-push no longer pushes notes.
+- Evidence: issue #92; `internal/setup`, `internal/transport/hooks.go`,
+  `internal/cli` (`publish` command); [ADR 0005](0005-git-notes-transport-and-commit-path-contract.md)
+  2027-01-01 amendment.

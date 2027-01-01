@@ -449,7 +449,7 @@ func Uninstall(r gitutil.Repo, opts UninstallOptions) (UninstallResult, error) {
 	}
 
 	if opts.DeleteNotes {
-		const caveats = "Other clones and remotes may retain notes; a fetch or another clone's pre-push push can resurrect deleted notes; existing commit messages remain without PromptPacket trailers. Remote notes deletion is manual and out of scope."
+		const caveats = "Other clones and remotes may retain notes; a fetch or a stale clone's explicit `promptpacket publish --push` (or `backfill --push`) can resurrect deleted notes; existing commit messages remain without PromptPacket trailers. Remote notes deletion is manual and out of scope."
 		switch {
 		case opts.DryRun && exists:
 			res.Warnings = append(res.Warnings, "--delete-notes explicitly requested (dry run): the local refs/notes/promptpacket ref would be deleted locally only; no deletion is performed in a dry run and no network is used. "+caveats)

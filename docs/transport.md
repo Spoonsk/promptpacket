@@ -19,7 +19,10 @@ decided for issue #31 (document-and-stop, keep-forever default, reserved
 `notesRetentionDays` setting, no retention cleanup implementation — the
 separate `uninstall --delete-notes` local notes-ref opt-in is not retention;
 see [retention decision](#retention-decision-and-future-options-2026-12-28) and
-[ADR 0010 amendment](adr/0010-notes-retention-keep-forever-default.md)).
+[ADR 0010 amendment](adr/0010-notes-retention-keep-forever-default.md)), and
+pre-push performs no implicit remote writes while explicit previewable notes
+publication (`promptpacket publish`, preview by default, non-force `--push`)
+was implemented for issue #92.
 Recorded in [ADR 0005](adr/0005-git-notes-transport-and-commit-path-contract.md)
 and [ADR 0010](adr/0010-notes-retention-keep-forever-default.md).
 Notes live under
@@ -48,8 +51,15 @@ Notes are pushed and fetched explicitly; notes do not travel by default:
 - `promptpacket init` adds the remote fetch refspec
   `+refs/notes/promptpacket:refs/notes/promptpacket` (forced so rewritten
   notes refs update cleanly; see the trade-off below).
-- `promptpacket init` installs a warn-only `pre-push` helper that pushes
-  `refs/notes/promptpacket:refs/notes/promptpacket` to the remote.
+- The `pre-push` hook performs **no implicit remote writes, ever**: normal,
+  `--dry-run` and later-rejected branch pushes all leave every remote ref
+  unchanged. `promptpacket init` keeps a managed `pre-push` shim for
+  hook-chaining/upgrade compatibility (it invokes an offline safe no-op).
+- **Explicit publication:** `promptpacket publish` previews by default and
+  writes nothing; `promptpacket publish --push` performs the explicit non-force
+  push of `refs/notes/promptpacket` to a configured remote (see
+  [Explicit notes publication](#explicit-notes-publication-promptpacket-publish)).
+  `promptpacket backfill --push` remains an explicit non-force publication path.
 - Manual setup commands in the [README](../README.md#manual-setup-what-init-will-automate)
   remain valid equivalents, including
   `git push origin refs/notes/promptpacket:refs/notes/promptpacket`.
@@ -66,7 +76,7 @@ shipped hooks split the work honestly:
 | --- | --- |
 | `commit-msg` | If valid pending entries remain after the pollution filters, stamp the current schema version, derive per-entry branch attribution, and append the `PromptPacket-*` trailer to the commit message before the commit object is created; skip merge commits (`MERGE_HEAD`) |
 | `post-commit` | Recompute the same filtering, attribution and note container, attach the pending redacted entries as a note on `HEAD`, drain the spool after success, and print all terminal warning banners (including filtering, spanning-switch and merge/cherry-pick/rebase skip warnings); skip attach on merge commits and automatic cherry-pick/revert/rebase-pick commits |
-| `pre-push` | Push the notes ref to the remote the user is pushing to (recursion-guarded, warn-only) |
+| `pre-push` | Offline safe no-op kept for installed (including legacy) managed shims: no network call, no remote writes; notes are published explicitly with `promptpacket publish --push` (or explicit `backfill --push`) |
 
 `commit-msg` was chosen over `prepare-commit-msg` because it runs after the
 user finishes editing the message, so it sees the final content (and can avoid
@@ -77,7 +87,8 @@ block before Git's comment/scissors block so Git's message cleanup keeps it.
 
 Both commit hooks are warn-only: the installed shims always exit 0, failures
 print a terminal banner and attach nothing, and a commit is never blocked. A
-fetch/push never blocks either (`pre-push` always exits 0). Commit hooks also
+fetch/push never blocks either (`pre-push` always exits 0 and performs no
+network call or remote write). Commit hooks also
 make **no network calls** and run under a hard internal timeout per hook from
 the effective `hookTimeoutSeconds` setting (`DefaultHookTimeout` default 5s,
 issue #27; overridable at repo/machine/org-policy layers — see
@@ -95,28 +106,86 @@ pre-existing failing hook never blocks a commit or push after `init` (warn-only
 design; maintainers should be aware that this changes a previously-blocking
 user hook into a warn-only one).
 
-### Pre-push helper side effects and limitations
+### Pre-push hook is offline (issue #92)
 
-The `pre-push` helper runs inside Git's pre-push hook, before the branch refs
-are accepted, and its notes push is a real nested `git push`:
+The installed `pre-push` shim (kept for hook chaining/upgrade compatibility,
+including legacy managed shims from older versions) invokes
+`promptpacket hook pre-push <remote> [remote-url]`, which is a **silent, safe
+success no-op**: it makes no network call, runs no `git push`, never mutates any
+local or remote ref and always exits 0. There is no implicit notes publication
+from a branch push:
 
-- **`git push --dry-run` can still update the remote notes ref.** Git invokes
-  `pre-push` for `--dry-run` with the same arguments, environment and stdin as
-  a real push, so a hook cannot reliably detect dry-run mode. The branch refs
-  are only previewed by Git, but the helper's nested
-  `git push refs/notes/promptpacket:refs/notes/promptpacket` performs a
-  real remote update. To skip the notes push for one push/dry-run, set the
-  guard environment variable yourself:
-  `PROMPTPACKET_PRE_PUSH_ACTIVE=1 git push --dry-run ...` (the helper returns
-  without pushing; the branch dry-run still previews). Removing or renaming the
-  installed `pre-push` hook also disables the helper.
-- **Notes may be pushed before the branch is accepted.** Because the hook runs
-  before the branch push is sent, a branch push that is later rejected or fails
-  (non-fast-forward, server hook, auth/network failure) can still leave
-  `refs/notes/promptpacket` pushed on the remote. Branch and notes refs are
-  independent; re-push the branch or push notes manually if needed. This is
-  accepted warn-only behaviour (the notes push failure itself is also
-  warn-only and never blocks the branch push).
+- **`git push --dry-run`** leaves every remote ref unchanged; the pre-push hook
+  does not write notes.
+- **A rejected branch push** (non-fast-forward, server hook, auth/network
+  failure) also leaves every remote ref unchanged; notes are never pushed
+  before branch acceptance.
+- **A normal branch push** leaves `refs/notes/promptpacket` on the remote
+  unchanged; publish notes explicitly after pushing when you want them on the
+  remote.
+- The obsolete `PROMPTPACKET_PRE_PUSH_ACTIVE` recursion-guard environment
+  variable is retired: the hook does no nested push, so the variable has no
+  effect and is harmless/ignored if set.
+
+### Explicit notes publication (`promptpacket publish`)
+
+`promptpacket publish` is the deliberate, previewable publication path for
+`refs/notes/promptpacket` (recorded in [ADR 0005](adr/0005-git-notes-transport-and-commit-path-contract.md)
+2027-01-01 amendment and [ADR 0008](adr/0008-privacy-visibility-and-network-boundary.md)
+2027-01-01 amendment). Preview is the default and `--dry-run` is an explicit
+synonym; `--push` applies. `--remote <name>` selects a configured git remote
+(default `origin`; must be a configured remote name, not a URL).
+
+```bash
+promptpacket publish                         # preview: no remote writes
+promptpacket publish --dry-run --json        # same preview, machine-readable
+promptpacket publish --push                  # explicit non-force publication
+promptpacket publish --push --remote origin  # explicit remote name
+```
+
+- **Preview writes nothing.** It performs a read-only
+  `git ls-remote <remote> refs/notes/promptpacket`, reports what would be
+  published, and NEVER writes to the remote, mutates the local
+  `refs/notes/promptpacket` ref or changes the worktree/index. It reports
+  honestly when the remote has notes not in the clone (`remote-ahead` or
+  `diverged`; it never claims local is a superset and full reconciliation is
+  separate future work).
+- **Preview is deterministic and bounded.** Pending notes are listed as target
+  commit SHAs with note blob size (bytes) and parsed entry count, up to 20
+  notes/commits per list with remainder counts (`pendingNotesRemainder`,
+  `pendingCommitsRemainder`); note bodies and prompt text are never included.
+- **`--push` is explicit and non-force.** It runs
+  `git push --no-verify <remote> refs/notes/promptpacket:refs/notes/promptpacket`
+  with `GIT_TERMINAL_PROMPT=0`: never `--force`, never a `+` refspec, never
+  delete. If the remote notes ref is ahead of or diverged from this clone the
+  non-force push fails; the command exits non-zero with a value-free error and
+  a clear recovery hint (and never presents a failed/partial publication as
+  success) while the remote stays unchanged. With no local notes or no pending
+  notes, `--push` is a safe success no-op. `--push` cannot be combined with
+  `--dry-run`.
+- **Statuses:** `no-notes` (neither local nor remote ref exists),
+  `no-local-notes` (remote has notes, local clone has none), `synced` (local
+  and remote OIDs match), `pending` (publishable local notes), `published`
+  (explicit push succeeded), `remote-ahead` (remote has notes not in local),
+  `diverged` (remote notes not in local or diverged histories), `failed`
+  (error exit).
+- **JSON (`--json`)** prints one value-free object with schemaVersion
+  `promptpacket-publish/0.1`: `schemaVersion`, `ok`, `exitCode`, `error`
+  (value-free, omitted on success), `remote`, `notesRef`, `dryRun`, `status`,
+  `localRefPresent`, `remoteRefPresent`, `localOid?`, `remoteOid?` (state
+  before any push), `pending`, `pendingCommitCount`, `pendingCommits` (bounded),
+  `pendingCommitsRemainder`, `pendingNoteCount`, `pendingNotes` (bounded;
+  each entry carries `action` `added`/`updated`/`deleted`, `commit`,
+  `shortCommit`, `bytes`, `entries`), `pendingNotesRemainder`, `pushed`. Never
+  prompt text, note bodies, secrets, remote URLs or raw git output.
+- **Exit codes:** 0 success (preview, published or safe no-op), 1
+  repository/remote/git failure (unconfigured remote, `ls-remote` failure,
+  non-force push rejected, not a git work tree), 2 usage error (unknown flag,
+  unexpected argument, missing/invalid `--remote`, `--push` with `--dry-run`).
+- **Explicit `backfill --push`** remains supported and shares the same non-force
+  push helper; it does not depend on the pre-push hook and never double-pushes.
+  `promptpacket publish --push` is the stand-alone publication path for notes
+  already attached locally.
 
 ### Warning banners
 
@@ -379,8 +448,8 @@ history rescan runs on the commit path.
   bootstrap bound can be overshot wall-clock by a stuck bootstrap git lookup by
   at most the difference between that bootstrap bound and the configured value,
   while all hook work and the remaining budget still honour the configured
-  timeout. `pre-push` is not on the commit path (its notes push is network by
-  design) and has no commit-path timeout.
+  timeout. `pre-push` is not on the commit path and performs no network call or
+  remote writes (offline no-op shim) and has no commit-path timeout.
 - **Behaviour:** when the deadline fires, the hook prints one value-free
   warning naming only the hook and timeout (for example
   `commit-msg hook exceeded the 5s internal commit-path timeout; ... the
@@ -449,17 +518,20 @@ history rescan runs on the commit path.
   `git fetch` (`internal/rulelayers/org.go`,
   `FetchOrgRules`/`FetchOrgRulesWithTimeout`), `init`'s pinned org-policy
   `git fetch` (`internal/rulelayers/org.go`, `FetchOrgPolicyWithTimeout`), the
-  `pre-push` notes push (`internal/transport/hooks.go`, `HookPrePush`) and the
-  explicit `promptpacket backfill --push` notes push
-  (`internal/backfill/backfill.go`, only when requested; never `--dry-run`).
-  `commit-msg` and `post-commit` use only local git commands and file reads;
+  explicit `promptpacket publish` command (`internal/publish`: preview does a
+  read-only `git ls-remote`; `--push` performs the explicit non-force notes
+  push) and the explicit `promptpacket backfill --push` notes push
+  (`internal/backfill/backfill.go`, only when requested; never `--dry-run`,
+  sharing the same non-force push helper). The `pre-push` hook performs no
+  network call and no remote writes. `commit-msg` and `post-commit` use only
+  local git commands and file reads;
   org rules are served from the per-clone cache (`rulelayers.CheckOrgCache`
   reads files, verifies the pinned sha256 and parses rules), org policy is
   served from its per-clone cache (`rulelayers.CheckOrgPolicyCache` +
   `internal/config` parse; read-only), and the refresh stays off the commit
-  path (`init` only). Pre-push notes push and explicit `backfill --push` are
-  real network operations by design and are not the commit path (see its side
-  effects above); `backfill` without `--push` is local-only.
+  path (`init` only). Explicit `publish` and `backfill --push` are real
+  network operations by design and are not the commit path; `backfill` without
+  `--push` and `publish` preview's read-only query never write remote refs.
 - **Proofs:** `TestE2ECommitPathMakesNoNetworkCalls` points both `origin` and
   the committed `orgRules` source at unreachable URLs with the org cache
   absent: the commit succeeds, attaches its note with a synthetic fake key
@@ -476,9 +548,12 @@ history rescan runs on the commit path.
   stay in `org.go`; the loaders still call `CheckOrgCache` and
   `CheckOrgPolicyCache`); the `"fetch"` git literal only inside
   `rulelayers.fetchPinnedOrgBlob` (reached only from the init-only fetchers);
-  no `"ls-remote"` literal; the `"push"` literal only inside `HookPrePush`; and
-  `runHook` dispatches only to `HookCommitMsg`/`HookPostCommit`/`HookPrePush`
-  without referencing the org fetchers or the `setup` init package.
+  no `"ls-remote"` or `"push"` literal anywhere in the closure (explicit
+  publication lives in `internal/publish` and `internal/backfill`, outside the
+  commit-path closure); and `runHook` dispatches only to
+  `HookCommitMsg`/`HookPostCommit`/`HookPrePush` (the pre-push dispatch is an
+  offline no-op) without referencing the org fetchers or the `setup` init
+  package.
 - **Static audit limitations (not overclaimed):** the AST audit is a
   source-level import/call/literal check on the commit-path Go closure, not a
   full compiler call-graph proof; it does not cover reflection/dynamic
@@ -1065,8 +1140,9 @@ Verified native behaviour (real-git tests):
 Trade-off of the forced (`+`) fetch refspec: a fetch updates
 `refs/notes/promptpacket` even after a rewritten remote notes ref, matching
 the Pro Git notes pattern; a forced fetch can overwrite local unpushed notes.
-The `pre-push` helper pushes notes promptly on every branch push, which keeps
-that window small; the README manual push remains the fallback. The rejected
+Publish notes promptly with the explicit `promptpacket publish --push` (or the
+README manual push fallback) after committing to keep that window small; branch
+pushes no longer publish notes implicitly. The rejected
 alternative was adding the notes ref to `remote.<remote>.push` (it changes
 default push ref selection).
 
@@ -1183,8 +1259,9 @@ rewrite/cleanup at any step; a team that never opts in keeps everything.
 clones; the notes ref's history retains old note versions and existing clones
 keep them. Real reclamation means rewriting the notes ref as orphan history,
 force-pushing and server GC — a coordinated operation where a stale clone
-pushing notes can resurrect deleted history (the `pre-push` helper makes stale
-pushes likelier). A manual command avoids the scheduling problem but may never
+explicitly pushing notes (`promptpacket publish --push` / `backfill --push`)
+can resurrect deleted history. A manual command avoids the scheduling problem
+but may never
 be run; a timed/scheduled run needs an owner and credentials with force-push
 rights (a much bigger ask).
 
@@ -1204,8 +1281,9 @@ implemented now):
 - **Diverged-ref refusal.** Refuse when the local
   `refs/notes/promptpacket` is behind or diverged from the remote notes ref;
   the force-push coordination is spelled out before applying.
-- **Resurrection risk documented.** State that a stale clone pushing notes
-  (including through the `pre-push` helper) can resurrect deleted history, and
+- **Resurrection risk documented.** State that a stale clone explicitly
+  pushing notes (`promptpacket publish --push` or `backfill --push`) can
+  resurrect deleted history, and
   that reclaiming server space needs the rewritten notes ref plus server GC.
 - **Fixture proof.** A real-git fixture must prove kept notes survive
   unchanged and deleted notes are gone from both the notes-ref tip and the
@@ -1241,7 +1319,10 @@ Implemented by this transport work:
 - `notes.rewriteRef refs/notes/promptpacket` (added if absent; existing other
   values preserved) and `notes.rewriteMode concatenate`.
 - Hook shims for `commit-msg`, `post-commit` and `pre-push` in the clone's
-  hooks directory (respecting `core.hooksPath` and linked worktrees).
+  hooks directory (respecting `core.hooksPath` and linked worktrees). The
+  managed `pre-push` shim is an offline safe no-op (no network, no remote
+  writes) kept for legacy/upgrade compatibility; publish notes explicitly via
+  `promptpacket publish --push`.
   Pre-existing user hooks are moved aside to `<hook>.pre-promptpacket` (or a
   numbered name if that exists) and chained by the shim; a failing user hook
   never blocks the commit (non-zero exit status discarded; output streams
@@ -1290,8 +1371,9 @@ silently ignored.
   prompt notes stay in place unless `promptpacket uninstall --delete-notes` is
   explicitly passed; that flag deletes only the **local** ref (no network) and
   warns loudly about the ADR 0010 caveats: other clones/remotes may retain
-  notes, fetch or another clone's `pre-push` push can resurrect deleted notes,
-  existing commits remain trailer-less, and remote deletion is manual/out of
+  notes, fetch or a stale clone's explicit `promptpacket publish --push` (or
+  `backfill --push`) can resurrect deleted notes, existing commits remain
+  trailer-less, and remote deletion is manual/out of
   scope.
 
 ## Extractor: `promptpacket extract <range>`
@@ -1357,8 +1439,11 @@ promptpacket hook pre-push <remote> [remote-url]
 ```
 
 These always exit 0 for the real hook invocations; warnings go to stderr.
-Normal use is through `promptpacket init`; invoking `hook` manually is for
-testing/scripts.
+`hook pre-push` is an offline safe no-op kept for installed (including legacy)
+shims: no network call, no remote writes, silent success. Notes publication is
+explicit via `promptpacket publish --push` (preview by default) or
+`promptpacket backfill --push`. Normal use is through `promptpacket init`;
+invoking `hook` manually is for testing/scripts.
 
 ## Testing and CI
 
@@ -1370,8 +1455,8 @@ Real-git tests build the binary and exercise temporary repositories:
   outside-repo refusal, unimplemented flags);
 - commit attach (trailer identifiers, note container, hash anchor, spool
   drain, dedupe, empty/blank zero-entry spool drain);
-- fresh clone fetching notes with init-configured refspecs (including the
-  pre-push helper pushing notes on branch push);
+- fresh clone fetching notes with init-configured refspecs (branch push leaves
+  the notes ref unpublished; explicit publish pushes it non-force);
 - amend, rebase, interactive local squash concatenation, merge-squash;
 - missing capture warning with successful commit, invalid entries rejection,
   defensive redaction warning, empty-message abort with a trailer-safe hook,
@@ -1409,8 +1494,13 @@ Real-git tests build the binary and exercise temporary repositories:
   rebase abort/quit/finish returns, and `@`/hex/`refs/heads` branch-name
   descriptors), and review-table Branch column/JSON plus legacy no-column
   checks;
-- pre-push warn-only failure, recursion guard, guarded dry-run mitigation,
-  existing user-hook chaining;
+- pre-push is an offline safe no-op (normal, --dry-run and rejected pushes
+  leave every remote ref unchanged; legacy shim compatibility, retired guard
+  env ignored); explicit `promptpacket publish` preview/--push (dry-run/rejected
+  push unchanged remote refs, preview no writes/states/bounded metadata,
+  non-force publish success and diverged failure remote unchanged, --json
+  consistency, usage/help/value-free remote validation) plus explicit
+  `backfill --push`; existing user-hook chaining;
 - commit-path budget (issue #27): `TestCommitPathLatencyReport` and
   `BenchmarkCommitPath` run the small and large-history/guards fixtures through
   the real built binary/hooks with fixture facts and median/mean latency logged

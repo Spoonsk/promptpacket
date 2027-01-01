@@ -1,6 +1,6 @@
 # ADR 0003: Redaction security model and immutable built-in floor
 
-Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-31)
+Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-31); amended (2027-01-01)
 
 ## Context
 
@@ -231,3 +231,14 @@ mechanics live in [redaction-rules.md](../redaction-rules.md),
   [configuration.md](../configuration.md#canonical-settings-table).
 - Evidence: issue #69; `internal/reasoningtail`, `internal/capture/mapper.go`,
   `internal/config/reasoning.go`.
+
+### 2027-01-01 — issue #92 pre-push does not push notes
+
+- The defense-in-depth parenthetical above ("the pre-push helper only pushes
+  notes") is superseded: the pre-push hook makes no network call and no remote
+  write, and notes publication is explicit only (`promptpacket publish --push`
+  or `promptpacket backfill --push`). No push-time/server-side scanning is
+  introduced and no redaction policy, capture-time redaction, transport
+  defensive pass or immutable-floor rule changes.
+- Evidence: issue #92; [ADR 0005](0005-git-notes-transport-and-commit-path-contract.md)
+  2027-01-01 amendment; [transport.md](../transport.md).

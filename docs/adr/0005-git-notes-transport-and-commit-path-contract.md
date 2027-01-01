@@ -1,6 +1,6 @@
 # ADR 0005: Git-notes transport and commit-path contract
 
-Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-29)
+Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-29); amended (2027-01-01)
 
 ## Context
 
@@ -160,6 +160,10 @@ settings. Issue #31 decided retention (ADR 0010).
 - Commit-path latency is budgeted, bounded and audited offline; the capture
   watermark is implemented by the #50 amendment and real work-machine latency
   measurement remains open (#27).
+- (2027-01-01, issue #92) Notes publication is never implicit on branch push:
+  normal, `--dry-run` and later-rejected pushes leave every remote ref unchanged
+  and an explicit, previewable `promptpacket publish --push` (or explicit
+  `backfill --push`) is required to publish `refs/notes/promptpacket`.
 
 ## Decision record
 
@@ -269,3 +273,48 @@ settings. Issue #31 decided retention (ADR 0010).
 - Evidence: issue #51; [ADR 0016](0016-opt-in-orchestrator-prompt-capture.md);
   `internal/transport/filters.go`, `internal/transport/hooks.go`,
   `internal/orchestrator`; [transport.md](../transport.md#orchestrator-default-exclusion-vector-8).
+
+### 2027-01-01 — issue #92 no implicit pre-push remote writes; explicit previewable publication
+
+- **Pre-push performs no implicit remote writes, ever.** `HookPrePush` no
+  longer runs a nested `git push`, makes no network call and never mutates any
+  remote ref: normal branch pushes, `git push --dry-run` and later-rejected
+  branch pushes all leave every remote ref (including
+  `refs/notes/promptpacket`) unchanged. This supersedes the decision bullets
+  above stating that `pre-push` pushes the notes ref and the
+  `PROMPTPACKET_PRE_PUSH_ACTIVE` recursion guard (retired and ignored if set).
+- **Superseded accepted limitation/tradeoff:** the documented dry-run remote
+  notes writes and rejected-push notes writes (and the guard-env workaround)
+  are no longer possible because the hook performs no remote write at all. The
+  managed `pre-push` shim is kept installed/repaired/removed for hook-chaining
+  and upgrade compatibility (ADR 0013 2027-01-01 amendment); a legacy shim
+  invoking `promptpacket hook pre-push` becomes a silent safe success no-op.
+- **Explicit stand-alone publication path:** `promptpacket publish` is the
+  deliberate previewable notes publication command. Preview is the default
+  (`--dry-run` an explicit synonym): it makes no remote write, no local
+  `refs/notes/promptpacket` mutation and no worktree/index change, determines
+  remote state read-only (`git ls-remote <remote> refs/notes/promptpacket`), and
+  reports pending notes deterministically and bounded (target commit SHAs,
+  note size bytes, parsed entry count, remainder count; value-free, never note
+  bodies or remote URLs). It reports remote-ahead/diverged states honestly and
+  never claims local is a superset; full reconciliation is future work.
+- **`promptpacket publish --push`** (and explicit `promptpacket backfill
+  --push`, which shares the same non-force push helper) performs the explicit,
+  user-initiated, **non-force** push of `refs/notes/promptpacket` to a configured
+  remote: never `--force`, never a `+` refspec, never delete. Failures exit
+  non-zero with value-free diagnostics and a clear recovery hint and never
+  present as success; no pending notes is a safe success no-op. `backfill --push`
+  does not depend on the pre-push hook.
+- **Commit-path contract:** commit hooks stay network-free; `pre-push` is also
+  offline (no network call, no remote writes) and is not a commit-path hook.
+  The source AST audit now forbids `push` and `ls-remote` literals across the
+  commit-path closure (`internal/transport` and its transitive internal
+  imports); explicit publication lives in `internal/publish` (and
+  `internal/backfill`), outside that closure.
+- Evidence: issue #92; [transport.md](../transport.md) (offline pre-push hook
+  and explicit publication sections); `internal/publish`,
+  `internal/transport/hooks.go`, `internal/backfill/backfill.go`, `internal/cli`
+  (`publish` command); `internal/transport/commitpath_audit_test.go`;
+  [ADR 0008](0008-privacy-visibility-and-network-boundary.md) 2027-01-01
+  amendment; [ADR 0013](0013-init-and-doctor-trust-boundaries.md) 2027-01-01
+  amendment.

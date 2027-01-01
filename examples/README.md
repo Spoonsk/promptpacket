@@ -56,8 +56,10 @@ upsert helpers use the Python 3 standard library only.
 - **Python 3**, `git` and `bash` are used by the steps on the hosted Ubuntu
   agents; the helpers need only Python's standard library (no pip packages).
 - **Notes must be pushed:** authors or CI must push `refs/notes/promptpacket`
-  (the `promptpacket init` pre-push helper does this alongside branch
-  pushes). The pipeline fetches that ref; it never creates notes.
+  explicitly. Preview with `promptpacket publish` and publish with
+  `promptpacket publish --push` (non-force; preview writes nothing). The
+  pre-push hook performs no implicit remote writes, so a branch push alone does
+  not publish notes. The pipeline fetches that ref; it never creates notes.
 - **Backfilling an existing PR (binary notes-only):** `promptpacket backfill`
   never posts forge comments and takes no forge token or `--pr` flag. To repair
   an existing branch/PR, publish notes with

@@ -49,7 +49,7 @@ func remoteNoteCommits(t *testing.T, env []string, remote string) []string {
 
 // TestE2EMultiRepoWorkspaceIsolation runs two fully initialized sibling repos
 // in one workspace directory and verifies local settings, hooks, pending
-// spools, notes refs, pre-push pushes, extraction and review tables stay
+// spools, notes refs, explicit publish, extraction and review tables stay
 // isolated per repository.
 func TestE2EMultiRepoWorkspaceIsolation(t *testing.T) {
 	env := newE2EEnv(t)
@@ -114,20 +114,28 @@ func TestE2EMultiRepoWorkspaceIsolation(t *testing.T) {
 		t.Errorf("pending spool remained (repoA=%v repoB=%v)", repoA.pendingExists(), repoB.pendingExists())
 	}
 
-	// Pre-push pushes each repo's notes ref to its own bare remote only.
+	// Branch pushes no longer publish notes implicitly (the pre-push hook is
+	// offline); explicit publish publishes each repo's notes ref to its own
+	// bare remote only.
 	pushA := repoA.gitRes("push", "-q", "origin", "main")
 	if pushA.code != 0 {
 		t.Fatalf("repo A push failed (code %d): %s", pushA.code, pushA.stderr)
-	}
-	if strings.Contains(pushA.stderr, "failed to push refs/notes/promptpacket") {
-		t.Errorf("repo A pre-push notes warning:\n%s", pushA.stderr)
 	}
 	pushB := repoB.gitRes("push", "-q", "origin", "main")
 	if pushB.code != 0 {
 		t.Fatalf("repo B push failed (code %d): %s", pushB.code, pushB.stderr)
 	}
-	if strings.Contains(pushB.stderr, "failed to push refs/notes/promptpacket") {
-		t.Errorf("repo B pre-push notes warning:\n%s", pushB.stderr)
+	if notes := remoteNoteCommits(t, env, remoteA); len(notes) != 0 {
+		t.Errorf("remote A notes = %v after normal branch push, want none (no implicit publication)", notes)
+	}
+	if notes := remoteNoteCommits(t, env, remoteB); len(notes) != 0 {
+		t.Errorf("remote B notes = %v after normal branch push, want none (no implicit publication)", notes)
+	}
+	for label, repo := range map[string]*testRepo{"A": repoA, "B": repoB} {
+		pub := repo.cli("publish", "--push")
+		if pub.code != 0 {
+			t.Fatalf("repo %s explicit publish failed (code %d): %s", label, pub.code, pub.stderr)
+		}
 	}
 
 	notesInA := remoteNoteCommits(t, env, remoteA)

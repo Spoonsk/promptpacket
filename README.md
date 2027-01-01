@@ -178,15 +178,17 @@ verified release binary from GitHub Releases on first run (see below).
 | **`init` visibility check** (`api.github.com`, `dev.azure.com`) | Repository or project path only, plus optional `GITHUB_TOKEN`/`GH_TOKEN` or `AZURE_DEVOPS_EXT_PAT`/`AZURE_DEVOPS_PAT` if set. | Asks whether the selected recognized remote is public, to enforce the public-repository lock. Configurable timeout (`visibilityCheckTimeoutSeconds`, built-in default 5s). Offline, timed-out or unrecognized remotes are unknown (treated as public). Runs on every `init`, including `--dry-run`, and never sends prompt data. |
 | **`doctor` visibility check** | Same repository/project path and optional tokens as `init`. | Read-only best-effort query with the effective `visibilityCheckTimeoutSeconds`, only to compare with the committed public-repo acknowledgment. Never sends prompt data, never writes an acknowledgment; offline/timed-out/unknown is treated as public. The other doctor checks are local reads only; `doctor` never fetches org rules/policy (refresh stays in `init`). |
 | **`init` org rules / org policy fetch** | `git fetch` against the configured source using your existing git credentials. | Only when the committed `orgRules` or `orgPolicy` pointer is configured and the per-clone cache does not already match the pin. Bounded by `orgRulesFetchTimeoutSeconds` (default 30s); `--dry-run` plans it without fetching. Hooks read the per-clone caches only and never fetch. |
-| **Pre-push notes push** | Pushes `refs/notes/promptpacket` to the remote you are pushing to. | Warn-only; skip one push with `PROMPTPACKET_PRE_PUSH_ACTIVE=1`. |
-| **Explicit `backfill --push`** | Pushes `refs/notes/promptpacket` to the selected remote. | Only when `promptpacket backfill --push` is explicitly requested (not with `--dry-run`); non-force `git push` using existing git credentials. Never sends prompt data outside the git notes ref. The binary stays notes-only: it never posts forge comments or takes forge tokens; PR comments stay pipeline-owned after the push and a pipeline rerun. |
+| **Explicit `promptpacket publish`** | Preview (default or `--dry-run`): read-only `git ls-remote` of `refs/notes/promptpacket` on the selected configured remote; `--push`: non-force `git push` of `refs/notes/promptpacket` to that remote. | Never implicit: the pre-push hook performs no network call and no remote writes, so normal, `--dry-run` and rejected branch pushes leave every remote ref unchanged. Preview never writes remote refs or changes the local notes ref/worktree/index. `--push` uses existing git credentials, never forces or deletes, and exits non-zero with a value-free error and recovery hint on failure. Never sends prompt data outside the git notes ref. |
+| **Explicit `backfill --push`** | Pushes `refs/notes/promptpacket` to the selected remote. | Only when `promptpacket backfill --push` is explicitly requested (not with `--dry-run`); non-force `git push` using existing git credentials (shares the non-force push helper with `promptpacket publish --push`, never force/delete). Never sends prompt data outside the git notes ref. The binary stays notes-only: it never posts forge comments or takes forge tokens; PR comments stay pipeline-owned after the push and a pipeline rerun. |
 | **Example pipelines and canary** | Forge APIs when you run them. | Copy-and-own CI examples and test tooling, not part of the binary's runtime. |
 | **npm/pip thin wrapper first-run download** | Public release asset path (`SHA256SUMS` and the matching platform binary) fetched from the GitHub Release of the pinned tag over HTTPS (`github.com` redirecting to `objects.githubusercontent.com`). No prompt, repository, credential or telemetry data. | Only when the verified binary is not already in the per-user cache (first run for a version/target, or after cache corruption). The download is verified against `SHA256SUMS` before caching or execution; cache hits and offline-with-cache are local-only; offline without a valid cache fails closed. The wrappers never contact the npm registry or PyPI (the npm/pip CLI fetches the package on install). See [npm and pip wrappers](#npm-and-pip-wrappers). |
 
-The `commit-msg` and `post-commit` hooks, hook-time `capture`, `backfill`
-(without `--push`), `redact`, `config`, `uninstall` (including
+The `commit-msg` and `post-commit` commit hooks, the offline `pre-push` hook
+(no network call, no remote writes), hook-time `capture`, `publish` preview
+(read-only `git ls-remote`, no remote writes or local ref/worktree changes),
+`backfill` (without `--push`), `redact`, `config`, `uninstall` (including
 `--delete-notes`, which deletes only the local notes ref), extraction,
-`review-table` and `rules` run locally without network access (org rules and
+`review-table` and `rules` run without network writes (org rules and
 org policy are served from per-clone caches; refresh stays in `init`). After
 its verified binary is cached, running the npm or pip wrapper is local-only.
 
@@ -665,19 +667,29 @@ What to expect:
 | `promptpacket review-table HEAD` | Renders the prompt/model section (table default or `--view list`; acceptance criteria missing means no verdict; prompt review stays advisory). |
 | `promptpacket doctor` | Shows the HEAD note/trailer as `[ok]`. If a log is missing later, `doctor` names the broken link and `doctor --fix` repairs hooks or notes wiring. |
 
-### Step 5: push the log with the branch
+### Step 5: publish the log explicitly
 
-In a clone with a configured remote, a normal `git push` triggers the
-`pre-push` hook, which also pushes `refs/notes/promptpacket` (warn-only,
-never blocks the push).
+The `pre-push` hook performs **no implicit remote writes**: a normal
+`git push` publishes only the branch, and `git push --dry-run` or a rejected
+branch push also leave every remote ref unchanged. Publish the notes ref
+deliberately after pushing:
 
 ```bash
-git push
+promptpacket publish                # preview: reports pending notes, writes nothing
+promptpacket publish --push         # explicit non-force push of refs/notes/promptpacket
 ```
 
-- **Skip the notes push for one push:** use `PROMPTPACKET_PRE_PUSH_ACTIVE=1`
-  (bash) or set `$env:PROMPTPACKET_PRE_PUSH_ACTIVE = "1"` (PowerShell, then
-  remove it).
+- **Preview by default:** `promptpacket publish` (or `--dry-run`) uses a
+  read-only `git ls-remote` and never writes remote refs, mutates the local
+  notes ref or changes the worktree/index. It reports pending notes
+  (`--json` schema `promptpacket-publish/0.1`) and honestly reports synced,
+  no-notes, remote-ahead or diverged states.
+- **`--push` is explicit and non-force:** never `--force`, never `+`, never
+  delete; a diverged/remote-ahead remote notes ref fails non-zero with a
+  value-free error and recovery hint and stays unchanged. `--remote <name>`
+  selects a configured git remote (default `origin`).
+- The retired `PROMPTPACKET_PRE_PUSH_ACTIVE` variable has no effect
+  (harmless if set).
 - **Fresh clone:** run `promptpacket init` there (accepting the public name
   when prompted) and `git fetch origin` first so the notes fetch refspec is
   wired and the notes are fetched; then `extract`/`review-table` read the log.
@@ -775,14 +787,15 @@ per-clone fetch refspec, rewrite configuration and warn-only hooks (details in
 | --- | --- |
 | `commit-msg` | Appends the identifier trailer to the commit message before the commit object is created (a true post-commit hook cannot edit the message without rewriting the commit). |
 | `post-commit` | Attaches the pending redacted entries as a git note on the commit, drains the pending spool, and prints a terminal banner when capture/redaction is missing or entries are rejected. |
-| `pre-push` | Pushes `refs/notes/promptpacket` to the remote alongside a normal branch push, with a recursion guard; a notes push failure warns and still exits 0. |
+| `pre-push` | Offline safe no-op kept for installed (including legacy) managed shims: no network call and no remote writes. Notes are published explicitly with `promptpacket publish --push` (preview by default) or explicit `backfill --push`. |
 
 - **Warn-only:** hooks never block a commit or push.
-- **Pre-push caveats:** the hook also runs for `git push --dry-run` (Git exposes
-  no dry-run flag to hooks) and runs before the branch is accepted, so a dry-run
-  or later-rejected branch push can still update the remote notes ref; set
-  `PROMPTPACKET_PRE_PUSH_ACTIVE=1` to skip the helper for one push (see
-  [docs/transport.md](docs/transport.md)).
+- **Explicit notes publication:** a normal branch push, `git push --dry-run`
+  and a later-rejected branch push all leave every remote ref (including
+  `refs/notes/promptpacket`) unchanged. Preview with `promptpacket publish`
+  (no writes), publish with `promptpacket publish --push` (non-force, never
+  force/delete); failures exit non-zero with a value-free recovery hint. See
+  [docs/transport.md](docs/transport.md).
 - **Pre-existing user hooks:** preserved as `<hook>.pre-promptpacket` and
   chained from the managed shim; their output streams through and their
   non-zero exit status is intentionally discarded (`|| true`), so a failing
@@ -1387,10 +1400,12 @@ npx promptpacket init   # adds the dev dependency, wires hooks, writes config
   `notes.rewriteMode concatenate` (idempotent, per-clone `git config --local`).
 - **Hooks:** per-clone `commit-msg` (identifier trailer), `post-commit`
   (attach the redacted note and warn loudly when capture is missing) and
-  `pre-push` (notes push helper, warn-only) shims. Existing user hooks are moved
+  `pre-push` (offline safe no-op, no network or remote writes) shims. Existing
+  user hooks are moved
   aside to `<hook>.pre-promptpacket` and chained; their output streams through
   and their non-zero exit status is discarded, so a failing user hook never
-  blocks a commit or push after `init`; all shims always exit 0.
+  blocks a commit or push after `init`; all shims always exit 0. Notes are
+  published explicitly with `promptpacket publish --push` (preview by default).
 - **Public-repository lock:** best-effort visibility check on the selected
   remote before changes (unknown treated as public); public/unknown repos require
   `--accept-public-repo <displayed-name>` and record
@@ -1531,7 +1546,8 @@ promptpacket uninstall --delete-notes  # explicit opt-in: delete ONLY the local 
 - **Notes safety:** notes and `refs/notes/promptpacket` are **never deleted by
   default**. `--delete-notes` explicitly deletes only the local notes ref (no
   network) and warns loudly: other clones/remotes may retain notes, a fetch or
-  another clone's `pre-push` push can resurrect notes, commit messages remain
+  a stale clone's explicit `promptpacket publish --push` (or `backfill --push`)
+  can resurrect notes, commit messages remain
   without PromptPacket trailers, and remote notes deletion is manual and out of
   scope. Default keeps notes forever (ADR 0010).
 - **Reporting and exit codes:** reports every applied/planned action as
@@ -1569,7 +1585,8 @@ git config --add remote.origin.fetch "+refs/notes/promptpacket:refs/notes/prompt
 git config notes.rewriteRef refs/notes/promptpacket
 git config notes.rewriteMode concatenate
 
-# Push the notes ref explicitly (`init`'s pre-push helper does this alongside normal pushes).
+# Publish the notes ref explicitly (promptpacket publish previews by default;
+# --push does a non-force push; the pre-push hook performs no remote writes).
 git push origin refs/notes/promptpacket:refs/notes/promptpacket
 ```
 

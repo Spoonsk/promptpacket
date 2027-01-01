@@ -323,8 +323,10 @@ Hooks `init` wires (implemented in #5; see [transport.md](transport.md)):
   log as a git note for the commit and drains the pending spool (warn-only,
   prints terminal banners when capture/redaction is missing or entries are
   rejected).
-- `pre-push` — runs the notes-ref push helper (see below); warn-only, always
-  exits 0. Push never blocks.
+- `pre-push` — an offline safe no-op kept for installed (including legacy)
+  managed shims; it makes no network call and no remote writes (see
+  [transport.md](transport.md)). Warn-only, always exits 0; push never blocks.
+  Notes are published explicitly with `promptpacket publish --push`.
 
 `init` marks its shim structurally (exact `#!/bin/sh`, fixed sentinel line
 `# promptpacket-managed-hook: installed by ...`, plus `hook_path`/`bin`
@@ -355,31 +357,25 @@ equivalent (see [Manual setup](#6-manual-setup-readme-documented)).
   The `+` allows the notes ref to be updated on fetch when history was
   rewritten (amend/rebase note copying or squashed notes), matching how the
   Pro Git book wires notes refs. Trade-off (settled in #5): a forced fetch
-  can overwrite local unpushed notes; the `pre-push` helper below pushes notes
-  promptly on every branch push, and the manual push remains the fallback.
+  can overwrite local unpushed notes; publish notes promptly with the explicit
+  `promptpacket publish --push` after committing, and the manual push remains
+  the fallback.
 
-- **Push** — the notes ref is `refs/notes/promptpacket`. `init` wires the
-  `pre-push` hook helper to push it explicitly to the same remote (settled in
-  #5):
+- **Push** — the notes ref is `refs/notes/promptpacket`. There is no implicit
+  notes push from branch pushes: the pre-push hook performs no remote writes
+  (issue #92). Publish explicitly with `promptpacket publish --push` (preview
+  by default; non-force) or push manually:
 
   ```bash
   git push <remote> refs/notes/promptpacket:refs/notes/promptpacket
   ```
 
-  run with an environment guard (`PROMPTPACKET_PRE_PUSH_ACTIVE`) and
-  `--no-verify` so the helper's nested push does not recurse into the hook.
-  The helper is warn-only: a notes push failure prints a banner and still
-  exits 0 so the branch push proceeds. A manual
+  The explicit publish command and `promptpacket backfill --push` share a
+  non-force push helper (`git push --no-verify`, never `--force`, never `+`,
+  never delete) and exit non-zero with a value-free error and recovery hint on
+  failure. `--dry-run` previews with `git ls-remote` without writes. A manual
   `git push <remote> refs/notes/promptpacket:refs/notes/promptpacket`
   remains the fallback and is documented in the README.
-
-  Known side effects (settled in #5, documented in
-  [transport.md](transport.md)): Git runs the `pre-push` hook for
-  `git push --dry-run` with identical arguments/environment/stdin, so the
-  helper's nested notes push can update the remote notes ref during a dry-run
-  (set `PROMPTPACKET_PRE_PUSH_ACTIVE=1` to skip the helper for that push);
-  and because the hook runs before branch acceptance, a branch push rejected
-  later can still leave the notes ref pushed.
 
   Alternative rejected for v1: adding the notes refspec to `remote.<remote>.push`.
   Per git config semantics a configured `remote.<name>.push` replaces git's
@@ -457,7 +453,8 @@ git config --add remote.origin.fetch "+refs/notes/promptpacket:refs/notes/prompt
 git config notes.rewriteRef refs/notes/promptpacket
 git config notes.rewriteMode concatenate
 
-# Push notes (also done by init's pre-push helper once installed).
+# Publish notes explicitly (promptpacket publish previews; --push applies non-force;
+# the pre-push hook performs no remote writes).
 git push origin refs/notes/promptpacket:refs/notes/promptpacket
 ```
 
@@ -573,7 +570,8 @@ default. `--delete-notes` is required to delete the **local** notes ref only
 (no network, no remote ref changes). Even then it warns loudly that:
 
 - other clones and remotes may retain notes;
-- a fetch or another clone's `pre-push` push can resurrect deleted notes (and
+- a fetch or a stale clone's explicit `promptpacket publish --push` (or
+  `backfill --push`) can resurrect deleted notes (and
   the local notes-ref history/objects may remain until Git garbage collection);
 - existing commit messages remain without PromptPacket trailers;
 - remote notes deletion is manual and out of scope.

@@ -1045,18 +1045,34 @@ func TestE2EFreshCloneFetchesNoteWithInitRefspec(t *testing.T) {
 	dev.writePending(e)
 	sha := dev.commit("Fresh clone source commit", map[string]string{"f.txt": "fresh\n"})
 
-	// Branch push triggers the installed pre-push hook, which pushes the notes
-	// ref alongside the branch push.
-	push := dev.gitRes("push", "-u", "origin", "main")
+	// Branch push no longer publishes notes implicitly: the pre-push hook
+	// performs no remote writes, so the remote notes ref stays absent.
+	push := dev.gitRes("push", "-u", "-q", "origin", "main")
 	if push.code != 0 {
 		t.Fatalf("git push failed: %s", push.stderr)
 	}
-	if strings.Contains(push.stderr, "failed to push") {
-		t.Errorf("pre-push notes helper warned on healthy push:\n%s", push.stderr)
-	}
 	bareRes := runCmdE2E(t, "git", bare, env, nil, "show-ref", "--verify", "--quiet", logschema.NoteRef)
+	if bareRes.code == 0 {
+		t.Fatalf("normal branch push implicitly published the notes ref")
+	}
+
+	// Explicit preview does not write; explicit --push publishes the notes ref
+	// non-force.
+	preview := dev.cli("publish", "--json")
+	if preview.code != 0 {
+		t.Fatalf("publish preview failed (code %d): %s", preview.code, preview.stderr)
+	}
+	bareRes = runCmdE2E(t, "git", bare, env, nil, "show-ref", "--verify", "--quiet", logschema.NoteRef)
+	if bareRes.code == 0 {
+		t.Fatalf("publish preview wrote the remote notes ref")
+	}
+	pub := dev.cli("publish", "--push", "--json")
+	if pub.code != 0 {
+		t.Fatalf("publish --push failed (code %d): %s", pub.code, pub.stderr)
+	}
+	bareRes = runCmdE2E(t, "git", bare, env, nil, "show-ref", "--verify", "--quiet", logschema.NoteRef)
 	if bareRes.code != 0 {
-		t.Fatalf("notes ref not pushed to bare remote by pre-push helper")
+		t.Fatalf("explicit publish --push did not publish the notes ref to the bare remote")
 	}
 
 	// Fresh clone: notes do not travel by default.
@@ -1491,7 +1507,7 @@ func TestE2EExtractorRangeMissingVsEmpty(t *testing.T) {
 	}
 }
 
-func TestE2EPrePushWarnOnlyAndRecursionGuard(t *testing.T) {
+func TestE2EPrePushPerformsNoImplicitRemoteWrites(t *testing.T) {
 	env := newE2EEnv(t)
 	r := newTestRepo(t, env)
 	bare := r.addBareRemote("origin")
@@ -1499,51 +1515,33 @@ func TestE2EPrePushWarnOnlyAndRecursionGuard(t *testing.T) {
 	r.writePending(e2eEntry("p1", "opencode", "ses_push", 1, "Push prompt", "GPT-4o", "", "gpt-4o"))
 	r.commit("Pre-push commit", map[string]string{"p.txt": "p\n"})
 
-	// Notes ref exists locally; normal branch push succeeds and helper pushes
-	// the notes ref to the remote.
+	// Notes ref exists locally; a normal branch push succeeds and leaves the
+	// remote notes ref untouched (the pre-push hook performs no remote writes).
 	push := r.gitRes("push", "-u", "origin", "main")
 	if push.code != 0 {
 		t.Fatalf("push failed: %s", push.stderr)
 	}
-	if res := runCmdE2E(t, "git", bare, env, nil, "show-ref", "--verify", "--quiet", logschema.NoteRef); res.code != 0 {
-		t.Errorf("pre-push helper did not push notes ref to bare remote")
+	if strings.Contains(push.stderr, "promptpacket: warning") {
+		t.Errorf("pre-push hook warned on a normal push:\n%s", push.stderr)
+	}
+	if res := runCmdE2E(t, "git", bare, env, nil, "show-ref", "--verify", "--quiet", logschema.NoteRef); res.code == 0 {
+		t.Errorf("normal branch push implicitly published the notes ref")
 	}
 
-	// Recursion guard: with the guard env set, the pre-push hook is a no-op.
-	r2 := newTestRepo(t, env)
-	bare2 := r2.addBareRemote("origin")
-	r2.initWired()
-	r2.writePending(e2eEntry("p2", "opencode", "ses_guard", 1, "Guard prompt", "GPT-4o", "", "gpt-4o"))
-	r2.commit("Guard commit", map[string]string{"g.txt": "g\n"})
-	guard := r2.cliEnv([]string{"PROMPTPACKET_PRE_PUSH_ACTIVE=1"}, "hook", "pre-push", "origin")
-	if guard.code != 0 || guard.stderr != "" {
-		t.Errorf("guarded pre-push = code %d stderr %q, want 0 and no output", guard.code, guard.stderr)
+	// Direct hook invocation is a silent success with or without the retired
+	// PROMPTPACKET_PRE_PUSH_ACTIVE variable, even for a bogus remote; it never
+	// warns, fails or mutates any remote ref.
+	before := remoteRefsSnapshot(t, env, bare)
+	for _, extra := range [][]string{nil, {"PROMPTPACKET_PRE_PUSH_ACTIVE=1"}} {
+		for _, remote := range []string{"origin", "does-not-exist", ""} {
+			res := r.cliEnv(extra, "hook", "pre-push", remote)
+			if res.code != 0 || res.stderr != "" || res.stdout != "" {
+				t.Errorf("hook pre-push %q (env %v) = code %d stdout %q stderr %q, want silent success", remote, extra, res.code, res.stdout, res.stderr)
+			}
+		}
 	}
-	if res := runCmdE2E(t, "git", bare2, env, nil, "show-ref", "--verify", "--quiet", logschema.NoteRef); res.code == 0 {
-		t.Errorf("guarded pre-push pushed notes despite recursion guard")
-	}
-
-	// Documented dry-run mitigation: Git invokes pre-push for --dry-run with
-	// identical args/env/stdin, but setting the guard env skips the notes
-	// helper so a dry-run leaves the remote notes ref untouched.
-	dry := r2.gitResEnv([]string{"PROMPTPACKET_PRE_PUSH_ACTIVE=1"}, nil, "push", "--dry-run", "origin", "main")
-	if dry.code != 0 {
-		t.Fatalf("guarded dry-run push failed (code %d): %s", dry.code, dry.stderr)
-	}
-	if res := runCmdE2E(t, "git", bare2, env, nil, "show-ref", "--verify", "--quiet", logschema.NoteRef); res.code == 0 {
-		t.Errorf("guarded dry-run pushed notes ref despite guard env")
-	}
-
-	// Warn-only: notes push failure prints a banner and still exits 0.
-	fail := r2.invokePrePush("does-not-exist")
-	if fail.code != 0 {
-		t.Errorf("pre-push failure exit code = %d, want 0 (warn-only)", fail.code)
-	}
-	if !strings.Contains(fail.stderr, "promptpacket: warning: failed to push refs/notes/promptpacket") {
-		t.Errorf("pre-push failure warning missing:\n%s", fail.stderr)
-	}
-	if !strings.Contains(fail.stderr, "branch push continues") {
-		t.Errorf("pre-push warning missing continuation statement:\n%s", fail.stderr)
+	if after := remoteRefsSnapshot(t, env, bare); after != before {
+		t.Errorf("pre-push hook mutated remote refs:\nbefore:\n%s\nafter:\n%s", before, after)
 	}
 }
 

@@ -56,9 +56,10 @@ Rules:
   inspection or org policy (see
   [review.md](review.md#reasoning-tail-display-truncation-pipeline-environment-variables)).
   Operational/debug environment reads documented elsewhere (for example the
-  local `PROMPTPACKET_RULES_FILE` debug rule override,
-  `PROMPTPACKET_PRE_PUSH_ACTIVE`, and `PROMPTPACKET_VIEW` in the copy-and-own
-  example pipelines) are likewise not behavior-setting overrides.
+  local `PROMPTPACKET_RULES_FILE` debug rule override and `PROMPTPACKET_VIEW`
+  in the copy-and-own example pipelines) are likewise not behavior-setting
+  overrides. `PROMPTPACKET_PRE_PUSH_ACTIVE` is retired and ignored (the
+  pre-push hook performs no remote writes).
 - **Security floor:** built-in redaction is immutable and sits below every
   layer. No repo, machine or org-policy setting can disable or weaken it;
   attempts are refused loudly naming the setting/key (see
@@ -736,7 +737,7 @@ plus `required` for a string baseline and `minVersion` for a version floor),
 | `git config --local promptpacket.copilotcliUserDataDir <dir>` | local per-clone path(s) | Optional location of the Copilot CLI session store directory containing `session-store.db` and its sibling `session-state/` events (optional `copilotcli:` prefix) for Remote-SSH/dev-container mounts or tests; local only, not committable. Missing configured path warns loudly as a missing log. |
 | `git config --local promptpacket.copilotideUserDataDir <dir>` | local per-clone path(s) | Optional VS Code user-data directory (parent of `User`, or a `workspaceStorage` path) for the legacy `workspaceStorage/chatSessions` Copilot source; optional `copilotide:` prefix; local only, not committable. |
 | `git config --local promptpacket.claudecodeUserDataDir <dir>` | local per-clone path(s) | Optional Claude Code config directory (containing `projects/`) or `projects` directory for `~/.claude/projects` JSONL capture; optional `claudecode:` prefix; local only, not committable. Missing/unreadable/empty/UNC values warn loudly as a missing log. |
-| `PROMPTPACKET_PRE_PUSH_ACTIVE` env | any non-empty value | Recursion guard to skip the installed pre-push notes push helper for one push (for example `git push --dry-run`); not a behavior setting. |
+| `PROMPTPACKET_PRE_PUSH_ACTIVE` env | retired (ignored) | Former recursion guard for the old implicit pre-push notes push. The pre-push hook now performs no network call and no remote writes, so this variable has no effect and is harmless if set; not a behavior setting. Notes publication is explicit via `promptpacket publish --push` (preview by default) or `backfill --push`. |
 | `GITHUB_TOKEN` / `GH_TOKEN`, `AZURE_DEVOPS_EXT_PAT` / `AZURE_DEVOPS_PAT` | optional env tokens | Optional read tokens for `init`'s visibility check only; never sent prompt data and never embedded in config. |
 
 ## Validation and error behavior

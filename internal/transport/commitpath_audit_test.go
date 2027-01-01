@@ -15,13 +15,15 @@ var commitPathInternalImportPrefix = "github.com/Spoonsk/promptpacket/"
 
 // TestCommitPathSourceAuditNoNetworkCalls is a static AST guard on the
 // commit-path hook packages and their transitive internal import closure:
-// commit-msg and post-commit must make no network call and must not invoke git
-// fetch/ls-remote/remote helpers. Org rules are read from the per-clone cache
-// under the common git dir (rulelayers.CheckOrgCache); the pinned org-rules
-// fetch (rulelayers.FetchOrgRules) is an init-only function that is defined in
-// rulelayers/org.go but never called from this closure, and its git fetch
-// literal must stay inside that function. The pre-push notes push is network
-// by design and its "push" literal must stay inside HookPrePush.
+// commit-msg, post-commit and pre-push must make no network call and must not
+// invoke git fetch/ls-remote/push/remote helpers. Org rules are read from the
+// per-clone cache under the common git dir (rulelayers.CheckOrgCache); the
+// pinned org-rules fetch (rulelayers.FetchOrgRules) is an init-only function
+// that is defined in rulelayers/org.go but never called from this closure, and
+// its git fetch literal must stay inside that function. The pre-push hook is
+// an offline no-op with no remote writes; explicit notes publication lives
+// outside this commit-path closure in internal/publish (and internal/backfill),
+// so the "push" and "ls-remote" literals are forbidden everywhere here.
 //
 // Scope/limits are documented in docs/transport.md: this is a source-level
 // import/call/literal audit of Go code reachable from internal/transport (plus
@@ -95,9 +97,7 @@ func TestCommitPathSourceAuditNoNetworkCalls(t *testing.T) {
 				case "ls-remote":
 					t.Errorf("%s (%s) contains git ls-remote literal", path, funcName)
 				case "push":
-					if !(relDir == "internal/transport" && entry.Name() == "hooks.go" && funcName == "HookPrePush") {
-						t.Errorf("%s (%s) contains git push literal outside HookPrePush", path, funcName)
-					}
+					t.Errorf("%s (%s) contains git push literal on the commit-path closure", path, funcName)
 				}
 			}
 			checkLiterals := func(node ast.Node, funcName string) {
