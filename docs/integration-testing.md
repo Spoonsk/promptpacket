@@ -137,6 +137,18 @@ cover skip/bad-forge behaviour, success/failure cleanup, PAT-expiry exit code
 syntax checks. Those tests run in the normal PR gate (`go test ./...`) and
 never touch the network.
 
+Before any target branch push, notes mutation or PR creation, the canary runs a
+stale-target drift preflight comparing the target repository copies of the
+example pipeline/helper against this repository's `examples/` files (allowing
+only the documented target-copy adaptations); stale or missing target copies
+fail loudly naming `STALE CANARY TARGET` and the target path. Scheduled/manual
+canary failures are also never silent: a reporter job after both canary jobs
+opens or updates a single automated tracker issue with value-free diagnostics,
+the failing run link and recovery steps, and the next fully green run comments
+on and closes it (manual `simulate_failure` dispatch input for verification).
+See [canary.md](canary.md) for the target refresh procedure, failure tracking
+issue contract and current live status.
+
 ## PR gate vs live canary gating
 
 **Required PR gate — layers 1–3 on every PR, including forks.** `.github/workflows/ci.yml`

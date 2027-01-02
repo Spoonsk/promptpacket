@@ -9,10 +9,14 @@ variables (`PROMPTPACKET_CANARY_*`), the canary target repos, the provisioned
 target binaries and the Azure DevOps testbed pipeline/agent were
 renamed/re-provisioned; post-rename manual `workflow_dispatch` run
 `52352874120` (PR #60 head `bfe06ea`) passed both the GitHub and Azure DevOps
-jobs, including the private org-rules fetch and redaction scenario. The first
-scheduled nightly firing on the renamed repo remains to be observed. The PR
-gate is layers 1–3; see [integration-testing.md](integration-testing.md).
-Recorded in [ADR 0012](adr/0012-testing-and-canary-strategy.md).*
+jobs, including the private org-rules fetch and redaction scenario. Four
+scheduled nightly runs then failed after #66 because the canary target copies
+of the example pipeline/helper and the pinned binaries had gone stale; issue
+#96 refreshed the targets and added the target copy drift preflight and
+failure tracking described below. The latest verified manual run link is
+recorded on issue #96 (and in the Actions run history). The PR gate is layers
+1–3; see [integration-testing.md](integration-testing.md). Recorded in
+[ADR 0012](adr/0012-testing-and-canary-strategy.md).*
 
 ## What the canary exercises
 
@@ -82,6 +86,8 @@ regression.
 | `PROMPTPACKET_CANARY_FORGE` | for live run | unset → skip | `github` or `azuredevops`. |
 | `PROMPTPACKET_CANARY_POLL_TIMEOUT` | no | `300` | Seconds to wait for the PR comment marker. |
 | `PROMPTPACKET_CANARY_POLL_INTERVAL` | no | `5` | Seconds between comment/thread polls. |
+| `PROMPTPACKET_CANARY_SUMMARY_FILE` | no | unset (no summary file) | Path where `canary.py` writes one sanitized bounded single-line summary on every exit path (PASS, SKIPPED, config error exit 2, CREDENTIAL ERROR exit 3, FAIL/unexpected exit 1, simulated failure). The workflow captures it into the job `summary` output for the failure reporter. |
+| `PROMPTPACKET_CANARY_SIMULATE_FAILURE` | no | unset/false | Passed from the manual `simulate_failure` dispatch input; when `true`/`1`/`yes`/`on`, `canary.py` fails immediately with the fixed value-free simulated-failure message and summary without touching target repos/credentials (verification only). |
 
 ### GitHub canary
 
@@ -125,6 +131,83 @@ fragments and git remote-helper syntax before it can be written or printed.
 When org-rules env is absent the script runs the basic PR-comment canary with a
 direct synthetic note fixture and logs
 `canary: org-rules sub-scenario SKIPPED: ...`.
+
+## Target copy drift preflight (stale canary targets)
+
+Before any target branch push, notes mutation or PR creation, `canary/canary.py`
+clones the target base branch and compares the target repository's copies of
+the example pipeline/helper against the upstream `examples/` files in this
+checkout (the repository root is resolved from the script path; the workflow
+checks out the whole repository). Comparison is exact after normalizing line
+endings to LF (`\r\n` -> `\n`), except for the documented target-copy
+adaptations and the recorded upstream commit on the header line
+`# Upstream source: promptpacket examples/ ...` (any recorded value is
+accepted).
+
+| Forge target | Target file | Upstream example | Documented adaptation |
+| --- | --- | --- | --- |
+| GitHub `Spoonsk/promptpacket-canary` | `.github/workflows/promptpacket-pr-comment.yml` | `examples/github-actions/promptpacket-pr-comment.yml` | Header line recorded commit; env line `PROMPTPACKET_BIN: promptpacket` -> `PROMPTPACKET_BIN: bin/promptpacket` |
+| GitHub `Spoonsk/promptpacket-canary` | `.github/promptpacket/upsert-pr-comment.py` | `examples/github-actions/upsert-pr-comment.py` | Exact copy (LF-normalized) |
+| Azure DevOps `gastjosephj/Testing/basic-bio-page` main branch | `azure-pipelines/promptpacket-pr-comment.yml` | `examples/azure-devops/promptpacket-pr-comment.yml` | Header line recorded commit; `pool:` / `vmImage: ubuntu-latest` -> `pool: Default`; final helper invocation `python3 "${PROMPTPACKET_COMMENT_SCRIPT:-$BUILD_SOURCESDIRECTORY/azure-pipelines/upsert-pr-comment.py}" \` -> two-line Windows-agent fallback `if command -v python >/dev/null 2>&1; then python_bin=python; else python_bin=python3; fi` followed by `"$python_bin" "${PROMPTPACKET_COMMENT_SCRIPT:-$BUILD_SOURCESDIRECTORY/azure-pipelines/upsert-pr-comment.py}" \` |
+| Azure DevOps `gastjosephj/Testing/basic-bio-page` main branch | `azure-pipelines/upsert-pr-comment.py` | `examples/azure-devops/upsert-pr-comment.py` | Exact copy (LF-normalized) |
+
+If any expected target file is missing or differs beyond those adaptations
+(for example an old target workflow without `--table-only`, a stale helper or
+a changed comment), `canary.py` fails with exit code 1 before creating the
+throwaway branch/PR or mutating notes, and emits a clear message naming the
+target:
+
+```text
+canary: FAIL: STALE CANARY TARGET: <forge> canary target repository <target> has out-of-date example copies: <relative path> (upstream example: examples/...) is missing or differs from the adapted upstream example. Refresh the canary target copies (and pinned binaries) per docs/canary.md (Refreshing the canary target copies section) and re-run.
+```
+
+Cleanup still removes the temporary directory; no PR, branch or note is
+created. Pinned binary staleness is not content-compared here: the canary
+assertion itself catches CLI/behaviour drift, so refresh the pinned binaries
+together with the target copies.
+
+### Refreshing the canary target copies
+
+When the drift preflight fails or `examples/` changes, refresh the target
+repositories together with their pinned binaries:
+
+1. **GitHub target (`Spoonsk/promptpacket-canary`)**:
+   - copy `examples/github-actions/promptpacket-pr-comment.yml` to
+     `.github/workflows/promptpacket-pr-comment.yml`, adapting only the header
+     line (record the new upstream commit/tag) and `PROMPTPACKET_BIN` to
+     `bin/promptpacket`;
+   - copy `examples/github-actions/upsert-pr-comment.py` to
+     `.github/promptpacket/upsert-pr-comment.py` (exact copy);
+   - build and replace the pinned Linux binary:
+     ```bash
+     CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o bin/promptpacket ./cmd/promptpacket
+     ```
+2. **Azure DevOps target (`gastjosephj/Testing/basic-bio-page`, `main`
+   branch)**:
+   - copy `examples/azure-devops/promptpacket-pr-comment.yml` to
+     `azure-pipelines/promptpacket-pr-comment.yml`, adapting only the header
+     line, `pool: Default` (self-hosted Windows agent) and the two-line Python
+     fallback invocation;
+   - copy `examples/azure-devops/upsert-pr-comment.py` to
+     `azure-pipelines/upsert-pr-comment.py` (exact copy);
+   - build and replace the pinned Windows binary:
+     ```bash
+     CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -o bin/promptpacket.exe ./cmd/promptpacket
+     ```
+3. Update the recorded upstream commit/tag in each target file header (and any
+   target README note) so the copied commit is recorded.
+4. Verify the Azure DevOps pipeline definition variables:
+   `PROMPTPACKET_BIN=bin/promptpacket.exe`, and `PROMPTPACKET_VIEW` unset or
+   `table` (the canary asserts the table view, so `list` would fail the
+   assertion); keep the automatic Build validation branch policy.
+5. Commit and push the refreshed target copies and binaries on the target base
+   branches.
+6. Run the **Canary** workflow manually (`workflow_dispatch`) or wait for the
+   scheduled nightly run and confirm both jobs pass (the next fully green run
+   also comments on and closes any open failure tracker issue).
+
+The pinned binaries must be refreshed together with the copies; the canary
+assertion catches CLI/behaviour drift if an old binary is left behind.
 
 ## PAT scopes and credentials
 
@@ -194,7 +277,9 @@ The GitHub canary job also hardcodes the synthetic target repo defaults
 (`PROMPTPACKET_CANARY_GITHUB_REPOSITORY=Spoonsk/promptpacket-canary`,
 `PROMPTPACKET_CANARY_ORG_RULES_REPOSITORY=Spoonsk/promptpacket-canary-org-rules`,
 `_PATH=rules.json`) as workflow env defaults; secrets/variables are referenced
-only in `env:`, never in `if:` expressions.
+only in `env:`, never in `if:` expressions. The failure reporter job uses only
+the workflow's built-in `GITHUB_TOKEN` (`${{ github.token }}`) with job-scoped
+`issues: write` permission; it needs no extra repository secrets or variables.
 
 ## Workflow gating and non-required status
 
@@ -202,22 +287,93 @@ only in `env:`, never in `if:` expressions.
 
 - triggers: `schedule` (nightly UTC) + `workflow_dispatch` **only** — no pull
   request event trigger, no `pull_request_target`;
-- same-repo guard on each job: `if: github.repository == 'Spoonsk/promptpacket'`;
-- main-repository permissions read-only: `contents: read`;
+- same-repo guard on each job: `github.repository == 'Spoonsk/promptpacket'`
+  (canary jobs use `if: github.repository == 'Spoonsk/promptpacket'`; the
+  reporter uses `if: always() && github.repository == 'Spoonsk/promptpacket'`);
+- main-repository permissions read-only: top-level `permissions: contents: read`;
+  the two canary jobs keep only that read permission (no `issues: write`),
+  and only the reporter job adds job-scoped `issues: write` alongside
+  `contents: read`;
 - `concurrency` serialises canary runs; job/step timeouts bound runs;
-- builds `dist/promptpacket` and runs `python3 canary/canary.py`;
+- builds `dist/promptpacket` and runs `python3 canary/canary.py`; the reporter
+  job runs `python3 canary/report_canary_failure.py` after both canary jobs
+  (`needs: [github-canary, azure-devops-canary]`, `always()`);
+- manual `workflow_dispatch` adds a boolean `simulate_failure` input (default
+  `false`, documented below) for live verification of the failure path;
 - is **not a required PR check**; fork PRs never receive these secrets. Layers
   1–3 (`go test ./...` etc.) are the required gate on every PR including forks.
 
 Current live status: repository secrets/variables are configured under
 `PROMPTPACKET_CANARY_*`; manual `workflow_dispatch` run `52352874120` passed both
-the GitHub and Azure DevOps legs after the rename; the first scheduled nightly
-firing on the renamed repo remains to be observed. The Azure DevOps test
+the GitHub and Azure DevOps legs after the rename. Four scheduled nightly runs
+failed after #66 because the target copies of the example pipeline/helper and
+the pinned binaries had gone stale; issue #96 refreshed the targets and added
+the target drift preflight and failure tracking above/below, and the latest
+verified manual run link is recorded on issue #96. The Azure DevOps test
 project has an automatic Build validation branch policy (`promptpacket PR
 comment (advisory)`) pointing at the test repo's adapted #7 pipeline copy
 (`azure-pipelines/promptpacket-pr-comment.yml`, pipeline
 `promptpacket-pr-comment-canary`, variable `PROMPTPACKET_BIN` ->
 `bin/promptpacket.exe`, self-hosted agent `promptpacket-canary-local`).
+
+## Canary failure tracking (automated tracker issue)
+
+A third job, `canary-failure-reporter`, runs after both canary jobs
+(`needs: [github-canary, azure-devops-canary]`,
+`if: always() && github.repository == 'Spoonsk/promptpacket'`) and runs
+`canary/report_canary_failure.py` (Python 3 standard library only). It is the
+only job with job-scoped `issues: write` permission (alongside `contents: read`);
+the two canary jobs and top-level workflow permissions stay read-only
+(`contents: read`), and secrets/variables are only referenced in `env:` lines,
+never in `if:` expressions. The reporter authenticates with the workflow's
+built-in `GITHUB_TOKEN` (`${{ github.token }}`) against `GITHUB_API_URL`.
+
+- The tracker is a single issue titled `Live canary failing (automated tracker)`
+  identified by the hidden body marker
+  `<!-- promptpacket-canary-failure-tracker -->`. The reporter lists repository
+  issues (`state=all`, paginated, skipping pull requests) and never creates a
+  duplicate tracker.
+- If either canary job result is `failure`, the reporter creates the tracker
+  issue, or updates the existing tracker body and reopens it if it was closed.
+  The body names the failing forge/job(s) and their result(s), includes the
+  value-free bounded per-job summary (never raw logs, tokens or secrets), links
+  the failing workflow run, and gives recovery instructions:
+  - inspect the failed run log;
+  - if the summary reports `STALE CANARY TARGET`, refresh the target copies per
+    the refresh procedure above;
+  - if it reports `CREDENTIAL ERROR` (exit code 3), rotate the relevant
+    `PROMPTPACKET_CANARY_*` secret/variable;
+  - re-run the **Canary** workflow manually or wait for the schedule;
+  - the next fully green run comments on and closes the issue.
+  The body links `docs/canary.md`.
+- If both canary jobs are `success`, the reporter comments on an open tracker
+  issue with the green run link and closes it (`state: closed`,
+  `state_reason: completed`); with no tracker issue or an already closed
+  tracker it does nothing. A successful run never leaves a stale open tracker.
+- If results are `skipped`/`cancelled` (neither failure nor both success), it
+  is a no-op and never opens a false failure issue.
+
+Each canary job captures a value-free single-line summary written by
+`PROMPTPACKET_CANARY_SUMMARY_FILE` on every exit path (PASS, SKIPPED, config
+error exit 2, CREDENTIAL ERROR exit 3, FAIL/unexpected exit 1, simulated
+failure), strips newlines and exposes it as the job output `summary` (preserving
+the original step exit code, so a failed canary job stays failed; if an earlier
+build step fails the summary may be empty). The summary is secret-scrubbed and
+bounded (400 characters). The reporter scrubs the token again, collapses
+newlines and bounds the summary it posts.
+
+### Manual failure-path verification (`workflow_dispatch` `simulate_failure`)
+
+The `Canary` workflow adds a `workflow_dispatch` boolean input
+`simulate_failure` (default `false`). When dispatched with
+`simulate_failure=true`, each canary job fails immediately with the fixed
+value-free message and summary
+`canary: FAIL: simulated canary failure (manual dispatch input)` (through
+`PROMPTPACKET_CANARY_SIMULATE_FAILURE`), without touching target repositories or
+credentials; the reporter then creates/updates the tracker issue. A following
+normal `Canary` dispatch (or scheduled run) with both jobs passing comments the
+green run link on the tracker and closes it. This input is for verification of
+the failure path only; scheduled runs use the default `false`.
 
 ## Org-rules canary repo
 
@@ -354,8 +510,14 @@ otherwise the run fails if any cleanup step failed.
   your test repo differs.
 - **Live status:** repository secrets/variables are configured under
   `PROMPTPACKET_CANARY_*` and post-rename manual `workflow_dispatch` run
-  `52352874120` passed both forge legs; the first scheduled nightly firing on the
-  renamed repo remains to be observed. The canary tests in `canary/` cover skip, bad
-  forge, GitHub/ADO mock success and failure cleanup, PAT-expiry exit code 3,
-  org-rules success redaction by the org-only rule and bad-pin loud warning,
-  workflow structure and Python syntax without network access.
+  `52352874120` passed both forge legs; after four scheduled nightly runs
+  failed following #66 on stale target copies, issue #96 refreshed the canary
+  targets and added the drift preflight and failure tracking, and the latest
+  verified manual run link is recorded on issue #96. The canary tests in
+  `canary/` cover skip, bad forge, GitHub/ADO mock success and failure cleanup,
+  PAT-expiry exit code 3, org-rules success redaction by the org-only rule and
+  bad-pin loud warning, target copy drift preflight (stale/missing files and
+  allowed CRLF/header variations), summary file exit paths, simulated failure,
+  the failure reporter mock HTTP tests (create/update/reopen/green close/no-op/
+  pagination/PR skip/sanitize/auth failure), workflow structure and Python
+  syntax without network access.

@@ -59,6 +59,10 @@ ORG_REDACTED_TOKEN = "[REDACTED:token]"
 
 GIT_NOTE_REF = "refs/notes/promptpacket"
 
+SUMMARY_MAX_LENGTH = 400
+SIMULATED_FAILURE_MESSAGE = "canary: FAIL: simulated canary failure (manual dispatch input)"
+UPSTREAM_HEADER_PREFIX = "# Upstream source: promptpacket examples/"
+
 
 class CanaryError(Exception):
     exit_code = 1
@@ -111,6 +115,29 @@ def emit(message, stream=None):
 
 def emit_err(message):
     emit(message, stream=sys.stderr)
+
+
+def write_summary(message):
+    """Write one sanitized bounded single-line summary when the env requests it."""
+    path = env_str("PROMPTPACKET_CANARY_SUMMARY_FILE")
+    if not path:
+        return
+    line = sanitize(message)
+    line = " ".join(line.split())
+    if len(line) > SUMMARY_MAX_LENGTH:
+        line = line[: SUMMARY_MAX_LENGTH - 3] + "..."
+    try:
+        parent = os.path.dirname(path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(line + "\n")
+    except Exception:
+        emit_err("canary: warning: could not write canary summary file")
+
+
+def simulated_failure_requested():
+    return env_str("PROMPTPACKET_CANARY_SIMULATE_FAILURE").lower() in ("1", "true", "yes", "on")
 
 
 def env_str(name, default=""):
@@ -696,6 +723,7 @@ class State:
         self.pr_id = None
         self.auth = target_auth_entries(settings)
         self.org_expected = False
+        self.skip_remote_cleanup = False
 
 
 def clone_target(settings, workdir, clone_dir, auth):
@@ -707,6 +735,104 @@ def clone_target(settings, workdir, clone_dir, auth):
     )
     for key, value in (("user.name", "promptpacket canary"), ("user.email", "canary@example.invalid"), ("commit.gpgsign", "false")):
         run_git(["config", key, value], cwd=clone_dir, auth_entries=auth)
+
+
+def normalize_target_text(text):
+    normalized = text.replace("\r\n", "\n")
+    return re.sub(
+        r"(?m)^" + re.escape(UPSTREAM_HEADER_PREFIX) + r".*$",
+        UPSTREAM_HEADER_PREFIX + "<recorded upstream commit>",
+        normalized,
+    )
+
+
+def replace_adaptation_once(text, old, new, label):
+    if text.count(old) != 1:
+        raise CanaryError(
+            "canary upstream example adaptation %s did not match exactly once; update the target copy refresh logic and docs/canary.md" % label
+        )
+    return text.replace(old, new, 1)
+
+
+def expected_target_copy(forge, relative_path, upstream_text):
+    text = upstream_text.replace("\r\n", "\n")
+    if forge == "github" and relative_path == ".github/workflows/promptpacket-pr-comment.yml":
+        text = replace_adaptation_once(
+            text,
+            "\n      PROMPTPACKET_BIN: promptpacket\n",
+            "\n      PROMPTPACKET_BIN: bin/promptpacket\n",
+            "github PROMPTPACKET_BIN",
+        )
+    elif forge == "azuredevops" and relative_path == "azure-pipelines/promptpacket-pr-comment.yml":
+        text = replace_adaptation_once(
+            text,
+            "\npool:\n  vmImage: ubuntu-latest\n",
+            "\npool: Default\n",
+            "azuredevops pool",
+        )
+        text = replace_adaptation_once(
+            text,
+            "\n          python3 \"${PROMPTPACKET_COMMENT_SCRIPT:-$BUILD_SOURCESDIRECTORY/azure-pipelines/upsert-pr-comment.py}\" \\\n",
+            "\n          if command -v python >/dev/null 2>&1; then python_bin=python; else python_bin=python3; fi\n"
+            "          \"$python_bin\" \"${PROMPTPACKET_COMMENT_SCRIPT:-$BUILD_SOURCESDIRECTORY/azure-pipelines/upsert-pr-comment.py}\" \\\n",
+            "azuredevops python fallback",
+        )
+    return normalize_target_text(text)
+
+
+def target_copy_pairs(forge):
+    if forge == "github":
+        return (
+            (".github/workflows/promptpacket-pr-comment.yml", "examples/github-actions/promptpacket-pr-comment.yml"),
+            (".github/promptpacket/upsert-pr-comment.py", "examples/github-actions/upsert-pr-comment.py"),
+        )
+    return (
+        ("azure-pipelines/promptpacket-pr-comment.yml", "examples/azure-devops/promptpacket-pr-comment.yml"),
+        ("azure-pipelines/upsert-pr-comment.py", "examples/azure-devops/upsert-pr-comment.py"),
+    )
+
+
+def target_repository_label(settings):
+    if settings.forge == "github":
+        return settings.repository
+    return "%s/%s/%s" % (settings.organization, settings.project, settings.repository)
+
+
+def read_text_file(path):
+    try:
+        with open(path, "rb") as handle:
+            return handle.read().decode("utf-8")
+    except Exception:
+        return None
+
+
+def check_target_copy_drift(settings, clone_dir):
+    """Fail loudly before any target mutation when canary target copies are stale."""
+    repository_root = Path(__file__).resolve().parents[1]
+    problems = []
+    for relative_path, upstream_relative in target_copy_pairs(settings.forge):
+        upstream_text = read_text_file(repository_root / upstream_relative)
+        if upstream_text is None:
+            raise CanaryError("canary upstream example file is missing from this checkout: " + upstream_relative)
+        expected = expected_target_copy(settings.forge, relative_path, upstream_text)
+        target_path = Path(clone_dir) / relative_path
+        if not target_path.is_file():
+            problems.append("%s (upstream example: %s) is missing" % (relative_path, upstream_relative))
+            continue
+        actual_text = read_text_file(target_path)
+        if actual_text is None:
+            problems.append("%s (upstream example: %s) is unreadable" % (relative_path, upstream_relative))
+            continue
+        if normalize_target_text(actual_text) != expected:
+            problems.append(
+                "%s (upstream example: %s) differs from the adapted upstream example" % (relative_path, upstream_relative)
+            )
+    if problems:
+        raise CanaryError(
+            "STALE CANARY TARGET: %s canary target repository %s has out-of-date example copies: %s. "
+            "Refresh the canary target copies (and pinned binaries) per docs/canary.md (Refreshing the canary target copies section) and re-run."
+            % (settings.forge, target_repository_label(settings), "; ".join(problems))
+        )
 
 
 def remote_ref_exists(settings, clone_dir, auth, ref):
@@ -1081,6 +1207,15 @@ def cleanup(state):
     settings = state.settings
     errors = []
     auth = state.auth
+    if state.skip_remote_cleanup:
+        if state.workdir and os.path.isdir(state.workdir):
+            try:
+                rmtree_force(state.workdir)
+            except Exception as exc:
+                errors.append("removing temporary directory: " + sanitize(str(exc)))
+        for err in errors:
+            emit_err("canary: cleanup warning: " + sanitize(err))
+        return errors
     if state.pr_id is not None:
         try:
             if settings.forge == "github":
@@ -1196,6 +1331,11 @@ def run_canary(settings):
         clone_dir = os.path.join(workdir, "repo")
         state.clone_dir = clone_dir
         clone_target(settings, workdir, clone_dir, state.auth)
+        try:
+            check_target_copy_drift(settings, clone_dir)
+        except CanaryError:
+            state.skip_remote_cleanup = True
+            raise
         fetch_remote_notes(settings, clone_dir, state.auth)
         state.branch = make_branch_name(settings.forge)
         run_git(["checkout", "-q", "-b", state.branch], cwd=clone_dir, auth_entries=state.auth)
@@ -1213,28 +1353,42 @@ def run_canary(settings):
 def main(argv):
     if argv and argv[0] == "git-credential":
         return credential_helper_main()
+    if simulated_failure_requested():
+        emit_err(SIMULATED_FAILURE_MESSAGE)
+        write_summary(SIMULATED_FAILURE_MESSAGE)
+        return 1
     try:
         settings = load_settings()
     except SkipCanary as exc:
-        emit("CANARY SKIPPED: " + str(exc))
+        message = "CANARY SKIPPED: " + str(exc)
+        emit(message)
+        write_summary(message)
         return 0
     except ConfigError as exc:
-        emit_err("canary: error: " + sanitize(exc.message))
+        message = "canary: error: " + sanitize(exc.message)
+        emit_err(message)
+        write_summary(message)
         return exc.exit_code
     try:
         run_canary(settings)
     except CanaryError as exc:
         if exc.exit_code == 2:
-            emit_err("canary: error: " + sanitize(exc.message))
+            message = "canary: error: " + sanitize(exc.message)
         elif exc.exit_code == 3:
-            emit_err("canary: CREDENTIAL ERROR: " + sanitize(exc.message))
+            message = "canary: CREDENTIAL ERROR: " + sanitize(exc.message)
         else:
-            emit_err("canary: FAIL: " + sanitize(exc.message))
+            message = "canary: FAIL: " + sanitize(exc.message)
+        emit_err(message)
+        write_summary(message)
         return exc.exit_code
     except Exception as exc:  # never dump a traceback that might include local env values
-        emit_err("canary: FAIL: unexpected error: " + sanitize(str(exc)))
+        message = "canary: FAIL: unexpected error: " + sanitize(str(exc))
+        emit_err(message)
+        write_summary(message)
         return 1
-    emit("canary: PASS: %s canary completed cleanly" % settings.forge)
+    message = "canary: PASS: %s canary completed cleanly" % settings.forge
+    emit(message)
+    write_summary(message)
     return 0
 
 
