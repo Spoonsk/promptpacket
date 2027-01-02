@@ -1,6 +1,6 @@
 # ADR 0003: Redaction security model and immutable built-in floor
 
-Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-31); amended (2027-01-01)
+Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-31); amended (2027-01-01); amended (2027-01-02)
 
 ## Context
 
@@ -242,3 +242,32 @@ mechanics live in [redaction-rules.md](../redaction-rules.md),
   defensive pass or immutable-floor rule changes.
 - Evidence: issue #92; [ADR 0005](0005-git-notes-transport-and-commit-path-contract.md)
   2027-01-01 amendment; [transport.md](../transport.md).
+
+### 2027-01-02 — issue #105 required repo/org redaction layer unavailable withholds evidence
+
+- A configured required repository or organization redaction layer that cannot
+  be loaded or verified is now a **withhold signal**, not a warn-and-continue
+  fallback for prompt evidence. `rulelayers.Loaded.RequiredUnavailable` is set
+  when committed `.promptpacket-rules.json` fails to parse/load, when the
+  committed `.promptpacket.json` cannot be read/parsed or its `orgRules` pointer
+  is malformed, or when the configured org rules cache is missing, stale,
+  digest-mismatched or invalid. The shared predicate
+  `config.Effective.PrivacyLayerUnavailable` combines that flag with a
+  configured org policy that is not in force (ADR 0007 2027-01-02 amendment).
+- When required layers are unavailable: commit hooks warn value-free and write
+  no capture entry, trailer or note while retaining the pending spool (the Git
+  commit still succeeds); explicit `promptpacket capture` and
+  `promptpacket backfill` fail non-zero before writing evidence/watermark/notes;
+  explicit notes publication refuses with no remote write (ADR 0005 2027-01-02
+  amendment).
+- **Optional local debugging rules remain advisory.** An invalid or unreadable
+  `PROMPTPACKET_RULES_FILE` override still warns
+  `LOCAL REDACTION RULES ARE NOT IN FORCE` and never withholds evidence, and
+  match-nothing advisory rules never withhold either. The immutable built-in
+  redaction floor, additive-only layering order, rule file format/validation,
+  and `promptpacket rules test --corpus` effective-stack semantics are
+  unchanged. No new network call, schema field or config/policy key is added.
+- Evidence: issue #105; [redaction-rules.md](../redaction-rules.md);
+  [configuration.md](../configuration.md); [transport.md](../transport.md);
+  `internal/rulelayers`, `internal/config`, `internal/transport`,
+  `internal/publish`, `internal/cli` tests.

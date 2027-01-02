@@ -1,6 +1,6 @@
 # ADR 0007: Layered configuration and pinned org policy
 
-Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-29); amended (2026-12-31); amended (2027-01-01)
+Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-29); amended (2026-12-31); amended (2027-01-01); amended (2027-01-02)
 
 ## Context
 
@@ -289,4 +289,41 @@ in PR #37.
   org-policy semantics change.
 - Evidence: issue #92; [configuration.md](../configuration.md);
   [ADR 0005](0005-git-notes-transport-and-commit-path-contract.md) 2027-01-01
+  amendment.
+
+### 2027-01-02 — issue #105 configured org policy not in force withholds unpolicied evidence
+
+- **Configured-but-unavailable policy must not write unpolicied evidence.** A
+  committed `orgPolicy` pointer that is configured but not in force (cache
+  missing/deleted, invalid metadata, stale pin, digest mismatch, invalid cached
+  policy, malformed pointer or unreadable committed config) now withholds
+  PromptPacket evidence instead of falling back to writing under a silently
+  skipped policy. The shared predicate
+  `config.Effective.PrivacyLayerUnavailable(loaded)` is true when
+  `loaded.RequiredUnavailable` (required repo/org redaction layer unavailable;
+  ADR 0003 2027-01-02 amendment) or `Policy.Configured && !Policy.InForce`.
+  Optional local `PROMPTPACKET_RULES_FILE` rules stay advisory and never gate.
+- **Surface behavior:** commit hooks succeed (never blocking `git commit`), warn
+  clearly/value-free (`prompt log withheld: ... pending spool retained; restore
+  connectivity and re-pull policy/rules with promptpacket init, then use
+  promptpacket backfill for missed commits`), and write no capture entry,
+  trailer or note; explicit `promptpacket capture` and `promptpacket backfill`
+  refuse non-zero before writing spool/watermark/notes/remote; explicit
+  publication (`publish --push`, including `backfill --push`) refuses with
+  failed status and recovery guidance and no remote write or local notes
+  reconciliation; `publish` preview remains read-only and unaffected
+  (ADR 0005 2027-01-02 amendment).
+- **Unchanged:** `init` fetch/cache stays warn-only on fetch failure and
+  malformed committed pointer still fails `init` loudly; `config`/`doctor`
+  read-only reporting of not-in-force stays unchanged; no new config setting,
+  policy key, CLI flag or schema bump is added; no network call is added to
+  hook/capture/backfill/publish gate paths; hooks still read caches only. The
+  `reasoningTailCapture` default remains **true** and `reasoningTailLength`
+  default remains **2000** (#69 unchanged). Recovery is restoring/re-pulling
+  the policy and repo/org rules (for example `promptpacket init`) and then using
+  explicit `promptpacket backfill` for commits missed while withheld.
+- Evidence: issue #105; [configuration.md](../configuration.md);
+  [transport.md](../transport.md); `internal/config`, `internal/rulelayers`,
+  `internal/transport`, `internal/publish`, `internal/cli` tests;
+  [ADR 0003](0003-redaction-security-model-and-immutable-floor.md) 2027-01-02
   amendment.

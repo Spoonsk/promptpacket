@@ -1548,6 +1548,10 @@ func runCapture(args []string, stdout, stderr io.Writer) int {
 	for _, w := range loadedRules.Warnings {
 		fmt.Fprintf(stderr, "%s: warning: %s\n", binaryName, w)
 	}
+	if eff.PrivacyLayerUnavailable(loadedRules) {
+		fmt.Fprintf(stderr, "%s capture: configured repository/org privacy layer is not in force; no prompt log written and capture watermark not advanced; restore connectivity and re-pull policy/rules with promptpacket init, then re-run capture (after restoration, promptpacket backfill can attach missed commits)\n", binaryName)
+		return 1
+	}
 	reasoningLen := config.DefaultInt(config.SettingReasoningTailLength)
 	if _, ok := eff.ByKey[config.SettingReasoningTailLength]; ok {
 		reasoningLen = eff.Int(config.SettingReasoningTailLength)
@@ -1751,6 +1755,10 @@ func runBackfill(args []string, stdout, stderr io.Writer) int {
 	loadedRules := rulelayers.LoadForRepo(repo)
 	for _, w := range loadedRules.Warnings {
 		fmt.Fprintf(stderr, "%s: warning: %s\n", binaryName, w)
+	}
+	if eff.PrivacyLayerUnavailable(loadedRules) {
+		fmt.Fprintf(stderr, "%s backfill: %s\n", binaryName, backfill.PrivacyLayerUnavailableError)
+		return 1
 	}
 	reasoningLen := config.DefaultInt(config.SettingReasoningTailLength)
 	if _, ok := eff.ByKey[config.SettingReasoningTailLength]; ok {
@@ -1992,7 +2000,14 @@ func printPublishPlain(w io.Writer, res publish.Result) {
 			if recovery == "" {
 				recovery = publish.RecoveryCommand(res.Remote)
 			}
-			fmt.Fprintf(w, "Status: failed — publication to remote %s did not complete under the bounded non-force retries; local notes were retained and the push was never forced or deleted (the remote stays at its last valid state unless a post-push verification or local-head-advance failure left it unverified). Recovery: %s\n", res.Remote, recovery)
+			switch {
+			case res.Withheld:
+				fmt.Fprintf(w, "Status: failed — publication withheld before any remote write or local notes reconciliation (configured repository/org privacy layer or configuration is not in force; remote and local notes refs were left unchanged). Recovery: %s\n", recovery)
+			case res.LastFailure != nil:
+				fmt.Fprintf(w, "Status: failed — publication to remote %s did not complete under the bounded non-force retries; local notes were retained and the push was never forced or deleted (the remote stays at its last valid state unless a post-push verification or local-head-advance failure left it unverified). Recovery: %s\n", res.Remote, recovery)
+			default:
+				fmt.Fprintf(w, "Status: failed — publication did not complete before any remote write or local notes reconciliation (local notes were retained and the remote was left unchanged). Recovery: %s\n", recovery)
+			}
 		}
 	default:
 		fmt.Fprintf(w, "Status: %s\n", res.Status)

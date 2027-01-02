@@ -92,7 +92,12 @@ validates it strictly **before applying any changes**:
 
 At runtime (hooks), an invalid repo rules file warns loudly
 (`REPO REDACTION RULES ARE NOT IN FORCE: ...`) on every hook invocation and is
-ignored while built-in rules (and any other valid layers) still run; commits
+never silently treated as in force. Because this is a configured required
+layer, the hooks withhold hook-time capture/attachment (no trailer/note, pending
+spool retained, commit succeeds, value-free withholding warning), and explicit
+`promptpacket capture`/`backfill` fail non-zero before writing, and explicit
+`promptpacket publish --push` refuses with no remote write (issue #105). Built-in
+rules (and any other valid layers) still run for read-only redaction; commits
 are never blocked.
 
 **Sensitivity caution:** a rules file can itself be sensitive — a pattern can
@@ -207,10 +212,19 @@ it can appear in a banner or init action.
 
 At runtime (every hook/redaction invocation), if `.promptpacket.json` has
 `orgRules` but the cache/meta is missing, stale (meta does not match the
-committed pointer), digest-mismatched or invalid, the loader refuses the cache,
-prints the same unmistakable `ORG REDACTION RULES ARE NOT IN FORCE` warning
-every invocation, and proceeds with built-in + repo (+ valid local debug) rules.
-It never silently treats redaction as complete. Commits are still not blocked.
+committed pointer), digest-mismatched or invalid, the loader refuses the cache
+and prints the same unmistakable `ORG REDACTION RULES ARE NOT IN FORCE` warning
+every invocation. Because this is a configured required layer, hook-time
+capture/attachment is withheld (no trailer/note; pending spool retained; the
+Git commit succeeds), explicit `promptpacket capture` and `promptpacket backfill`
+refuse non-zero before writing, and explicit publication (`publish --push`,
+including `backfill --push`) refuses with failed status and recovery without a
+remote write (issue #105). Read-only redaction/reporting still uses built-in +
+repo (+ valid local debug) rules. Restore connectivity and re-pull the policy/
+rules with `promptpacket init`, then use explicit `promptpacket backfill` for
+missed commits. It never silently treats redaction as complete. Commits are
+still not blocked. Optional local debugging rules remain advisory and never
+withhold.
 
 ## Local debugging override — `PROMPTPACKET_RULES_FILE`
 
@@ -236,8 +250,11 @@ over pending entries, so commits with synthetic prompt entries get custom rules
 applied alongside built-ins. `commit-msg` and `post-commit` use the same layered
 rules so the trailer hash matches the attached note. Rules-layer warnings are
 printed loudly on stderr from the hook; they are warn-only and never block a
-commit. If redaction itself fails, existing behavior holds: warn loudly and
-attach nothing (never store raw).
+commit. A missing/invalid configured required repo or org layer withholds
+hook-time capture/attachment (pending spool retained; commit succeeds) while
+optional local debugging rules remain advisory warnings only (issue #105). If
+redaction itself fails, existing behavior holds: warn loudly and attach nothing
+(never store raw).
 
 ## Testing a rules file — `promptpacket rules test`
 

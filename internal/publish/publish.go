@@ -16,8 +16,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Spoonsk/promptpacket/internal/config"
 	"github.com/Spoonsk/promptpacket/internal/gitutil"
 	"github.com/Spoonsk/promptpacket/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/rulelayers"
 )
 
 // SchemaVersion identifies the value-free JSON report shape.
@@ -102,6 +104,10 @@ type Result struct {
 	MergedFromRemote              bool          `json:"mergedFromRemote,omitempty"`
 	Reconciled                    bool          `json:"reconciled,omitempty"`
 	PushedOID                     string        `json:"pushedOid,omitempty"`
+	// Withheld marks a refusal by the required-privacy/configuration gate. It
+	// is intentionally excluded from the JSON report shape (json:"-") and is
+	// only used to render accurate value-free human status wording.
+	Withheld bool `json:"-"`
 }
 
 // RecoveryCommand is the value-free recovery hint surfaced when publication
@@ -521,6 +527,25 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 
 	if !opts.Push {
 		return runPreview(ctx, opts, remote, res)
+	}
+	// Explicit publication is gated on configured required privacy layers being
+	// in force. This runs before any temp ref creation, local notes
+	// reconciliation or remote write; refusal is value-free and leaves both
+	// the remote and local notes refs unchanged.
+	commonGitDir := opts.Repo.CommonGitDirContext(ctx)
+	eff := config.Load(config.LoadOptions{RepoRoot: opts.Repo.Root, CommonGitDir: commonGitDir})
+	loaded := rulelayers.Load(opts.Repo.Root, commonGitDir)
+	if ctx.Err() != nil {
+		res.Status = "failed"
+		res.PublicationStatus = "failed"
+		return res, ctx.Err()
+	}
+	if eff.HardError() != nil || eff.PrivacyLayerUnavailable(loaded) {
+		res.Status = "failed"
+		res.PublicationStatus = "failed"
+		res.Withheld = true
+		res.Recovery = "restore connectivity and re-pull the configured policy/rules with promptpacket init, inspect promptpacket config and promptpacket doctor, then retry promptpacket publish --push (no remote write or local notes reconciliation was attempted)"
+		return res, errors.New("publication withheld: configuration or configured repository/org privacy layer is not in force; no remote write or local notes reconciliation attempted")
 	}
 	return runPublish(ctx, opts, remote, res)
 }

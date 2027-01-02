@@ -1,6 +1,6 @@
 # ADR 0008: Privacy, visibility, pollution exclusions and network boundary
 
-Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-29); amended (2027-01-01); amended (2027-01-01)
+Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-29); amended (2027-01-01); amended (2027-01-01); amended (2027-01-02)
 
 ## Context
 
@@ -305,3 +305,27 @@ consideration, ADR 0010).
   `status.go`), `internal/backfill/backfill.go`, `internal/cli` (`publish`,
   `backfill`), [transport.md](../transport.md); [ADR 0005](0005-git-notes-transport-and-commit-path-contract.md)
   2027-01-01 issue #93 amendment.
+
+### 2027-01-02 — issue #105 client-side withholding and publication refusal add no network call
+
+- Required privacy layer unavailability (configured org policy not in force or
+  required repo/org redaction layer unavailable; ADR 0003/0007 2027-01-02
+  amendments) is diagnosed only from local committed config and per-clone
+  cache/file reads plus existing local git lookups. The withhold decision in
+  `commit-msg`/`post-commit`, the explicit `capture`/`backfill` refusals and the
+  `publish --push` publication gate add **no new network call site** and no
+  implicit remote write: the network call-site enumeration above is unchanged
+  (org policy/rules refresh remains `init`-only, and explicit publication stays
+  the only notes push path, now gated before any temp ref, fetch, reconcile or
+  push).
+- **Honest limitation (client-side gate):** this is a client-side guard. Raw
+  `git push` of git notes, manual notes ref manipulation, or an older
+  PromptPacket client can bypass it if the organization does not enforce the
+  policy server-side; existing historical notes are not retroactively scrubbed.
+  Server-side repository policy remains the enforcement boundary.
+- Withholding/refusal diagnostics remain value-free: fixed reason categories and
+  recovery guidance only; never prompt text, rule patterns, credentials, remote
+  URLs or secret values (ADR 0011 2027-01-02 amendment).
+- Evidence: issue #105; [configuration.md](../configuration.md);
+  [transport.md](../transport.md); `internal/publish`, `internal/transport`,
+  `internal/cli` tests.

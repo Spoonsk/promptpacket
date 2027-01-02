@@ -1,6 +1,6 @@
 # ADR 0005: Git-notes transport and commit-path contract
 
-Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-29); amended (2027-01-01); amended (2027-01-01)
+Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-29); amended (2027-01-01); amended (2027-01-01); amended (2027-01-02)
 
 ## Context
 
@@ -425,3 +425,40 @@ settings. Issue #31 decided retention (ADR 0010).
   [architecture.md](../architecture.md); [ADR 0004](0004-prompt-log-schema-and-versioning.md)
   2027-01-01 amendment; [ADR 0008](0008-privacy-visibility-and-network-boundary.md)
   2027-01-01 amendment.
+
+### 2027-01-02 — issue #105 withhold evidence when required privacy layers are unavailable
+
+- **Commit-path withholding (commit succeeds).** After the existing start step
+  (phase/budget/timeout seams preserved), both `commit-msg` and `post-commit`
+  evaluate the shared required-privacy predicate
+  (`config.Effective.PrivacyLayerUnavailable(rulelayers.Loaded)`: a configured
+  repo/org redaction layer could not be loaded/verified, or a configured
+  orgPolicy pointer is not in force). When unavailable they print one clear
+  value-free warning (`promptpacket: warning: prompt log withheld: configured
+  repository/org privacy layer is not in force; no prompt log entry, trailer or
+  note written, commit succeeds, pending spool retained; restore connectivity
+  and re-pull policy/rules with promptpacket init, then use promptpacket
+  backfill for missed commits`) and return nil/exit 0. `commit-msg` writes no
+  capture/spool entry and no trailer; `post-commit` writes/replaces no note and
+  does not drain the existing pending spool; the spool stays intact for later
+  recovery. No network call, no implicit remote write, no change to hook
+  timeout/merge/automated-sequence/filter semantics.
+- **Explicit capture/backfill refusal.** `promptpacket capture` and
+  `promptpacket backfill` fail non-zero (exit 1) with a value-free error and
+  recovery guidance before writing a pending spool, advancing the capture
+  watermark, attaching local notes or writing remotely; preview/read-only
+  `publish` preview remains unchanged.
+- **Publication gate.** The shared publication path gates `publish --push`
+  (and `backfill --push` through the explicit backfill refusal) before any temp
+  ref creation, local notes reconciliation or remote write: it returns failed
+  `status`/`publicationStatus` with value-free error and `recovery` guidance
+  (restore connectivity and re-pull policy/rules with `promptpacket init`,
+  inspect `promptpacket config`/`doctor`, then retry publication), leaving
+  every remote ref and the local notes ref unchanged and leaving no temp refs.
+  Preview stays read-only and unaffected; in-force publication status/reconcile
+  behavior is unchanged.
+- Evidence: issue #105; [transport.md](../transport.md); `internal/transport`,
+  `internal/cli`, `internal/publish` tests; [ADR 0003](0003-redaction-security-model-and-immutable-floor.md)
+  2027-01-02 amendment; [ADR 0007](0007-layered-configuration-and-org-policy.md)
+  2027-01-02 amendment; [ADR 0008](0008-privacy-visibility-and-network-boundary.md)
+  2027-01-02 amendment.

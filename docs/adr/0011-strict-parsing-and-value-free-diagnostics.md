@@ -1,6 +1,6 @@
 # ADR 0011: Strict parsing and value-free diagnostics
 
-Status: Accepted (2026-12-28)
+Status: Accepted (2026-12-28); amended (2027-01-02)
 
 ## Context
 
@@ -113,3 +113,20 @@ throughout [configuration.md](../configuration.md),
   [ADR 0007](0007-layered-configuration-and-org-policy.md),
   [ADR 0008](0008-privacy-visibility-and-network-boundary.md),
   [ADR 0013](0013-init-and-doctor-trust-boundaries.md).
+
+## Amendments
+
+### 2027-01-02 — issue #105 value-free withholding and refusal diagnostics
+
+- Evidence withholding and explicit capture/backfill/publication refusal
+  messages (ADR 0003/0005/0007/0008 2027-01-02 amendments) stay within this
+  value-free rule: they name fixed reason categories and recovery guidance
+  (`restore connectivity and re-pull policy/rules with promptpacket init`,
+  inspect `config`/`doctor`, retry/backfill) only. They never echo prompt text,
+  note bodies, rule patterns, credentials, secret values, configured criteria
+  text or arbitrary untrusted config values; publication refusal outputs do not
+  echo policy source URLs/tokens or remote URLs. Existing loud banners
+  (`ORG POLICY IS NOT IN FORCE`, `ORG/REPO/LOCAL REDACTION RULES ARE NOT IN
+  FORCE`) keep their documented source/path/commit/reason-category wording.
+- Evidence: issue #105; `internal/transport`, `internal/cli`, `internal/publish`
+  tests; [configuration.md](../configuration.md); [transport.md](../transport.md).

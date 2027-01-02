@@ -15,13 +15,22 @@ import (
 	"time"
 
 	"github.com/Spoonsk/promptpacket/internal/capture"
+	"github.com/Spoonsk/promptpacket/internal/config"
 	"github.com/Spoonsk/promptpacket/internal/gitutil"
 	"github.com/Spoonsk/promptpacket/internal/logschema"
 	"github.com/Spoonsk/promptpacket/internal/orchestrator"
 	"github.com/Spoonsk/promptpacket/internal/publish"
 	"github.com/Spoonsk/promptpacket/internal/redaction"
+	"github.com/Spoonsk/promptpacket/internal/rulelayers"
 	"github.com/Spoonsk/promptpacket/internal/transport"
 )
+
+// PrivacyLayerUnavailableError is the shared value-free refusal text used by
+// explicit backfill calls (CLI pre-check and direct Run defense-in-depth) when
+// a configured org policy is not in force or a required repo/org redaction
+// layer cannot be loaded/verified. It writes no prompt log/notes/watermark and
+// attempts no remote publication; restoration is via explicit re-pull/backfill.
+const PrivacyLayerUnavailableError = "configured repository/org privacy layer is not in force; no prompt log written and no remote publication attempted; restore connectivity and re-pull policy/rules with promptpacket init, then retry (after restoration, promptpacket backfill can attach missed commits)"
 
 // Options controls one backfill run.
 type Options struct {
@@ -106,6 +115,26 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	commonGitDir := strings.TrimSpace(opts.CommonGitDir)
 	if commonGitDir == "" {
 		commonGitDir = opts.Repo.CommonGitDirContext(ctx)
+	}
+	if err := ctx.Err(); err != nil {
+		return res, err
+	}
+	// Defense in depth for direct callers: explicit backfill must not attach
+	// local notes, advance the watermark or publish while configured required
+	// privacy layers are unavailable. Hooks/capture/publication already gate;
+	// this uses the same shared predicate and value-free recovery message as
+	// the CLI pre-check, and performs no network call.
+	eff := config.Load(config.LoadOptions{RepoRoot: opts.Repo.Root, CommonGitDir: commonGitDir})
+	loaded := rulelayers.Load(opts.Repo.Root, commonGitDir)
+	if err := ctx.Err(); err != nil {
+		return res, err
+	}
+	if eff.HardError() != nil || eff.PrivacyLayerUnavailable(loaded) {
+		if opts.Push {
+			res.PublicationStatus = "failed"
+			res.Recovery = "restore connectivity and re-pull the configured policy/rules with promptpacket init, then retry promptpacket backfill (after restoration, promptpacket backfill can attach missed commits)"
+		}
+		return res, errors.New(PrivacyLayerUnavailableError)
 	}
 	commits, err := resolveCommits(ctx, opts.Repo, rng)
 	if err != nil {

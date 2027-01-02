@@ -172,20 +172,28 @@ updated through reviewed pull requests like the wrapper pin.
   (`promptpacket/org-rules.json` + `org-rules.meta.json`, 0o600, not committed
   or tracked, shared by worktrees). Fetch/verify/validation failures print a
   loud `ORG REDACTION RULES ARE NOT IN FORCE` warning and stay warn-only;
-  `--dry-run` plans the fetch/cache action without fetching or writing. See
+  `--dry-run` plans the fetch/cache action without fetching or writing.
+  Downstream, a configured org rules layer that is not in force withholds
+  PromptPacket evidence (issue #105): hooks withhold capture/attachment with
+  the commit still succeeding and pending spool retained, and explicit
+  capture/backfill/publication refuse. See
   [redaction-rules.md](redaction-rules.md) for layering, format, credentials,
   fail-loud behavior and rules-file sensitivity cautions.
 - `settings` — committed behavior settings object (visible in review; strict
   unknown-key/type/range validation). See
   [configuration.md](configuration.md) for every setting, default, layer and
   tradeoff.
-- `orgPolicy` — optional pinned org policy pointer (`source`, repo-relative
+- `orgPolicy` - optional pinned org policy pointer (`source`, repo-relative
   `path`, pinned full 40-char lowercase hex `commit`, `sha256:<64 hex>`
   digest), fetched/verified by `init` into the per-clone common git dir cache
   (`promptpacket/org-policy.json` + `org-policy.meta.json`, 0o600, not
   committed); malformed pointer fails `init` loudly, unavailable/stale/invalid
   cache warns loudly `ORG POLICY IS NOT IN FORCE`, `--dry-run` plans the fetch
-  without fetching or writing. See [configuration.md](configuration.md) for
+  without fetching or writing. A configured policy that is not in force
+  withholds evidence downstream: hooks withhold capture/attachment while the
+  commit succeeds with the pending spool retained, and explicit capture/backfill/
+  publication refuse with recovery guidance; `init` remains warn-only on fetch
+  failure (issue #105). See [configuration.md](configuration.md) for
   layering, policy JSON format, validation and the immutable redaction floor.
 
 Current implementation: `init` creates/updates `.promptpacket.json` to
@@ -306,7 +314,10 @@ Windows ships the shell git uses to run hooks) that:
   terminal banner. A commit or push is never blocked. Missing capture data,
   a failed capture run, or a redaction failure prints a warning and attaches
   nothing — never a raw prompt (see architecture §2–§3 and the hook
-  warn-only decision);
+  warn-only decision). When a configured required repo/org redaction layer or
+  org policy is not in force, both commit hooks warn value-free and withhold
+  capture/trailer/note while retaining the pending spool (issue #105); explicit
+  capture/backfill/publication refuse;
 - preserves any pre-existing user hook: if `.git/hooks/post-commit` already
   exists and is not ours, `init` moves it aside (e.g.
   `post-commit.pre-promptpacket`) and the shim chains it, keeping its output

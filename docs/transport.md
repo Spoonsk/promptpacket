@@ -91,7 +91,11 @@ block before Git's comment/scissors block so Git's message cleanup keeps it.
 Both commit hooks are warn-only: the installed shims always exit 0, failures
 print a terminal banner and attach nothing, and a commit is never blocked. A
 fetch/push never blocks either (`pre-push` always exits 0 and performs no
-network call or remote write). Commit hooks also
+network call or remote write). When a configured required privacy layer is
+unavailable (a required repo/org redaction layer cannot be loaded/verified or a
+configured org policy is not in force), both hooks warn value-free and withhold
+capture/trailer/note while the commit succeeds and the pending spool is
+retained (issue #105). Commit hooks also
 make **no network calls** and run under a hard internal timeout per hook from
 the effective `hookTimeoutSeconds` setting (`DefaultHookTimeout` default 5s,
 issue #27; overridable at repo/machine/org-policy layers — see
@@ -175,6 +179,18 @@ promptpacket publish --push --remote origin  # explicit remote name
   indefinitely.
 - **`--push` is explicit, reconciled and never force-pushes.** Publication is
   shared with `promptpacket backfill --push` (`internal/publish`):
+  0. **Required privacy layer gate (issue #105):** before any temp ref
+     creation, fetch, reconcile or push, `--push` checks the shared required
+     privacy predicate (configured `orgPolicy` not in force or a required
+     repo/org redaction layer unavailable) and config hard errors. When
+     unavailable it returns failed `status`/`publicationStatus` with a
+     value-free error and `recovery` guidance (restore connectivity and re-pull
+     policy/rules with `promptpacket init`, inspect `promptpacket config`/
+     `doctor`, then retry), makes **no remote write**, does not reconcile
+     remote notes into local and leaves no temp refs; the local notes ref and
+     every remote ref are unchanged. Preview remains read-only and unaffected.
+     Explicit `backfill --push` also refuses before attaching local notes or
+     attempting publication while required layers are unavailable.
   1. **Safe remote fetch:** read the remote notes ref with `ls-remote`, then
      fetch `refs/notes/promptpacket` into a temporary internal ref
      (`refs/promptpacket/publish-remote-*`) with `--refmap=` so `init`'s forced
@@ -287,10 +303,17 @@ promptpacket publish --push --remote origin  # explicit remote name
   (placeholder types/counts only) and stores the redacted text. Rules-layer
   problems warn loudly on stderr (`REPO REDACTION RULES ARE NOT IN FORCE` /
   `ORG REDACTION RULES ARE NOT IN FORCE` / `LOCAL REDACTION RULES ARE NOT IN
-  FORCE`) and never block the commit; built-in rules always still run. If
+  FORCE`). A **configured required repository/org redaction layer or org policy
+  that is not in force withholds hook-time capture/attachment** (issue #105):
+  both `commit-msg` and `post-commit` print one clear value-free warning
+  (`prompt log withheld: ... pending spool retained; restore connectivity and
+  re-pull policy/rules with promptpacket init, then use promptpacket backfill
+  for missed commits`), write no capture entry, trailer or note, do not drain
+  the existing pending spool, and return 0 so the Git commit still succeeds.
+  Invalid optional local `PROMPTPACKET_RULES_FILE` debug rules remain advisory
+  warnings only and never withhold. Built-in rules always still run; if
   redaction cannot run at all, entries are not attached and a warning is
-  printed — raw prompt data is never stored. See
-  [redaction-rules.md](redaction-rules.md).
+  printed - raw prompt data is never stored. See [redaction-rules.md](redaction-rules.md).
 - **Trailer mismatch:** if a note was attached but the commit message lacks a
   matching `PromptPacket-Hash` (for example the `commit-msg` hook is
   missing), post-commit warns that the `commit-msg` hook may not be installed.
@@ -1069,7 +1092,10 @@ container format to the per-worktree spool:
   after warning if no trailer exists, rather than persisting stale. When every
   pending entry is filtered (excluded/orchestrator/stale), post-commit warns
   and drains the spool; merge/cherry-pick/revert/rebase-pick skips keep the
-  spool intact for the next ordinary commit.
+  spool intact for the next ordinary commit. When required privacy layers are
+  unavailable (issue #105), both hooks withhold capture/trailer/note and keep
+  the existing pending spool intact/drained nothing so a later ordinary commit
+  can attach it after policy/rules are restored.
 - The note is authoritative; author edits to the note are trust-based, as
   documented in [architecture.md](architecture.md).
 
