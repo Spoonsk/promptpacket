@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,31 @@ import (
 
 	"github.com/Spoonsk/promptpacket/internal/logschema"
 )
+
+// canonicalTestPath resolves a path to a canonical absolute form so Windows
+// 8.3 short names/symlinks (for example RUNNER~1) compare equal to the long
+// path the fixture builder and capture providers use.
+func canonicalTestPath(t *testing.T, path string) string {
+	t.Helper()
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		t.Fatalf("absolute path %q: %v", path, err)
+	}
+	if resolved, evalErr := filepath.EvalSymlinks(abs); evalErr == nil {
+		abs = resolved
+	}
+	return filepath.Clean(abs)
+}
+
+func sameTestPath(t *testing.T, a, b string) bool {
+	t.Helper()
+	ca := canonicalTestPath(t, a)
+	cb := canonicalTestPath(t, b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(ca, cb)
+	}
+	return ca == cb
+}
 
 const (
 	fixtureHumanLineOne     = "CANARY-FIXTURE-MULTILINE-HUMAN-LINE-1"
@@ -583,24 +609,29 @@ func TestCanaryFixtureCaptureSeedsBuildAndStaySynthetic(t *testing.T) {
 		if err := json.Unmarshal([]byte(line), &record); err != nil {
 			t.Fatalf("built claudecode line %d not JSON: %v", i+1, err)
 		}
-		if record.Type == "" || record.Cwd != repoDir {
-			t.Errorf("built claudecode line %d type/cwd = %q/%q, want non-empty type and cwd %q", i+1, record.Type, record.Cwd, repoDir)
+		if record.Type == "" || !sameTestPath(t, record.Cwd, repoDir) {
+			t.Errorf("built claudecode line %d type/cwd = %q/%q, want non-empty type and cwd matching %q (canonical %q)",
+				i+1, record.Type, record.Cwd, repoDir, canonicalTestPath(t, repoDir))
 		}
 		if _, err := time.Parse(time.RFC3339Nano, record.Timestamp); err != nil {
 			t.Errorf("built claudecode line %d timestamp %q is not RFC 3339: %v", i+1, record.Timestamp, err)
 		}
 	}
 
-	// SQLite databases: run a small stdlib sqlite3 assertion script.
-	script := `import json, sqlite3, sys
+	// SQLite databases: run a small stdlib sqlite3 assertion script. Paths are
+	// compared canonically so Windows short names/symlinks match the long path
+	// resolved by the builder while keeping the same-root assertion.
+	script := `import json, os, sqlite3, sys
 opencode_db, copilot_db, events_path, repo_root = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+def same_path(a, b):
+    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
 db = sqlite3.connect(opencode_db)
 sessions = db.execute("SELECT id, IFNULL(parent_id, ''), directory, title FROM session_v2 ORDER BY id").fetchall()
 ids = {row[0]: row for row in sessions}
 assert "ses_canary_capture" in ids and "ses_canary_orch_child" in ids, ids
 assert ids["ses_canary_orch_child"][1] == "ses_canary_capture", ids["ses_canary_orch_child"]
 for row in sessions:
-    assert row[2] == repo_root, (row[2], repo_root)
+    assert same_path(row[2], repo_root), (row[2], repo_root)
     assert "@" not in row[2], row[2]
 messages = db.execute("SELECT data, time_created FROM session_message ORDER BY seq").fetchall()
 joined = "\n".join(m[0] for m in messages)
@@ -613,7 +644,7 @@ for data, created in messages:
 db.close()
 db = sqlite3.connect(copilot_db)
 sessions = db.execute("SELECT id, cwd FROM sessions").fetchall()
-assert sessions == [("canary-copilot-session", repo_root)], sessions
+assert len(sessions) == 1 and sessions[0][0] == "canary-copilot-session" and same_path(sessions[0][1], repo_root), sessions
 turns = db.execute("SELECT turn_index, user_message, timestamp FROM turns ORDER BY turn_index").fetchall()
 assert len(turns) == 2, turns
 joined = "\n".join(t[1] for t in turns)
