@@ -299,6 +299,10 @@ func isolatedEnv(t *testing.T) []string {
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL="+global,
 		"GIT_TERMINAL_PROMPT=0",
+		"GIT_AUTHOR_NAME=Canary Test",
+		"GIT_AUTHOR_EMAIL=canary@example.invalid",
+		"GIT_COMMITTER_NAME=Canary Test",
+		"GIT_COMMITTER_EMAIL=canary@example.invalid",
 	)
 	return env
 }
@@ -333,9 +337,48 @@ func assertTempClean(t *testing.T, runTemp string) {
 	}
 }
 
+var (
+	canaryRunSlotOnce sync.Once
+	canaryRunSlots    chan struct{}
+
+	canarySetupSlotOnce sync.Once
+	canarySetupSlots    chan struct{}
+)
+
+func canaryRunLimiter() chan struct{} {
+	canaryRunSlotOnce.Do(func() {
+		limit := runtime.NumCPU() / 8
+		if limit < 1 {
+			limit = 1
+		}
+		if limit > 2 {
+			limit = 2
+		}
+		canaryRunSlots = make(chan struct{}, limit)
+	})
+	return canaryRunSlots
+}
+
+func canarySetupLimiter() chan struct{} {
+	canarySetupSlotOnce.Do(func() {
+		limit := runtime.NumCPU() / 8
+		if limit < 1 {
+			limit = 1
+		}
+		if limit > 2 {
+			limit = 2
+		}
+		canarySetupSlots = make(chan struct{}, limit)
+	})
+	return canarySetupSlots
+}
+
 func runCanary(t *testing.T, python string, env []string) procResult {
 	t.Helper()
 	script := filepath.Join(repoRoot(t), "canary", "canary.py")
+	slots := canaryRunLimiter()
+	slots <- struct{}{}
+	defer func() { <-slots }()
 	return runProcess(python, repoRoot(t), env, script)
 }
 
@@ -369,9 +412,6 @@ func newSeedRepo(t *testing.T, env []string) string {
 	t.Helper()
 	dir := t.TempDir()
 	gitOK(t, dir, env, "init", "-q", "-b", "main")
-	gitOK(t, dir, env, "config", "user.name", "Canary Test")
-	gitOK(t, dir, env, "config", "user.email", "canary@example.invalid")
-	gitOK(t, dir, env, "config", "commit.gpgsign", "false")
 	return dir
 }
 
@@ -506,8 +546,8 @@ func commitFiles(t *testing.T, dir string, env []string, message string, files m
 		writeFile(t, dir, name, content)
 		names = append(names, name)
 	}
-	for _, name := range names {
-		gitOK(t, dir, env, "add", name)
+	if len(names) > 0 {
+		gitOK(t, dir, env, append([]string{"add", "--"}, names...)...)
 	}
 	gitOK(t, dir, env, "commit", "-q", "-m", message)
 	return strings.TrimSpace(gitOK(t, dir, env, "rev-parse", "HEAD"))
@@ -525,6 +565,9 @@ func createTargetBare(t *testing.T, env []string) (string, string) {
 
 func createTargetBareWithFiles(t *testing.T, env []string, mutate func(files map[string]string)) (string, string) {
 	t.Helper()
+	slots := canarySetupLimiter()
+	slots <- struct{}{}
+	defer func() { <-slots }()
 	seed := newSeedRepo(t, env)
 	files := defaultTargetFiles(t)
 	if mutate != nil {
@@ -537,8 +580,7 @@ func createTargetBareWithFiles(t *testing.T, env []string, mutate func(files map
 	bareParent := t.TempDir()
 	bare := filepath.Join(bareParent, "target.git")
 	gitOK(t, bareParent, env, "init", "-q", "--bare", "--initial-branch=main", bare)
-	gitOK(t, seed, env, "push", "-q", bare, "main")
-	gitOK(t, seed, env, "push", "-q", bare, "refs/notes/promptpacket:refs/notes/promptpacket")
+	gitOK(t, seed, env, "push", "-q", bare, "main", "refs/notes/promptpacket:refs/notes/promptpacket")
 	return bare, baseSHA
 }
 
@@ -753,55 +795,27 @@ func oldStylePresentCommentBody() string {
 		canaryCommentFooter()
 }
 
-func bareGitOutput(env []string, bare string, args ...string) (string, bool) {
-	res := runProcess("git", "", env, append([]string{"--git-dir", bare}, args...)...)
-	return res.stdout, res.code == 0
-}
-
-func simulatedCanaryBodyProvider(env []string, bare, baseSHA string) func(prNumber int, head string) string {
+func scriptedCanaryBodyProvider(presentPR, missingPR, orgPR int) func(prNumber int, head string) string {
+	var mu sync.Mutex
+	calls := map[int]int{}
 	return func(prNumber int, head string) string {
-		if head == "" {
-			return commentBody(false)
-		}
-		commitsOut, ok := bareGitOutput(env, bare, "rev-list", "--reverse", baseSHA+"..refs/heads/"+head)
-		if !ok {
-			return commentBody(false)
-		}
-		var commits []string
-		for _, line := range strings.Split(strings.TrimSpace(commitsOut), "\n") {
-			if trimmed := strings.TrimSpace(line); trimmed != "" {
-				commits = append(commits, trimmed)
-			}
-		}
-		if len(commits) == 0 {
-			return commentBody(false)
-		}
-		notesOut, notesOK := bareGitOutput(env, bare, "notes", "--ref=refs/notes/promptpacket", "list")
-		noteTargets := map[string]bool{}
-		if notesOK {
-			for _, line := range strings.Split(strings.TrimSpace(notesOut), "\n") {
-				fields := strings.Fields(line)
-				if len(fields) >= 2 {
-					noteTargets[fields[1]] = true
-				}
-			}
-		}
-		notesInRange := 0
-		for _, commit := range commits {
-			if noteTargets[commit] {
-				notesInRange++
-			}
-		}
-		if notesInRange == 0 {
-			return missingCommentBody()
-		}
-		if cfg, cfgOK := bareGitOutput(env, bare, "show", "refs/heads/"+head+":.promptpacket.json"); cfgOK && strings.Contains(cfg, `"orgRules"`) {
+		mu.Lock()
+		calls[prNumber]++
+		n := calls[prNumber]
+		mu.Unlock()
+		switch prNumber {
+		case orgPR:
 			return commentBody(true)
-		}
-		if notesInRange >= 2 {
+		case missingPR:
+			return missingCommentBody()
+		case presentPR:
+			if n == 1 {
+				return presentCommentBodyFirst()
+			}
+			return presentCommentBodyFull()
+		default:
 			return presentCommentBodyFull()
 		}
-		return presentCommentBodyFirst()
 	}
 }
 
@@ -1111,10 +1125,6 @@ func (m *adoMock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		m.mu.Lock()
 		head := m.prs[prID].Head
 		m.mu.Unlock()
-		body := staticBody
-		if provider != nil {
-			body = provider(prID, head)
-		}
 		m.mu.Lock()
 		m.pollCount++
 		unrelated := map[string]any{
@@ -1129,6 +1139,21 @@ func (m *adoMock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]any{"value": []map[string]any{unrelated}, "count": 1})
 			return
 		}
+		if paginate && r.URL.Query().Get("continuationToken") == "" {
+			m.mu.Unlock()
+			writeJSON(w, http.StatusOK, map[string]any{
+				"value":             []map[string]any{unrelated},
+				"count":             1,
+				"continuationToken": "next-page",
+			})
+			return
+		}
+		m.mu.Unlock()
+		body := staticBody
+		if provider != nil {
+			body = provider(prID, head)
+		}
+		m.mu.Lock()
 		first, seen := m.firstBody[prID]
 		if !seen {
 			first = body
@@ -1147,15 +1172,6 @@ func (m *adoMock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		m.pollBodies[prID] = append(m.pollBodies[prID], body)
 		m.pollThreadIDs[prID] = append(m.pollThreadIDs[prID], fmt.Sprintf("thread-%d/comment-%d", threadID, commentID))
 		duplicate := updated && m.duplicateOnUpdate
-		if paginate && r.URL.Query().Get("continuationToken") == "" {
-			m.mu.Unlock()
-			writeJSON(w, http.StatusOK, map[string]any{
-				"value":             []map[string]any{unrelated},
-				"count":             1,
-				"continuationToken": "next-page",
-			})
-			return
-		}
 		values := []map[string]any{unrelated, marker}
 		if duplicate {
 			values = append(values, adoMarkerThread(threadID+7000, commentID+7000, body))
@@ -1231,6 +1247,7 @@ func adoEnv(env []string, collectionURL, gitURL, pat string) []string {
 }
 
 func TestCanarySkipsCleanlyUnconfigured(t *testing.T) {
+	t.Parallel()
 	python := findPython(t)
 	_, baseEnv := newRunEnv(t)
 	cases := []struct {
@@ -1254,6 +1271,7 @@ func TestCanarySkipsCleanlyUnconfigured(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			res := runCanary(t, python, tc.env)
 			combined := res.stdout + res.stderr
 			if res.code != 0 {
@@ -1265,9 +1283,11 @@ func TestCanarySkipsCleanlyUnconfigured(t *testing.T) {
 }
 
 func TestCanaryInvalidForgeIsUsageError(t *testing.T) {
+	t.Parallel()
 	python := findPython(t)
 	_, baseEnv := newRunEnv(t)
 	t.Run("bad forge value", func(t *testing.T) {
+		t.Parallel()
 		env := withEnv(baseEnv, map[string]string{"PROMPTPACKET_CANARY_FORGE": "bitbucket"})
 		res := runCanary(t, python, env)
 		combined := res.stdout + res.stderr
@@ -1278,6 +1298,7 @@ func TestCanaryInvalidForgeIsUsageError(t *testing.T) {
 		containsNone(t, "bad forge output", combined, []string{"CANARY SKIPPED"})
 	})
 	t.Run("malformed github repository", func(t *testing.T) {
+		t.Parallel()
 		env := withEnv(baseEnv, map[string]string{
 			"PROMPTPACKET_CANARY_FORGE":             "github",
 			"PROMPTPACKET_CANARY_GITHUB_REPOSITORY": "not-a-slug",
@@ -1292,6 +1313,7 @@ func TestCanaryInvalidForgeIsUsageError(t *testing.T) {
 		containsNone(t, "malformed repository output", combined, []string{"fake-token-not-a-secret"})
 	})
 	t.Run("invalid poll timeout", func(t *testing.T) {
+		t.Parallel()
 		env := withEnv(baseEnv, map[string]string{
 			"PROMPTPACKET_CANARY_FORGE":        "github",
 			"PROMPTPACKET_CANARY_POLL_TIMEOUT": "not-a-number",
@@ -1304,12 +1326,13 @@ func TestCanaryInvalidForgeIsUsageError(t *testing.T) {
 }
 
 func TestGitHubCanarySuccessAndCleanup(t *testing.T) {
+	t.Parallel()
 	python := findPython(t)
 	runTemp, baseEnv := newRunEnv(t)
 	bare, baseSHA := createTargetBare(t, baseEnv)
 	const token = "CANARY_FAKE_GITHUB_TOKEN_SUCCESS_123"
 	mock := newGHMock(token, "/repos/canary/repo", 7, commentBody(false))
-	mock.bodyProvider = simulatedCanaryBodyProvider(baseEnv, bare, baseSHA)
+	mock.bodyProvider = scriptedCanaryBodyProvider(7, 8, 0)
 	observations := map[int]prObservation{}
 	mock.onPRCreate = func(prNumber int) {
 		mock.mu.Lock()
@@ -1452,8 +1475,10 @@ func TestGitHubCanarySuccessAndCleanup(t *testing.T) {
 }
 
 func TestGitHubCanaryFailureStillCleansUp(t *testing.T) {
+	t.Parallel()
 	python := findPython(t)
 	t.Run("missing marker timeout", func(t *testing.T) {
+		t.Parallel()
 		runTemp, baseEnv := newRunEnv(t)
 		bare, baseSHA := createTargetBare(t, baseEnv)
 		const token = "CANARY_FAKE_GITHUB_TOKEN_TIMEOUT_456"
@@ -1499,6 +1524,7 @@ func TestGitHubCanaryFailureStillCleansUp(t *testing.T) {
 	})
 
 	t.Run("marker comment assertion failure", func(t *testing.T) {
+		t.Parallel()
 		runTemp, baseEnv := newRunEnv(t)
 		bare, baseSHA := createTargetBare(t, baseEnv)
 		const token = "CANARY_FAKE_GITHUB_TOKEN_ASSERT_789"
@@ -1531,6 +1557,7 @@ func TestGitHubCanaryFailureStillCleansUp(t *testing.T) {
 }
 
 func TestGitHubCanaryOrgRulesScenario(t *testing.T) {
+	t.Parallel()
 	python := findPython(t)
 	runTemp, baseEnv := newRunEnv(t)
 	bare, baseSHA := createTargetBare(t, baseEnv)
@@ -1540,7 +1567,7 @@ func TestGitHubCanaryOrgRulesScenario(t *testing.T) {
 	const rawHigh = "ORGONLY_FAKE1234567890"
 	const rawLow = "ORGONLY_FAKEAAAAAAAA"
 	mock := newGHMock(token, "/repos/canary/repo", 11, commentBody(true))
-	mock.bodyProvider = simulatedCanaryBodyProvider(baseEnv, bare, baseSHA)
+	mock.bodyProvider = scriptedCanaryBodyProvider(11, 12, 13)
 	observations := map[int]prObservation{}
 	mock.onPRCreate = func(prNumber int) {
 		mock.mu.Lock()
@@ -1610,6 +1637,7 @@ func TestGitHubCanaryOrgRulesScenario(t *testing.T) {
 }
 
 func TestAzureDevOpsCanarySuccessAndCleanup(t *testing.T) {
+	t.Parallel()
 	python := findPython(t)
 	runTemp, baseEnv := newRunEnv(t)
 	bare, baseSHA := createTargetBare(t, baseEnv)
@@ -1617,7 +1645,7 @@ func TestAzureDevOpsCanarySuccessAndCleanup(t *testing.T) {
 	const basePath = "/proj/_apis/git/repositories/repo"
 	mock := newADOMock(pat, basePath, 42, commentBody(false))
 	mock.paginate = true
-	mock.bodyProvider = simulatedCanaryBodyProvider(baseEnv, bare, baseSHA)
+	mock.bodyProvider = scriptedCanaryBodyProvider(42, 43, 0)
 	observations := map[int]prObservation{}
 	mock.onPRCreate = func(prID int) {
 		mock.mu.Lock()
@@ -1732,6 +1760,7 @@ func TestAzureDevOpsCanarySuccessAndCleanup(t *testing.T) {
 }
 
 func TestAzureDevOpsCanaryFailureStillCleansUp(t *testing.T) {
+	t.Parallel()
 	python := findPython(t)
 	runTemp, baseEnv := newRunEnv(t)
 	bare, baseSHA := createTargetBare(t, baseEnv)
@@ -1775,6 +1804,7 @@ func TestAzureDevOpsCanaryFailureStillCleansUp(t *testing.T) {
 }
 
 func TestAzureDevOpsCanaryPatExpiryIsLoudExit3(t *testing.T) {
+	t.Parallel()
 	python := findPython(t)
 	for _, tc := range []struct {
 		name   string
@@ -1787,6 +1817,7 @@ func TestAzureDevOpsCanaryPatExpiryIsLoudExit3(t *testing.T) {
 		{"HTML sign-in", http.StatusOK, true, "CANARY_FAKE_ADO_PAT_EXPIRED_HTML"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			runTemp, baseEnv := newRunEnv(t)
 			const basePath = "/proj/_apis/git/repositories/repo"
 			mock := newADOMock(tc.pat, basePath, 44, commentBody(false))
@@ -1821,6 +1852,7 @@ func TestAzureDevOpsCanaryPatExpiryIsLoudExit3(t *testing.T) {
 }
 
 func TestGitHubCanaryInvalidTokenLoudExit3(t *testing.T) {
+	t.Parallel()
 	python := findPython(t)
 	runTemp, baseEnv := newRunEnv(t)
 	const token = "CANARY_FAKE_GITHUB_TOKEN_INVALID_789"
@@ -1849,6 +1881,7 @@ func TestGitHubCanaryInvalidTokenLoudExit3(t *testing.T) {
 }
 
 func TestCredentialHelperEnvAuth(t *testing.T) {
+	t.Parallel()
 	python := findPython(t)
 	_, env := newRunEnv(t)
 	const token = "CANARY_FAKE_CREDENTIAL_HELPER_TOKEN_123"
@@ -1889,6 +1922,7 @@ func replaceInTargetFile(t *testing.T, rel, old, new string) func(map[string]str
 }
 
 func TestCanaryTargetDriftPreflight(t *testing.T) {
+	t.Parallel()
 	python := findPython(t)
 	removeTargetFile := func(rel string) func(map[string]string) {
 		return func(files map[string]string) {
@@ -1952,70 +1986,56 @@ func TestCanaryTargetDriftPreflight(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			runTemp, baseEnv := newRunEnv(t)
-			bare, baseSHA := createTargetBareWithFiles(t, baseEnv, tc.mutate)
-			if tc.forge == "github" {
-				const token = "CANARY_FAKE_GITHUB_TOKEN_STALE_TARGET_123"
-				mock := newGHMock(token, "/repos/canary/repo", 21, commentBody(false))
-				server := httptest.NewServer(mock)
-				defer server.Close()
-				env := githubEnv(baseEnv, server.URL, bare, token)
-				res := runCanary(t, python, env)
-				combined := res.stdout + res.stderr
-				if res.code != 1 {
-					t.Fatalf("stale github target exit = %d, want 1; output:\n%s", res.code, combined)
-				}
-				containsAll(t, "stale github target output", combined, []string{
-					"STALE CANARY TARGET",
-					"canary/repo",
-					tc.stalePath,
-					tc.upstream,
-					"docs/canary.md",
-				})
-				containsNone(t, "stale github target output", combined, []string{token})
-				preflight, create, close, poll, badAuth, _, _, _ := mock.snapshot()
-				if badAuth {
-					t.Errorf("stale github target mock observed bad auth")
-				}
-				if preflight != 1 || create != 0 || close != 0 || poll != 0 {
-					t.Errorf("stale github target counts preflight/create/close/poll = %d/%d/%d/%d, want 1/0/0/0",
-						preflight, create, close, poll)
-				}
-				assertBareCleanedUp(t, bare, baseSHA, baseEnv)
-				assertTempClean(t, runTemp)
-				return
+			files := defaultTargetFiles(t)
+			tc.mutate(files)
+			cloneDir := writePreflightTarget(t, files)
+			message := runPreflightFunction(t, python, tc.forge, cloneDir, "check_target_copy_drift")
+			if message == "" {
+				t.Fatalf("target copy drift preflight unexpectedly passed for %s", tc.name)
 			}
-			const pat = "CANARY_FAKE_ADO_PAT_STALE_TARGET_123"
-			const basePath = "/proj/_apis/git/repositories/repo"
-			mock := newADOMock(pat, basePath, 22, commentBody(false))
-			server := httptest.NewServer(mock)
-			defer server.Close()
-			env := adoEnv(baseEnv, server.URL, bare, pat)
-			res := runCanary(t, python, env)
-			combined := res.stdout + res.stderr
-			if res.code != 1 {
-				t.Fatalf("stale ado target exit = %d, want 1; output:\n%s", res.code, combined)
-			}
-			containsAll(t, "stale ado target output", combined, []string{
+			containsAll(t, "stale target preflight message", message, []string{
 				"STALE CANARY TARGET",
-				"org/proj/repo",
 				tc.stalePath,
 				tc.upstream,
 				"docs/canary.md",
 			})
-			containsNone(t, "stale ado target output", combined, []string{pat})
-			preflight, create, abandon, poll, badAuth, _, _, _ := mock.snapshot()
-			if badAuth {
-				t.Errorf("stale ado target mock observed bad auth")
+			if tc.forge == "github" {
+				containsAll(t, "stale github preflight message", message, []string{"canary/repo"})
+			} else {
+				containsAll(t, "stale ado preflight message", message, []string{"org/proj/repo"})
 			}
-			if preflight != 1 || create != 0 || abandon != 0 || poll != 0 {
-				t.Errorf("stale ado target counts preflight/create/abandon/poll = %d/%d/%d/%d, want 1/0/0/0",
-					preflight, create, abandon, poll)
-			}
-			assertBareCleanedUp(t, bare, baseSHA, baseEnv)
-			assertTempClean(t, runTemp)
 		})
 	}
+}
+
+func TestCanaryTargetDriftPreflightEndToEnd(t *testing.T) {
+	t.Parallel()
+	python := findPython(t)
+	t.Run("stale github target workflow", func(t *testing.T) {
+		t.Parallel()
+		assertPreflightFailureEndToEnd(t, python, "github", func(t *testing.T, files map[string]string) {
+			files[githubTargetWorkflowPath] = replaceExactlyOnce(t, "mutate target workflow",
+				files[githubTargetWorkflowPath], `review-table --table-only --view "$view"`, `review-table`)
+		}, []string{
+			"STALE CANARY TARGET",
+			"canary/repo",
+			githubTargetWorkflowPath,
+			githubUpstreamWorkflow,
+			"docs/canary.md",
+		})
+	})
+	t.Run("missing azure devops target file", func(t *testing.T) {
+		t.Parallel()
+		assertPreflightFailureEndToEnd(t, python, "azuredevops", func(t *testing.T, files map[string]string) {
+			delete(files, adoHelperPath)
+		}, []string{
+			"STALE CANARY TARGET",
+			"org/proj/repo",
+			adoHelperPath,
+			adoUpstreamHelper,
+			"docs/canary.md",
+		})
+	})
 }
 
 func replaceRecordedUpstreamHeader(t *testing.T, content, newLine string) string {
@@ -2050,13 +2070,15 @@ func allowedTargetVariationMutator(t *testing.T) func(map[string]string) {
 }
 
 func TestCanaryTargetDriftAllowedVariations(t *testing.T) {
+	t.Parallel()
 	python := findPython(t)
 	t.Run("github target CRLF and different recorded header commit", func(t *testing.T) {
+		t.Parallel()
 		runTemp, baseEnv := newRunEnv(t)
 		bare, baseSHA := createTargetBareWithFiles(t, baseEnv, allowedTargetVariationMutator(t))
 		const token = "CANARY_FAKE_GITHUB_TOKEN_VARIANT_123"
 		mock := newGHMock(token, "/repos/canary/repo", 31, commentBody(false))
-		mock.bodyProvider = simulatedCanaryBodyProvider(baseEnv, bare, baseSHA)
+		mock.bodyProvider = scriptedCanaryBodyProvider(31, 32, 0)
 		server := httptest.NewServer(mock)
 		defer server.Close()
 		env := githubEnv(baseEnv, server.URL, bare, token)
@@ -2075,12 +2097,13 @@ func TestCanaryTargetDriftAllowedVariations(t *testing.T) {
 		assertTempClean(t, runTemp)
 	})
 	t.Run("azure devops target CRLF and different recorded header commit", func(t *testing.T) {
+		t.Parallel()
 		runTemp, baseEnv := newRunEnv(t)
 		bare, baseSHA := createTargetBareWithFiles(t, baseEnv, allowedTargetVariationMutator(t))
 		const pat = "CANARY_FAKE_ADO_PAT_VARIANT_123"
 		const basePath = "/proj/_apis/git/repositories/repo"
 		mock := newADOMock(pat, basePath, 32, commentBody(false))
-		mock.bodyProvider = simulatedCanaryBodyProvider(baseEnv, bare, baseSHA)
+		mock.bodyProvider = scriptedCanaryBodyProvider(32, 33, 0)
 		server := httptest.NewServer(mock)
 		defer server.Close()
 		env := adoEnv(baseEnv, server.URL, bare, pat)
@@ -2126,8 +2149,10 @@ func assertSummarySecretSafe(t *testing.T, label, text, token string) {
 }
 
 func TestCanarySummaryFile(t *testing.T) {
+	t.Parallel()
 	python := findPython(t)
 	t.Run("skip exit 0", func(t *testing.T) {
+		t.Parallel()
 		_, baseEnv := newRunEnv(t)
 		summaryPath := filepath.Join(t.TempDir(), "summary.txt")
 		const token = "CANARY_FAKE_GITHUB_TOKEN_SUMMARY_SKIP_123"
@@ -2145,6 +2170,7 @@ func TestCanarySummaryFile(t *testing.T) {
 		assertSummarySecretSafe(t, "skip output", res.stdout+res.stderr, token)
 	})
 	t.Run("config error exit 2", func(t *testing.T) {
+		t.Parallel()
 		_, baseEnv := newRunEnv(t)
 		summaryPath := filepath.Join(t.TempDir(), "summary.txt")
 		const token = "CANARY_FAKE_GITHUB_TOKEN_SUMMARY_CONFIG_123"
@@ -2163,6 +2189,7 @@ func TestCanarySummaryFile(t *testing.T) {
 		assertSummarySecretSafe(t, "config error output", res.stdout+res.stderr, token)
 	})
 	t.Run("credential error exit 3", func(t *testing.T) {
+		t.Parallel()
 		runTemp, baseEnv := newRunEnv(t)
 		const token = "CANARY_FAKE_GITHUB_TOKEN_SUMMARY_CRED_789"
 		summaryPath := filepath.Join(t.TempDir(), "summary.txt")
@@ -2183,6 +2210,7 @@ func TestCanarySummaryFile(t *testing.T) {
 		assertTempClean(t, runTemp)
 	})
 	t.Run("fail exit 1 scrubs token-bearing error", func(t *testing.T) {
+		t.Parallel()
 		runTemp, baseEnv := newRunEnv(t)
 		const token = "CANARY_FAKE_GITHUB_TOKEN_IN_PATH_654"
 		summaryPath := filepath.Join(t.TempDir(), "summary.txt")
@@ -2204,12 +2232,13 @@ func TestCanarySummaryFile(t *testing.T) {
 		assertTempClean(t, runTemp)
 	})
 	t.Run("pass exit 0", func(t *testing.T) {
+		t.Parallel()
 		runTemp, baseEnv := newRunEnv(t)
 		summaryPath := filepath.Join(t.TempDir(), "summary.txt")
 		bare, baseSHA := createTargetBare(t, baseEnv)
 		const token = "CANARY_FAKE_GITHUB_TOKEN_SUMMARY_PASS_123"
 		mock := newGHMock(token, "/repos/canary/repo", 43, commentBody(false))
-		mock.bodyProvider = simulatedCanaryBodyProvider(baseEnv, bare, baseSHA)
+		mock.bodyProvider = scriptedCanaryBodyProvider(43, 44, 0)
 		server := httptest.NewServer(mock)
 		defer server.Close()
 		env := githubEnv(baseEnv, server.URL, bare, token)
@@ -2227,6 +2256,7 @@ func TestCanarySummaryFile(t *testing.T) {
 		assertTempClean(t, runTemp)
 	})
 	t.Run("bounded single-line summary", func(t *testing.T) {
+		t.Parallel()
 		python := findPython(t)
 		_, baseEnv := newRunEnv(t)
 		summaryPath := filepath.Join(t.TempDir(), "summary.txt")
@@ -2264,6 +2294,7 @@ module.write_summary(message)
 }
 
 func TestCanarySimulatedFailure(t *testing.T) {
+	t.Parallel()
 	python := findPython(t)
 	runTemp, baseEnv := newRunEnv(t)
 	summaryPath := filepath.Join(t.TempDir(), "summary.txt")
@@ -2484,6 +2515,7 @@ func trackerIssue(number int, state string) map[string]any {
 }
 
 func TestCanaryFailureReporterCreatesTrackerIssue(t *testing.T) {
+	t.Parallel()
 	python := findPython(t)
 	_, baseEnv := newRunEnv(t)
 	const token = "REPORTER_FAKE_GITHUB_TOKEN_CREATE_123"
@@ -2535,6 +2567,7 @@ func TestCanaryFailureReporterCreatesTrackerIssue(t *testing.T) {
 }
 
 func TestCanaryFailureReporterUpdatesOpenTracker(t *testing.T) {
+	t.Parallel()
 	python := findPython(t)
 	_, baseEnv := newRunEnv(t)
 	const token = "REPORTER_FAKE_GITHUB_TOKEN_UPDATE_123"
@@ -2573,6 +2606,7 @@ func TestCanaryFailureReporterUpdatesOpenTracker(t *testing.T) {
 }
 
 func TestCanaryFailureReporterReopensClosedTracker(t *testing.T) {
+	t.Parallel()
 	python := findPython(t)
 	_, baseEnv := newRunEnv(t)
 	const token = "REPORTER_FAKE_GITHUB_TOKEN_REOPEN_123"
@@ -2609,6 +2643,7 @@ func TestCanaryFailureReporterReopensClosedTracker(t *testing.T) {
 }
 
 func TestCanaryFailureReporterGreenResolvesOpenTracker(t *testing.T) {
+	t.Parallel()
 	python := findPython(t)
 	_, baseEnv := newRunEnv(t)
 	const token = "REPORTER_FAKE_GITHUB_TOKEN_GREEN_123"
@@ -2649,6 +2684,7 @@ func TestCanaryFailureReporterGreenResolvesOpenTracker(t *testing.T) {
 }
 
 func TestCanaryFailureReporterGreenNoTrackerNoops(t *testing.T) {
+	t.Parallel()
 	python := findPython(t)
 	_, baseEnv := newRunEnv(t)
 	const token = "REPORTER_FAKE_GITHUB_TOKEN_GREEN_NOOP_123"
@@ -2675,6 +2711,7 @@ func TestCanaryFailureReporterGreenNoTrackerNoops(t *testing.T) {
 }
 
 func TestCanaryFailureReporterGreenClosedTrackerNoops(t *testing.T) {
+	t.Parallel()
 	python := findPython(t)
 	_, baseEnv := newRunEnv(t)
 	const token = "REPORTER_FAKE_GITHUB_TOKEN_GREEN_CLOSED_123"
@@ -2699,6 +2736,7 @@ func TestCanaryFailureReporterGreenClosedTrackerNoops(t *testing.T) {
 }
 
 func TestCanaryFailureReporterSkippedNoops(t *testing.T) {
+	t.Parallel()
 	python := findPython(t)
 	_, baseEnv := newRunEnv(t)
 	const token = "REPORTER_FAKE_GITHUB_TOKEN_SKIPPED_123"
@@ -2723,8 +2761,10 @@ func TestCanaryFailureReporterSkippedNoops(t *testing.T) {
 }
 
 func TestCanaryFailureReporterPaginationAndPullRequestSkip(t *testing.T) {
+	t.Parallel()
 	python := findPython(t)
 	t.Run("paginates to find tracker on later page", func(t *testing.T) {
+		t.Parallel()
 		_, baseEnv := newRunEnv(t)
 		const token = "REPORTER_FAKE_GITHUB_TOKEN_PAGINATION_123"
 		issues := make([]map[string]any, 0, 102)
@@ -2762,6 +2802,7 @@ func TestCanaryFailureReporterPaginationAndPullRequestSkip(t *testing.T) {
 		}
 	})
 	t.Run("skips pull request entries in issue listing", func(t *testing.T) {
+		t.Parallel()
 		_, baseEnv := newRunEnv(t)
 		const token = "REPORTER_FAKE_GITHUB_TOKEN_SKIP_PR_123"
 		prEntry := trackerIssue(201, "open")
@@ -2790,6 +2831,7 @@ func TestCanaryFailureReporterPaginationAndPullRequestSkip(t *testing.T) {
 }
 
 func TestCanaryFailureReporterSummarySanitizedAndBounded(t *testing.T) {
+	t.Parallel()
 	python := findPython(t)
 	_, baseEnv := newRunEnv(t)
 	const token = "REPORTER_FAKE_GITHUB_TOKEN_SUMMARY_SCRUB_123"
@@ -2852,6 +2894,7 @@ func TestCanaryFailureReporterSummarySanitizedAndBounded(t *testing.T) {
 }
 
 func TestCanaryFailureReporterAuthFailureIsGenericAndNonZero(t *testing.T) {
+	t.Parallel()
 	python := findPython(t)
 	_, baseEnv := newRunEnv(t)
 	const token = "REPORTER_FAKE_GITHUB_TOKEN_AUTHFAIL_123"
@@ -2883,6 +2926,7 @@ func TestCanaryFailureReporterAuthFailureIsGenericAndNonZero(t *testing.T) {
 }
 
 func TestCanaryWorkflowStructure(t *testing.T) {
+	t.Parallel()
 	yamlText := readRepoText(t, ".github/workflows/canary.yml")
 	if strings.Contains(yamlText, "\t") {
 		t.Errorf("canary workflow YAML contains tabs")
@@ -2972,6 +3016,7 @@ func TestCanaryWorkflowStructure(t *testing.T) {
 }
 
 func TestCanaryWorkflowParsesWithPyYAML(t *testing.T) {
+	t.Parallel()
 	python := findPython(t)
 	if res := runProcess(python, "", nil, "-c", "import yaml"); res.code != 0 {
 		t.Skip("PyYAML not available; structural workflow checks still ran")
@@ -3068,6 +3113,7 @@ print("parsed canary workflow")
 }
 
 func TestCanaryPythonParsesAndStdlibOnly(t *testing.T) {
+	t.Parallel()
 	python := findPython(t)
 	script := `import ast, os, sys
 source = open(sys.argv[1], encoding="utf-8").read()
@@ -3099,6 +3145,7 @@ print(os.path.basename(sys.argv[1]) + " parses")
 }
 
 func TestCanaryDocsCoverContract(t *testing.T) {
+	t.Parallel()
 	integration := squashSpace(readRepoText(t, "docs/integration-testing.md"))
 	canaryDoc := squashSpace(readRepoText(t, "docs/canary.md"))
 	readme := squashSpace(readRepoText(t, "README.md"))

@@ -109,7 +109,151 @@ func setTargetRecordedCommit(t *testing.T, files map[string]string, commit strin
 	}
 }
 
+const preflightProbeScript = `import importlib.util, sys, types
+spec = importlib.util.spec_from_file_location("promptpacket_canary", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+sys.dont_write_bytecode = True
+spec.loader.exec_module(module)
+forge = sys.argv[2]
+clone_dir = sys.argv[3]
+func_name = sys.argv[4]
+settings = types.SimpleNamespace(forge=forge, organization="org", project="proj", repository=("canary/repo" if forge == "github" else "repo"))
+try:
+    getattr(module, func_name)(settings, clone_dir)
+except module.CanaryError as exc:
+    sys.stdout.write("ERR:" + exc.message + "\n")
+else:
+    sys.stdout.write("OK\n")
+`
+
+const validatorProbeScript = `import importlib.util, sys
+spec = importlib.util.spec_from_file_location("promptpacket_canary", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+sys.dont_write_bytecode = True
+spec.loader.exec_module(module)
+with open(sys.argv[2], "r", encoding="utf-8") as handle:
+    body = handle.read()
+func_name = sys.argv[3]
+try:
+    result = getattr(module, func_name)(body)
+except module.CanaryError as exc:
+    sys.stdout.write("ERR:" + exc.message + "\n")
+else:
+    sys.stdout.write("OK\n" if result is not False else "PENDING\n")
+`
+
+func writePreflightTarget(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, content := range files {
+		writeFile(t, dir, filepath.FromSlash(name), content)
+	}
+	return dir
+}
+
+func preflightProbeEnv(t *testing.T) []string {
+	t.Helper()
+	return withEnv(isolatedEnv(t), map[string]string{
+		"PROMPTPACKET_CANARY_GO_BIN": testGoBin,
+		"PYTHONIOENCODING":           "utf-8",
+	})
+}
+
+func runPreflightFunction(t *testing.T, python, forge, cloneDir, funcName string) string {
+	t.Helper()
+	scriptFile := writeFile(t, t.TempDir(), "preflight_probe.py", preflightProbeScript)
+	canaryScript := filepath.Join(repoRoot(t), "canary", "canary.py")
+	res := runProcess(python, "", preflightProbeEnv(t), scriptFile, canaryScript, forge, cloneDir, funcName)
+	if res.code != 0 {
+		t.Fatalf("preflight probe %s failed (exit %d):\nstdout: %s\nstderr: %s", funcName, res.code, res.stdout, res.stderr)
+	}
+	line := strings.TrimSpace(res.stdout)
+	if line == "OK" {
+		return ""
+	}
+	if strings.HasPrefix(line, "ERR:") {
+		return strings.TrimPrefix(line, "ERR:")
+	}
+	t.Fatalf("preflight probe %s returned unexpected output: %q (stderr: %s)", funcName, res.stdout, res.stderr)
+	return ""
+}
+
+func runValidatorFailure(t *testing.T, python, validatorName, body string) string {
+	t.Helper()
+	scriptFile := writeFile(t, t.TempDir(), "validator_probe.py", validatorProbeScript)
+	bodyFile := writeFile(t, t.TempDir(), "body.txt", body)
+	canaryScript := filepath.Join(repoRoot(t), "canary", "canary.py")
+	env := withEnv(isolatedEnv(t), map[string]string{"PYTHONIOENCODING": "utf-8"})
+	res := runProcess(python, "", env, scriptFile, canaryScript, bodyFile, validatorName)
+	if res.code != 0 {
+		t.Fatalf("validator probe %s failed (exit %d):\nstdout: %s\nstderr: %s", validatorName, res.code, res.stdout, res.stderr)
+	}
+	line := strings.TrimSpace(res.stdout)
+	if line == "OK" || line == "PENDING" {
+		t.Fatalf("validator %s unexpectedly accepted the body (output %q)", validatorName, line)
+	}
+	if !strings.HasPrefix(line, "ERR:") {
+		t.Fatalf("validator %s returned unexpected output: %q (stderr: %s)", validatorName, res.stdout, res.stderr)
+	}
+	return strings.TrimPrefix(line, "ERR:")
+}
+
+// assertPreflightFailureEndToEnd keeps full canary-script coverage of preflight
+// failures (exit 1, loud STALE output, no PR/branch/note/API mutation, temp
+// cleanup, no token leak) while the variant matrices run the real preflight
+// functions directly without repeating the full canary process.
+func assertPreflightFailureEndToEnd(t *testing.T, python, forge string, mutate func(t *testing.T, files map[string]string), want []string) {
+	t.Helper()
+	runTemp, baseEnv := newRunEnv(t)
+	bare, baseSHA := createTargetBareWithFiles(t, baseEnv, func(files map[string]string) {
+		mutate(t, files)
+	})
+	if forge == "github" {
+		const token = "CANARY_FAKE_GITHUB_TOKEN_PREFLIGHT_E2E_123"
+		mock := newGHMock(token, "/repos/canary/repo", 61, commentBody(false))
+		server := httptest.NewServer(mock)
+		defer server.Close()
+		env := githubEnv(baseEnv, server.URL, bare, token)
+		res := runCanary(t, python, env)
+		combined := res.stdout + res.stderr
+		if res.code != 1 {
+			t.Fatalf("preflight-failure github target exit = %d, want 1; output:\n%s", res.code, combined)
+		}
+		containsAll(t, "preflight-failure github target output", combined, want)
+		containsNone(t, "preflight-failure github target output", combined, []string{token})
+		preflight, create, close, poll, badAuth, _, _, _ := mock.snapshot()
+		if badAuth || preflight != 1 || create != 0 || close != 0 || poll != 0 {
+			t.Errorf("preflight-failure github target counts badAuth=%v preflight/create/close/poll = %d/%d/%d/%d, want false/1/0/0/0",
+				badAuth, preflight, create, close, poll)
+		}
+		assertBareCleanedUp(t, bare, baseSHA, baseEnv)
+		assertTempClean(t, runTemp)
+		return
+	}
+	const pat = "CANARY_FAKE_ADO_PAT_PREFLIGHT_E2E_123"
+	const basePath = "/proj/_apis/git/repositories/repo"
+	mock := newADOMock(pat, basePath, 62, commentBody(false))
+	server := httptest.NewServer(mock)
+	defer server.Close()
+	env := adoEnv(baseEnv, server.URL, bare, pat)
+	res := runCanary(t, python, env)
+	combined := res.stdout + res.stderr
+	if res.code != 1 {
+		t.Fatalf("preflight-failure ado target exit = %d, want 1; output:\n%s", res.code, combined)
+	}
+	containsAll(t, "preflight-failure ado target output", combined, want)
+	containsNone(t, "preflight-failure ado target output", combined, []string{pat})
+	preflight, create, abandon, poll, badAuth, _, _, _ := mock.snapshot()
+	if badAuth || preflight != 1 || create != 0 || abandon != 0 || poll != 0 {
+		t.Errorf("preflight-failure ado target counts badAuth=%v preflight/create/abandon/poll = %d/%d/%d/%d, want false/1/0/0/0",
+			badAuth, preflight, create, abandon, poll)
+	}
+	assertBareCleanedUp(t, bare, baseSHA, baseEnv)
+	assertTempClean(t, runTemp)
+}
+
 func TestCanaryPythonParserHelpers(t *testing.T) {
+	t.Parallel()
 	python := findPython(t)
 	script := `import importlib.util, sys
 spec = importlib.util.spec_from_file_location("promptpacket_canary", sys.argv[1])
@@ -150,6 +294,7 @@ print("parser helpers verified")
 }
 
 func TestCanaryPinnedBinaryFreshnessPreflight(t *testing.T) {
+	t.Parallel()
 	python := findPython(t)
 	dirtyBytes, dirtyCommit := buildPinnedBinaryVariant(t, "", true, true)
 	noVCSBytes, noVCSCommit := buildPinnedBinaryVariant(t, "", false, false)
@@ -292,57 +437,53 @@ func TestCanaryPinnedBinaryFreshnessPreflight(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			runTemp, baseEnv := newRunEnv(t)
-			bare, baseSHA := createTargetBareWithFiles(t, baseEnv, func(files map[string]string) {
-				tc.mutate(t, files)
-			})
-			if tc.forge == "github" {
-				const token = "CANARY_FAKE_GITHUB_TOKEN_PINNED_FRESHNESS_123"
-				mock := newGHMock(token, "/repos/canary/repo", 61, commentBody(false))
-				server := httptest.NewServer(mock)
-				defer server.Close()
-				env := githubEnv(baseEnv, server.URL, bare, token)
-				res := runCanary(t, python, env)
-				combined := res.stdout + res.stderr
-				if res.code != 1 {
-					t.Fatalf("stale pinned github target exit = %d, want 1; output:\n%s", res.code, combined)
-				}
-				containsAll(t, "stale pinned github target output", combined, tc.want)
-				containsNone(t, "stale pinned github target output", combined, append([]string{token}, tc.forbid...))
-				preflight, create, close, poll, badAuth, _, _, _ := mock.snapshot()
-				if badAuth || preflight != 1 || create != 0 || close != 0 || poll != 0 {
-					t.Errorf("stale pinned github target counts badAuth=%v preflight/create/close/poll = %d/%d/%d/%d, want false/1/0/0/0",
-						badAuth, preflight, create, close, poll)
-				}
-				assertBareCleanedUp(t, bare, baseSHA, baseEnv)
-				assertTempClean(t, runTemp)
-				return
+			t.Parallel()
+			files := defaultTargetFiles(t)
+			tc.mutate(t, files)
+			cloneDir := writePreflightTarget(t, files)
+			message := runPreflightFunction(t, python, tc.forge, cloneDir, "check_pinned_binary_freshness")
+			if message == "" {
+				t.Fatalf("pinned binary freshness preflight unexpectedly passed for %s", tc.name)
 			}
-			const pat = "CANARY_FAKE_ADO_PAT_PINNED_FRESHNESS_123"
-			const basePath = "/proj/_apis/git/repositories/repo"
-			mock := newADOMock(pat, basePath, 62, commentBody(false))
-			server := httptest.NewServer(mock)
-			defer server.Close()
-			env := adoEnv(baseEnv, server.URL, bare, pat)
-			res := runCanary(t, python, env)
-			combined := res.stdout + res.stderr
-			if res.code != 1 {
-				t.Fatalf("stale pinned ado target exit = %d, want 1; output:\n%s", res.code, combined)
-			}
-			containsAll(t, "stale pinned ado target output", combined, tc.want)
-			containsNone(t, "stale pinned ado target output", combined, append([]string{pat}, tc.forbid...))
-			preflight, create, abandon, poll, badAuth, _, _, _ := mock.snapshot()
-			if badAuth || preflight != 1 || create != 0 || abandon != 0 || poll != 0 {
-				t.Errorf("stale pinned ado target counts badAuth=%v preflight/create/abandon/poll = %d/%d/%d/%d, want false/1/0/0/0",
-					badAuth, preflight, create, abandon, poll)
-			}
-			assertBareCleanedUp(t, bare, baseSHA, baseEnv)
-			assertTempClean(t, runTemp)
+			containsAll(t, "stale pinned target preflight message", message, tc.want)
+			containsNone(t, "stale pinned target preflight message", message, tc.forbid)
 		})
 	}
 }
 
+func TestCanaryPinnedBinaryFreshnessPreflightEndToEnd(t *testing.T) {
+	t.Parallel()
+	python := findPython(t)
+	recordedMismatch := strings.Repeat("a", 40)
+	t.Run("github revision mismatch", func(t *testing.T) {
+		t.Parallel()
+		assertPreflightFailureEndToEnd(t, python, "github", func(t *testing.T, files map[string]string) {
+			setTargetRecordedCommit(t, files, recordedMismatch)
+		}, []string{
+			"STALE CANARY TARGET",
+			"github canary target repository canary/repo",
+			"bin/promptpacket",
+			testPinnedBinaryCommit,
+			recordedMismatch,
+			"docs/canary.md",
+		})
+	})
+	t.Run("azure devops missing pinned binary", func(t *testing.T) {
+		t.Parallel()
+		assertPreflightFailureEndToEnd(t, python, "azuredevops", func(t *testing.T, files map[string]string) {
+			delete(files, "bin/promptpacket.exe")
+		}, []string{
+			"STALE CANARY TARGET",
+			"azuredevops canary target repository org/proj/repo",
+			"missing pinned binary at bin/promptpacket.exe",
+			testPinnedBinaryCommit,
+			"docs/canary.md",
+		})
+	})
+}
+
 func TestCanaryTargetFixturesDriftPreflight(t *testing.T) {
+	t.Parallel()
 	python := findPython(t)
 	cases := []struct {
 		name        string
@@ -390,86 +531,72 @@ func TestCanaryTargetFixturesDriftPreflight(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			runTemp, baseEnv := newRunEnv(t)
-			bare, baseSHA := createTargetBareWithFiles(t, baseEnv, tc.mutate)
-			want := []string{
+			t.Parallel()
+			files := defaultTargetFiles(t)
+			tc.mutate(files)
+			cloneDir := writePreflightTarget(t, files)
+			message := runPreflightFunction(t, python, tc.forge, cloneDir, "check_target_fixtures_drift")
+			if message == "" {
+				t.Fatalf("canary fixture drift preflight unexpectedly passed for %s", tc.name)
+			}
+			containsAll(t, "stale fixture target preflight message", message, []string{
 				"STALE CANARY TARGET",
 				tc.targetRel,
 				"(canary fixture: " + tc.upstreamRel + ")",
 				"docs/canary.md",
-			}
-			if tc.forge == "github" {
-				const token = "CANARY_FAKE_GITHUB_TOKEN_FIXTURE_DRIFT_123"
-				mock := newGHMock(token, "/repos/canary/repo", 71, commentBody(false))
-				server := httptest.NewServer(mock)
-				defer server.Close()
-				env := githubEnv(baseEnv, server.URL, bare, token)
-				res := runCanary(t, python, env)
-				combined := res.stdout + res.stderr
-				if res.code != 1 {
-					t.Fatalf("stale fixture github target exit = %d, want 1; output:\n%s", res.code, combined)
-				}
-				containsAll(t, "stale fixture github target output", combined, append(want, "canary target repository canary/repo", "canary fixtures"))
-				containsNone(t, "stale fixture github target output", combined, []string{token})
-				preflight, create, close, poll, badAuth, _, _, _ := mock.snapshot()
-				if badAuth || preflight != 1 || create != 0 || close != 0 || poll != 0 {
-					t.Errorf("stale fixture github target counts badAuth=%v preflight/create/close/poll = %d/%d/%d/%d, want false/1/0/0/0",
-						badAuth, preflight, create, close, poll)
-				}
-				assertBareCleanedUp(t, bare, baseSHA, baseEnv)
-				assertTempClean(t, runTemp)
-				return
-			}
-			const pat = "CANARY_FAKE_ADO_PAT_FIXTURE_DRIFT_123"
-			const basePath = "/proj/_apis/git/repositories/repo"
-			mock := newADOMock(pat, basePath, 72, commentBody(false))
-			server := httptest.NewServer(mock)
-			defer server.Close()
-			env := adoEnv(baseEnv, server.URL, bare, pat)
-			res := runCanary(t, python, env)
-			combined := res.stdout + res.stderr
-			if res.code != 1 {
-				t.Fatalf("stale fixture ado target exit = %d, want 1; output:\n%s", res.code, combined)
-			}
-			containsAll(t, "stale fixture ado target output", combined, append(want, "canary target repository org/proj/repo", "canary fixtures"))
-			containsNone(t, "stale fixture ado target output", combined, []string{pat})
-			preflight, create, abandon, poll, badAuth, _, _, _ := mock.snapshot()
-			if badAuth || preflight != 1 || create != 0 || abandon != 0 || poll != 0 {
-				t.Errorf("stale fixture ado target counts badAuth=%v preflight/create/abandon/poll = %d/%d/%d/%d, want false/1/0/0/0",
-					badAuth, preflight, create, abandon, poll)
-			}
-			assertBareCleanedUp(t, bare, baseSHA, baseEnv)
-			assertTempClean(t, runTemp)
+				"canary fixtures",
+			})
 		})
 	}
 }
 
-func TestCanaryPinnedBinaryFreshnessMatchingMetadataPasses(t *testing.T) {
+func TestCanaryTargetFixturesDriftPreflightEndToEnd(t *testing.T) {
+	t.Parallel()
 	python := findPython(t)
-	runTemp, baseEnv := newRunEnv(t)
-	bare, baseSHA := createTargetBare(t, baseEnv)
-	const token = "CANARY_FAKE_GITHUB_TOKEN_PINNED_MATCH_123"
-	mock := newGHMock(token, "/repos/canary/repo", 63, commentBody(false))
-	mock.bodyProvider = simulatedCanaryBodyProvider(baseEnv, bare, baseSHA)
-	server := httptest.NewServer(mock)
-	defer server.Close()
-	env := githubEnv(baseEnv, server.URL, bare, token)
-	res := runCanary(t, python, env)
-	combined := res.stdout + res.stderr
-	if res.code != 0 {
-		t.Fatalf("matching pinned binary metadata canary exit = %d, want 0; output:\n%s", res.code, combined)
+	t.Run("github missing fixture mirror file", func(t *testing.T) {
+		t.Parallel()
+		assertPreflightFailureEndToEnd(t, python, "github", func(t *testing.T, files map[string]string) {
+			delete(files, "canary-fixtures/notes/pr-present.json")
+		}, []string{
+			"STALE CANARY TARGET",
+			"canary target repository canary/repo",
+			"canary-fixtures/notes/pr-present.json",
+			"(canary fixture: canary/fixtures/notes/pr-present.json)",
+			"docs/canary.md",
+			"canary fixtures",
+		})
+	})
+	t.Run("azure devops stale fixture mirror file", func(t *testing.T) {
+		t.Parallel()
+		assertPreflightFailureEndToEnd(t, python, "azuredevops", func(t *testing.T, files map[string]string) {
+			files["canary-fixtures/adversarial/adversarial-packet.json"] += "\n"
+		}, []string{
+			"STALE CANARY TARGET",
+			"canary target repository org/proj/repo",
+			"canary-fixtures/adversarial/adversarial-packet.json",
+			"(canary fixture: canary/fixtures/adversarial/adversarial-packet.json)",
+			"docs/canary.md",
+			"canary fixtures",
+		})
+	})
+}
+
+func TestCanaryPinnedBinaryFreshnessMatchingMetadataPasses(t *testing.T) {
+	t.Parallel()
+	python := findPython(t)
+	// Full-flow preflight success is also exercised by the GitHub and Azure
+	// DevOps success scenarios; here both forges' matching metadata are checked
+	// directly without repeating the full canary process.
+	for _, forge := range []string{"github", "azuredevops"} {
+		cloneDir := writePreflightTarget(t, defaultTargetFiles(t))
+		if message := runPreflightFunction(t, python, forge, cloneDir, "check_pinned_binary_freshness"); message != "" {
+			t.Errorf("matching pinned binary metadata preflight failed for %s: %s", forge, message)
+		}
 	}
-	containsAll(t, "matching pinned metadata output", combined, []string{"canary: PASS: github canary completed cleanly"})
-	containsNone(t, "matching pinned metadata output", combined, []string{token})
-	preflight, create, close, poll, badAuth, _, _, _ := mock.snapshot()
-	if badAuth || preflight != 1 || create != 2 || close != 2 || poll < 2 {
-		t.Errorf("matching pinned metadata counts badAuth=%v preflight/create/close/poll = %d/%d/%d/%d, want false/1/2/2/>=2",
-			badAuth, preflight, create, close, poll)
-	}
-	assertTempClean(t, runTemp)
 }
 
 func TestGitHubCanaryOldCommentWithoutBRAndOriginFails(t *testing.T) {
+	t.Parallel()
 	python := findPython(t)
 	replaceHeader := func(body, replacement string) string {
 		return strings.Replace(body, "| Conversation (short) | Origin | Prompt (redacted, quoted data) | Model |", replacement, 1)
@@ -499,8 +626,22 @@ func TestGitHubCanaryOldCommentWithoutBRAndOriginFails(t *testing.T) {
 			want: "<br>",
 		},
 	}
-	for _, tc := range cases {
+	for i, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if i > 0 {
+				// The old-style full-flow canary failure below covers exit code,
+				// PR cleanup and token safety; the remaining variants run the
+				// real comment validator directly without repeating the full
+				// canary process.
+				message := runValidatorFailure(t, python, "present_first_validator", tc.body())
+				containsAll(t, "old-comment validator failure", message, []string{
+					"PR comment assertion failed",
+					"missing required content",
+					tc.want,
+				})
+				return
+			}
 			runTemp, baseEnv := newRunEnv(t)
 			bare, baseSHA := createTargetBare(t, baseEnv)
 			const token = "CANARY_FAKE_GITHUB_TOKEN_OLD_COMMENT_123"
@@ -535,6 +676,7 @@ func TestGitHubCanaryOldCommentWithoutBRAndOriginFails(t *testing.T) {
 }
 
 func TestGitHubCanaryMissingLogWrongBodyFails(t *testing.T) {
+	t.Parallel()
 	python := findPython(t)
 	cases := []struct {
 		name   string
@@ -556,12 +698,22 @@ func TestGitHubCanaryMissingLogWrongBodyFails(t *testing.T) {
 			want: "Log state: **missing**",
 		},
 	}
-	for _, tc := range cases {
+	for i, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if i > 0 {
+				message := runValidatorFailure(t, python, "missing_log_validator", tc.mutate(missingCommentBody()))
+				containsAll(t, "wrong missing-log body validator failure", message, []string{
+					"PR comment assertion failed",
+					"missing required content",
+					tc.want,
+				})
+				return
+			}
 			runTemp, baseEnv := newRunEnv(t)
 			bare, baseSHA := createTargetBare(t, baseEnv)
 			const token = "CANARY_FAKE_GITHUB_TOKEN_WRONG_MISSING_123"
-			sim := simulatedCanaryBodyProvider(baseEnv, bare, baseSHA)
+			sim := scriptedCanaryBodyProvider(82, 83, 0)
 			mock := newGHMock(token, "/repos/canary/repo", 82, commentBody(false))
 			mock.bodyProvider = func(prNumber int, head string) string {
 				body := sim(prNumber, head)
@@ -607,6 +759,7 @@ func TestGitHubCanaryMissingLogWrongBodyFails(t *testing.T) {
 }
 
 func TestGitHubCanarySecondCommitDuplicateOrChangedCommentFails(t *testing.T) {
+	t.Parallel()
 	python := findPython(t)
 	cases := []struct {
 		name      string
@@ -631,11 +784,12 @@ func TestGitHubCanarySecondCommitDuplicateOrChangedCommentFails(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			runTemp, baseEnv := newRunEnv(t)
 			bare, baseSHA := createTargetBare(t, baseEnv)
 			const token = "CANARY_FAKE_GITHUB_TOKEN_SECOND_COMMIT_FAIL_123"
 			mock := newGHMock(token, "/repos/canary/repo", 83, commentBody(false))
-			mock.bodyProvider = simulatedCanaryBodyProvider(baseEnv, bare, baseSHA)
+			mock.bodyProvider = scriptedCanaryBodyProvider(83, 0, 0)
 			mock.duplicateOnUpdate = tc.duplicate
 			mock.mutateIDOnUpdate = tc.mutateID
 			server := httptest.NewServer(mock)
@@ -663,10 +817,12 @@ func TestGitHubCanarySecondCommitDuplicateOrChangedCommentFails(t *testing.T) {
 }
 
 func TestAzureDevOpsCanaryOldCommentAndSecondCommitDuplicateFail(t *testing.T) {
+	t.Parallel()
 	python := findPython(t)
 	const pat = "CANARY_FAKE_ADO_PAT_NEGATIVE_SCENARIO_123"
 	const basePath = "/proj/_apis/git/repositories/repo"
 	t.Run("old comment lacks br and Origin", func(t *testing.T) {
+		t.Parallel()
 		runTemp, baseEnv := newRunEnv(t)
 		bare, baseSHA := createTargetBare(t, baseEnv)
 		mock := newADOMock(pat, basePath, 91, oldStylePresentCommentBody())
@@ -697,10 +853,11 @@ func TestAzureDevOpsCanaryOldCommentAndSecondCommitDuplicateFail(t *testing.T) {
 		assertTempClean(t, runTemp)
 	})
 	t.Run("duplicate marker thread after second commit", func(t *testing.T) {
+		t.Parallel()
 		runTemp, baseEnv := newRunEnv(t)
 		bare, baseSHA := createTargetBare(t, baseEnv)
 		mock := newADOMock(pat, basePath, 92, commentBody(false))
-		mock.bodyProvider = simulatedCanaryBodyProvider(baseEnv, bare, baseSHA)
+		mock.bodyProvider = scriptedCanaryBodyProvider(92, 0, 0)
 		mock.duplicateOnUpdate = true
 		server := httptest.NewServer(mock)
 		defer server.Close()

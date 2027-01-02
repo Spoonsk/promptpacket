@@ -116,6 +116,7 @@ func fixtureNoteEntries(t *testing.T, rel string) []logschema.Entry {
 }
 
 func TestCanaryFixtureTreePresentUTF8AndSynthetic(t *testing.T) {
+	t.Parallel()
 	root := filepath.Join(repoRoot(t), "canary", "fixtures")
 	expected := map[string]bool{}
 	for _, rel := range canonicalFixtureFiles {
@@ -377,6 +378,7 @@ func runReviewTable(t *testing.T, env []string, dir string, args ...string) proc
 }
 
 func TestCanaryFixtureNotesRenderWithCurrentBinary(t *testing.T) {
+	t.Parallel()
 	_, env := newRunEnv(t)
 	dir := newSeedRepo(t, env)
 	base := commitFiles(t, dir, env, "Canary fixture base", map[string]string{"base.txt": "synthetic base\n"})
@@ -479,6 +481,7 @@ func TestCanaryFixtureNotesRenderWithCurrentBinary(t *testing.T) {
 }
 
 func TestCanaryFixtureConfigLoadsWithBinary(t *testing.T) {
+	t.Parallel()
 	_, env := newRunEnv(t)
 	dir := newSeedRepo(t, env)
 	config := string(readFixtureBytes(t, "config/orchestrator-opt-in.promptpacket.json"))
@@ -514,6 +517,7 @@ func TestCanaryFixtureConfigLoadsWithBinary(t *testing.T) {
 }
 
 func TestCanaryFixtureRulesAndCorpusThroughBinary(t *testing.T) {
+	t.Parallel()
 	_, env := newRunEnv(t)
 	dir := newSeedRepo(t, env)
 	rules := string(readFixtureBytes(t, "rules/repo-rules.json"))
@@ -554,6 +558,7 @@ func TestCanaryFixtureRulesAndCorpusThroughBinary(t *testing.T) {
 }
 
 func TestCanaryFixtureCaptureSeedsBuildAndStaySynthetic(t *testing.T) {
+	t.Parallel()
 	python := findPython(t)
 	_, env := newRunEnv(t)
 	outDir := t.TempDir()
@@ -690,9 +695,10 @@ func readCapturePendingEntries(t *testing.T, repoDir string) []logschema.Entry {
 }
 
 func TestCanaryCaptureFixturesConsumedByBinary(t *testing.T) {
+	t.Parallel()
 	python := findPython(t)
 	runTemp, baseEnv := newRunEnv(t)
-	defer assertTempClean(t, runTemp)
+	t.Cleanup(func() { assertTempClean(t, runTemp) })
 	builder := fixtureAbsPath(t, "capture/build_capture_fixtures.py")
 
 	start := func(t *testing.T) (repoDir, outDir string, env []string) {
@@ -733,65 +739,65 @@ func TestCanaryCaptureFixturesConsumedByBinary(t *testing.T) {
 		return rep.CapturedEntries
 	}
 
+	// One capture pass exercises all three synthetic provider fixtures; the
+	// per-provider assertions below check each provider's entries/redaction.
+	repoDir, outDir, env := start(t)
+	gitOK(t, repoDir, env, "config", "--local", "--add", "promptpacket.claudecodeUserDataDir", filepath.Join(outDir, "claudecode"))
+	gitOK(t, repoDir, env, "config", "--local", "--add", "promptpacket.copilotcliUserDataDir", filepath.Join(outDir, "copilot-cli"))
+	capEnv := withEnv(env, map[string]string{"OPENCODE_DB": filepath.Join(outDir, "opencode", "opencode.db")})
+	dry := captureJSON(t, repoDir, capEnv, "--dry-run", "--json")
+	if got := decodeCaptured(t, dry); got != 4 {
+		t.Errorf("combined capture dry-run capturedEntries = %d, want 4 (1 opencode + 1 claudecode + 2 copilotcli)", got)
+	}
+	containsNone(t, "capture dry-run output", dry.stdout+dry.stderr, []string{
+		fixtureCaptureFakeKey,
+		"CANARY-CAPTURE-OPENCODE synthetic fake human prompt",
+		"CANARY-CAPTURE-CLAUDECODE synthetic fake Claude Code prompt",
+		"CANARY-CAPTURE-COPILOTCLI synthetic fake Copilot CLI prompt",
+	})
+	real := captureJSON(t, repoDir, capEnv, "--json")
+	if got := decodeCaptured(t, real); got != 4 {
+		t.Errorf("combined capture capturedEntries = %d, want 4 (1 opencode + 1 claudecode + 2 copilotcli)", got)
+	}
+	entries := readCapturePendingEntries(t, repoDir)
+	if len(entries) != 4 {
+		t.Fatalf("combined capture pending entries = %d, want 4: %+v", len(entries), entries)
+	}
+	var opencodeEntries, claudeEntries, copilotEntries []logschema.Entry
+	for _, entry := range entries {
+		switch entry.Conversation.Source {
+		case "opencode":
+			opencodeEntries = append(opencodeEntries, entry)
+		case "claudecode":
+			claudeEntries = append(claudeEntries, entry)
+		case "copilot":
+			copilotEntries = append(copilotEntries, entry)
+		}
+	}
+
 	t.Run("opencode seed capture redacts and preserves synthetic marker", func(t *testing.T) {
-		repoDir, outDir, env := start(t)
-		capEnv := withEnv(env, map[string]string{"OPENCODE_DB": filepath.Join(outDir, "opencode", "opencode.db")})
-		dry := captureJSON(t, repoDir, capEnv, "--dry-run", "--json")
-		if got := decodeCaptured(t, dry); got != 1 {
-			t.Errorf("opencode dry-run capturedEntries = %d, want 1", got)
+		if len(opencodeEntries) != 1 || opencodeEntries[0].Conversation.ID != "ses_canary_capture" {
+			t.Fatalf("opencode pending entries = %+v, want one ses_canary_capture entry", opencodeEntries)
 		}
-		containsNone(t, "opencode dry-run output", dry.stdout+dry.stderr, []string{fixtureCaptureFakeKey, "CANARY-CAPTURE-OPENCODE synthetic fake human prompt"})
-		real := captureJSON(t, repoDir, capEnv, "--json")
-		if got := decodeCaptured(t, real); got != 1 {
-			t.Errorf("opencode capture capturedEntries = %d, want 1", got)
-		}
-		entries := readCapturePendingEntries(t, repoDir)
-		if len(entries) != 1 || entries[0].Conversation.ID != "ses_canary_capture" {
-			t.Fatalf("opencode pending entries = %+v, want one ses_canary_capture entry", entries)
-		}
-		containsAll(t, "opencode pending entry", entries[0].Prompt, []string{"CANARY-CAPTURE-OPENCODE", "[REDACTED:api-key]"})
-		containsNone(t, "opencode pending entry", entries[0].Prompt, []string{fixtureCaptureFakeKey})
+		containsAll(t, "opencode pending entry", opencodeEntries[0].Prompt, []string{"CANARY-CAPTURE-OPENCODE", "[REDACTED:api-key]"})
+		containsNone(t, "opencode pending entry", opencodeEntries[0].Prompt, []string{fixtureCaptureFakeKey})
 	})
 
 	t.Run("claude code transcript capture redacts and preserves synthetic marker", func(t *testing.T) {
-		repoDir, outDir, env := start(t)
-		gitOK(t, repoDir, env, "config", "--local", "--add", "promptpacket.claudecodeUserDataDir", filepath.Join(outDir, "claudecode"))
-		dry := captureJSON(t, repoDir, env, "--dry-run", "--json")
-		if got := decodeCaptured(t, dry); got != 1 {
-			t.Errorf("claudecode dry-run capturedEntries = %d, want 1", got)
+		if len(claudeEntries) != 1 || claudeEntries[0].Conversation.ID != "ses_canary_claude_001" || claudeEntries[0].Conversation.Source != "claudecode" {
+			t.Fatalf("claudecode pending entries = %+v, want one claudecode ses_canary_claude_001 entry", claudeEntries)
 		}
-		containsNone(t, "claudecode dry-run output", dry.stdout+dry.stderr, []string{fixtureCaptureFakeKey, "CANARY-CAPTURE-CLAUDECODE synthetic fake Claude Code prompt"})
-		real := captureJSON(t, repoDir, env, "--json")
-		if got := decodeCaptured(t, real); got != 1 {
-			t.Errorf("claudecode capture capturedEntries = %d, want 1", got)
-		}
-		entries := readCapturePendingEntries(t, repoDir)
-		if len(entries) != 1 || entries[0].Conversation.ID != "ses_canary_claude_001" || entries[0].Conversation.Source != "claudecode" {
-			t.Fatalf("claudecode pending entries = %+v, want one claudecode ses_canary_claude_001 entry", entries)
-		}
-		containsAll(t, "claudecode pending entry", entries[0].Prompt, []string{"CANARY-CAPTURE-CLAUDECODE", "[REDACTED:api-key]"})
-		containsNone(t, "claudecode pending entry", entries[0].Prompt, []string{fixtureCaptureFakeKey})
-		containsAll(t, "claudecode pending reasoning tail", entries[0].ReasoningTail, []string{"CANARY-CAPTURE-CLAUDECODE-REASONING"})
+		containsAll(t, "claudecode pending entry", claudeEntries[0].Prompt, []string{"CANARY-CAPTURE-CLAUDECODE", "[REDACTED:api-key]"})
+		containsNone(t, "claudecode pending entry", claudeEntries[0].Prompt, []string{fixtureCaptureFakeKey})
+		containsAll(t, "claudecode pending reasoning tail", claudeEntries[0].ReasoningTail, []string{"CANARY-CAPTURE-CLAUDECODE-REASONING"})
 	})
 
 	t.Run("copilot cli store capture redacts and preserves synthetic markers", func(t *testing.T) {
-		repoDir, outDir, env := start(t)
-		gitOK(t, repoDir, env, "config", "--local", "--add", "promptpacket.copilotcliUserDataDir", filepath.Join(outDir, "copilot-cli"))
-		dry := captureJSON(t, repoDir, env, "--dry-run", "--json")
-		if got := decodeCaptured(t, dry); got != 2 {
-			t.Errorf("copilot-cli dry-run capturedEntries = %d, want 2", got)
-		}
-		containsNone(t, "copilot-cli dry-run output", dry.stdout+dry.stderr, []string{fixtureCaptureFakeKey, "CANARY-CAPTURE-COPILOTCLI synthetic fake Copilot CLI prompt"})
-		real := captureJSON(t, repoDir, env, "--json")
-		if got := decodeCaptured(t, real); got != 2 {
-			t.Errorf("copilot-cli capture capturedEntries = %d, want 2", got)
-		}
-		entries := readCapturePendingEntries(t, repoDir)
-		if len(entries) != 2 {
-			t.Fatalf("copilot-cli pending entries = %d, want 2: %+v", len(entries), entries)
+		if len(copilotEntries) != 2 {
+			t.Fatalf("copilot-cli pending entries = %d, want 2: %+v", len(copilotEntries), copilotEntries)
 		}
 		var prompts, tails []string
-		for _, entry := range entries {
+		for _, entry := range copilotEntries {
 			if entry.Conversation.ID != "canary-copilot-session" || entry.Conversation.Source != "copilot" {
 				t.Errorf("copilot-cli pending entry conversation = %+v, want copilot/canary-copilot-session", entry.Conversation)
 			}
@@ -813,6 +819,7 @@ func TestCanaryCaptureFixturesConsumedByBinary(t *testing.T) {
 	})
 
 	t.Run("malformed claude code transcript fails loud value-free and captures nothing", func(t *testing.T) {
+		t.Parallel()
 		repoDir, outDir, env := start(t)
 		gitOK(t, repoDir, env, "config", "--local", "--add", "promptpacket.claudecodeUserDataDir", filepath.Join(outDir, "claudecode-malformed"))
 		dry := captureJSON(t, repoDir, env, "--dry-run", "--json")
