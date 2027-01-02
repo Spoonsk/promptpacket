@@ -1757,7 +1757,7 @@ func runBackfill(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "%s: warning: %s\n", binaryName, w)
 	}
 	if eff.PrivacyLayerUnavailable(loadedRules) {
-		fmt.Fprintf(stderr, "%s backfill: configured repository/org privacy layer is not in force; no prompt log written and no remote publication attempted; restore connectivity and re-pull policy/rules with promptpacket init, then retry (after restoration, promptpacket backfill can attach missed commits)\n", binaryName)
+		fmt.Fprintf(stderr, "%s backfill: %s\n", binaryName, backfill.PrivacyLayerUnavailableError)
 		return 1
 	}
 	reasoningLen := config.DefaultInt(config.SettingReasoningTailLength)
@@ -2000,10 +2000,13 @@ func printPublishPlain(w io.Writer, res publish.Result) {
 			if recovery == "" {
 				recovery = publish.RecoveryCommand(res.Remote)
 			}
-			if res.LastFailure == nil {
+			switch {
+			case res.Withheld:
 				fmt.Fprintf(w, "Status: failed — publication withheld before any remote write or local notes reconciliation (configured repository/org privacy layer or configuration is not in force; remote and local notes refs were left unchanged). Recovery: %s\n", recovery)
-			} else {
+			case res.LastFailure != nil:
 				fmt.Fprintf(w, "Status: failed — publication to remote %s did not complete under the bounded non-force retries; local notes were retained and the push was never forced or deleted (the remote stays at its last valid state unless a post-push verification or local-head-advance failure left it unverified). Recovery: %s\n", res.Remote, recovery)
+			default:
+				fmt.Fprintf(w, "Status: failed — publication did not complete before any remote write or local notes reconciliation (local notes were retained and the remote was left unchanged). Recovery: %s\n", recovery)
 			}
 		}
 	default:

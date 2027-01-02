@@ -104,6 +104,10 @@ type Result struct {
 	MergedFromRemote              bool          `json:"mergedFromRemote,omitempty"`
 	Reconciled                    bool          `json:"reconciled,omitempty"`
 	PushedOID                     string        `json:"pushedOid,omitempty"`
+	// Withheld marks a refusal by the required-privacy/configuration gate. It
+	// is intentionally excluded from the JSON report shape (json:"-") and is
+	// only used to render accurate value-free human status wording.
+	Withheld bool `json:"-"`
 }
 
 // RecoveryCommand is the value-free recovery hint surfaced when publication
@@ -539,6 +543,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	if eff.HardError() != nil || eff.PrivacyLayerUnavailable(loaded) {
 		res.Status = "failed"
 		res.PublicationStatus = "failed"
+		res.Withheld = true
 		res.Recovery = "restore connectivity and re-pull the configured policy/rules with promptpacket init, inspect promptpacket config and promptpacket doctor, then retry promptpacket publish --push (no remote write or local notes reconciliation was attempted)"
 		return res, errors.New("publication withheld: configuration or configured repository/org privacy layer is not in force; no remote write or local notes reconciliation attempted")
 	}

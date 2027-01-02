@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/Spoonsk/promptpacket/internal/capture"
 	"github.com/Spoonsk/promptpacket/internal/logschema"
+	"github.com/Spoonsk/promptpacket/internal/publish"
 	"github.com/Spoonsk/promptpacket/internal/rulelayers"
 )
 
@@ -195,6 +197,23 @@ func TestE2EOrgPolicyUnavailableWithholdsEvidenceAndRefusesExplicitActions(t *te
 		t.Fatalf("backfill --push changed local notes ref: %s -> %s", localNotesBefore, got)
 	}
 
+	tempRefs := func() string {
+		return strings.TrimSpace(r.git("for-each-ref", "--format=%(refname)", "refs/promptpacket/"))
+	}
+	if got := tempRefs(); got != "" {
+		t.Fatalf("backfill --push left publish temp refs: %q", got)
+	}
+	// Seed a pre-existing local publication-status file that every refusal
+	// must leave byte-identical (no readiness/status bookkeeping rewrite).
+	statusPath := filepath.Join(r.gitDir(), "promptpacket", "publish-status.json")
+	if err := os.MkdirAll(filepath.Dir(statusPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const sentinelStatus = "{\"schemaVersion\":\"promptpacket-publish-status/0.1\",\"remotes\":{\"origin\":{\"remote\":\"origin\",\"notesRef\":\"refs/notes/promptpacket\",\"status\":\"synced\",\"lastError\":\"sentinel-status-keep\"}}}\n"
+	if err := os.WriteFile(statusPath, []byte(sentinelStatus), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
 	// Publication preview remains read-only and unaffected.
 	preview := r.cli("publish", "--json")
 	if preview.code != 0 {
@@ -206,9 +225,15 @@ func TestE2EOrgPolicyUnavailableWithholdsEvidenceAndRefusesExplicitActions(t *te
 	if got := repoNotesOID(t, r); got != localNotesBefore {
 		t.Fatalf("publish preview changed local notes ref: %s -> %s", localNotesBefore, got)
 	}
+	if got := tempRefs(); got != "" {
+		t.Fatalf("publish preview left publish temp refs: %q", got)
+	}
+	if got, err := os.ReadFile(statusPath); err != nil || string(got) != sentinelStatus {
+		t.Fatalf("publish preview changed publish-status.json (err=%v): %q", err, got)
+	}
 
 	// publish --push refuses with failed status + value-free recovery and no
-	// remote ref or local notes change.
+	// remote ref, local notes or temp ref change.
 	pub := r.cli("publish", "--push", "--json")
 	if pub.code != 1 || !strings.Contains(pub.stderr, "publication withheld") {
 		t.Errorf("publish --push under unavailable policy = code %d stdout=%q stderr=%q", pub.code, pub.stdout, pub.stderr)
@@ -242,8 +267,48 @@ func TestE2EOrgPolicyUnavailableWithholdsEvidenceAndRefusesExplicitActions(t *te
 	if got := repoNotesOID(t, r); got != localNotesBefore {
 		t.Fatalf("publish --push changed local notes ref: %s -> %s", localNotesBefore, got)
 	}
-	if remoteRefExists(t, env, bare, logschema.NoteRef) {
+	if got := remoteRefExists(t, env, bare, logschema.NoteRef); got {
 		t.Fatal("publish --push published notes despite unavailable policy")
+	}
+	if got := tempRefs(); got != "" {
+		t.Fatalf("publish --push left publish temp refs: %q", got)
+	}
+	if got, err := os.ReadFile(statusPath); err != nil || string(got) != sentinelStatus {
+		t.Fatalf("publish --push changed publish-status.json (err=%v): %q", err, got)
+	}
+
+	// Human (non-JSON) publish --push refusal prints accurate withheld wording
+	// and recovery, not the bounded-retry/refused-without-write mislabel.
+	plain := r.cli("publish", "--push")
+	if plain.code != 1 || !strings.Contains(plain.stderr, "publication withheld") {
+		t.Errorf("human publish --push under unavailable policy = code %d stdout=%q stderr=%q", plain.code, plain.stdout, plain.stderr)
+	}
+	for _, want := range []string{
+		"Status: failed — publication withheld before any remote write or local notes reconciliation",
+		"remote and local notes refs were left unchanged",
+		"Recovery: restore connectivity and re-pull the configured policy/rules with promptpacket init",
+		"Publication status: failed",
+	} {
+		if !strings.Contains(plain.stdout, want) {
+			t.Errorf("human publish refusal stdout missing %q:\n%s", want, plain.stdout)
+		}
+	}
+	for _, forbidden := range []string{"bounded non-force retries", pointer.Source, withheldPromptMarker, "user:pass", tailMarker} {
+		if strings.Contains(plain.stdout, forbidden) || strings.Contains(plain.stderr, forbidden) {
+			t.Errorf("human publish refusal output contained %q:\nstdout=%s\nstderr=%s", forbidden, plain.stdout, plain.stderr)
+		}
+	}
+	if got := remoteRefsSnapshot(t, env, bare); got != remoteBefore {
+		t.Fatalf("human publish --push changed remote refs:\nbefore=%q\nafter=%q", remoteBefore, got)
+	}
+	if got := repoNotesOID(t, r); got != localNotesBefore {
+		t.Fatalf("human publish --push changed local notes ref: %s -> %s", localNotesBefore, got)
+	}
+	if got := tempRefs(); got != "" {
+		t.Fatalf("human publish --push left publish temp refs: %q", got)
+	}
+	if got, err := os.ReadFile(statusPath); err != nil || string(got) != sentinelStatus {
+		t.Fatalf("human publish --push changed publish-status.json (err=%v): %q", err, got)
 	}
 
 	// Recovery: restoring the verified policy cache clears the gate. Explicit
@@ -317,4 +382,52 @@ func TestE2ERequiredRepoRulesUnavailableWithholdsCaptureAndBackfill(t *testing.T
 	if got := remoteRefsSnapshot(t, env, bare); got != remoteBefore {
 		t.Fatalf("backfill --push under invalid repo rules changed remote refs:\nbefore=%q\nafter=%q", remoteBefore, got)
 	}
+}
+
+func TestPrintPublishPlainWithheldAndCancelledPushFailures(t *testing.T) {
+	t.Run("withheld refusal", func(t *testing.T) {
+		var buf bytes.Buffer
+		printPublishPlain(&buf, publish.Result{
+			Remote: "origin", NotesRef: logschema.NoteRef, Status: "failed", PublicationStatus: "failed",
+			Recovery: "restore connectivity and re-pull policy/rules with promptpacket init, inspect config/doctor, then retry",
+			Withheld: true,
+		})
+		out := buf.String()
+		for _, want := range []string{
+			"Status: failed — publication withheld before any remote write or local notes reconciliation",
+			"Publication status: failed",
+			"Recovery: restore connectivity and re-pull policy/rules with promptpacket init",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("withheld human output missing %q:\n%s", want, out)
+			}
+		}
+		for _, forbidden := range []string{"bounded non-force retries", "did not complete under"} {
+			if strings.Contains(out, forbidden) {
+				t.Errorf("withheld human output mislabeled with %q:\n%s", forbidden, out)
+			}
+		}
+	})
+
+	t.Run("cancelled-context push failure is not mislabeled as withheld", func(t *testing.T) {
+		var buf bytes.Buffer
+		printPublishPlain(&buf, publish.Result{
+			Remote: "origin", NotesRef: logschema.NoteRef, Status: "failed", PublicationStatus: "failed",
+			// No LastFailure, no Recovery and no Withheld: the push-mode
+			// cancelled-context shape. It must not render privacy/withheld text.
+		})
+		out := buf.String()
+		if strings.Contains(out, "publication withheld") || strings.Contains(out, "privacy layer") || strings.Contains(out, "configuration is not in force") {
+			t.Errorf("cancelled-context push output mislabeled as withheld:\n%s", out)
+		}
+		for _, want := range []string{
+			"Status: failed — publication did not complete before any remote write or local notes reconciliation",
+			"Publication status: failed",
+			"Recovery: promptpacket publish --push --remote origin",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("cancelled-context human output missing %q:\n%s", want, out)
+			}
+		}
+	})
 }

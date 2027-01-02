@@ -357,7 +357,7 @@ func TestE2EConfigValidationErrorsFailLoudNamingSetting(t *testing.T) {
 	})
 }
 
-func TestE2ERedactionFloorRefusedAcrossLayersAndBuiltinStillActive(t *testing.T) {
+func TestE2ERedactionFloorRefusedAcrossLayers(t *testing.T) {
 	const syntheticKey = "sk-CORPUSfakekey000000000000000000000000"
 
 	t.Run("repo settings refused config and init", func(t *testing.T) {
@@ -411,7 +411,8 @@ func TestE2ERedactionFloorRefusedAcrossLayersAndBuiltinStillActive(t *testing.T)
 			}
 		}
 		// Seed a matching cache with the invalid policy to exercise config
-		// inspection warning + built-in redaction still active on commit.
+		// inspection warning + hook evidence withholding on commit (no note is
+		// written because the configured org policy is not in force).
 		pointer := rulelayers.OrgPolicyPointer{Source: source, Path: rel, Commit: commit, SHA256: sha}
 		if err := rulelayers.WriteOrgPolicyCache(r.gitDir(), pointer, []byte(invalidPolicy)); err != nil {
 			t.Fatalf("seed invalid policy cache: %v", err)

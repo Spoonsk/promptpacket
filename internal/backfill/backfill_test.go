@@ -2,6 +2,8 @@ package backfill
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"os/exec"
@@ -1120,4 +1122,68 @@ func TestRunBackfillOmitReasoningTailSetting(t *testing.T) {
 			t.Errorf("reasoningTail = %q, want redacted tail", tail)
 		}
 	})
+}
+
+func TestRunRefusesUnpoliciedEvidenceWhenRequiredPrivacyLayerUnavailable(t *testing.T) {
+	repo, shaA, shaB, base := newBackfillRepo(t)
+	remoteDir := filepath.Join(t.TempDir(), "origin.git")
+	testGit(t, filepath.Dir(remoteDir), nil, "init", "-q", "--bare", "-b", "main", remoteDir)
+	testGit(t, repo.Root, nil, "remote", "add", "origin", filepath.ToSlash(remoteDir))
+
+	// Configured orgPolicy pointer with an unreachable source and no per-clone
+	// cache: the shared predicate must refuse before any note/watermark/remote write.
+	policyBytes := []byte(`{"settings":{"attachStaleWindowDays":{"min":7,"max":7}}}`)
+	sum := sha256.Sum256(policyBytes)
+	configBody := `{"orgPolicy":{"source":"https://127.0.0.1:1/synthetic-policy.git","path":"policy.json","commit":"` +
+		strings.Repeat("a", 40) + `","sha256":"sha256:` + hex.EncodeToString(sum[:]) + `"}}`
+	if err := os.WriteFile(filepath.Join(repo.Root, ".promptpacket.json"), []byte(configBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	secret := "sk-BACKFILLsyntheticSecret123456"
+	provider := fixedProvider{sessions: entriesForTest(base, secret)}
+	remoteRefs := func() string {
+		return testGit(t, repo.Root, nil, "--git-dir", remoteDir, "for-each-ref", "--format=%(refname) %(objectname)")
+	}
+	beforeRemote := remoteRefs()
+
+	for _, push := range []bool{false, true} {
+		res, err := Run(context.Background(), Options{
+			Repo: repo, CommonGitDir: repo.GitDir, Range: "main..HEAD", StaleWindowDays: 30,
+			Now: time.Now().UTC(), Providers: []capture.Provider{provider}, Push: push, Remote: "origin",
+		})
+		if err == nil {
+			t.Fatalf("push=%v backfill unexpectedly succeeded: %+v", push, res)
+		}
+		for _, want := range []string{"privacy layer is not in force", "promptpacket init", "promptpacket backfill"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("push=%v error missing %q: %v", push, want, err)
+			}
+		}
+		for _, forbidden := range []string{secret, "First prompt", "synthetic-policy.git"} {
+			if strings.Contains(err.Error(), forbidden) {
+				t.Errorf("push=%v error leaked %q: %v", push, forbidden, err)
+			}
+		}
+		if res.CommitsAttached != 0 || res.EntriesAttached != 0 || res.Pushed || len(res.Attachments) != 0 {
+			t.Errorf("push=%v result recorded writes despite refusal: %+v", push, res)
+		}
+		if push && (res.PublicationStatus != "failed" || !strings.Contains(res.Recovery, "promptpacket init")) {
+			t.Errorf("push refusal result = %+v", res)
+		}
+		for _, sha := range []string{shaA, shaB} {
+			if _, exists, nerr := repo.ReadNote(logschema.NoteRef, sha); nerr != nil || exists {
+				t.Errorf("push=%v wrote local note for %s (exists=%v err=%v)", push, sha, exists, nerr)
+			}
+		}
+		if _, exists, wmErr := capture.LoadWatermark(repo.GitDir); wmErr != nil || exists {
+			t.Errorf("push=%v wrote/advanced capture watermark (exists=%v err=%v)", push, exists, wmErr)
+		}
+		if got := remoteRefs(); got != beforeRemote {
+			t.Errorf("push=%v changed remote refs:\nbefore=%q\nafter=%q", push, beforeRemote, got)
+		}
+		if strings.Contains(remoteRefs(), logschema.NoteRef) {
+			t.Errorf("push=%v published notes ref despite unavailable policy", push)
+		}
+	}
 }
