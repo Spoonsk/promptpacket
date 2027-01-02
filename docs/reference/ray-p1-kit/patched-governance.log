@@ -1,0 +1,9 @@
+Default reasoningTailCapture: [{'key': 'reasoningTailCapture', 'type': 'bool', 'value': False, 'source': 'default'}]
+Prior note has reasoning tail: False
+Code commit exit 0 warnings promptpacket: warning: ORG POLICY IS NOT IN FORCE: org policy source "https://127.0.0.1:1/synthetic-policy.git" path "policy.json" commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: cached org policy is missing (run promptpacket init)
+promptpacket: warning: prompt log withheld: configured repository/org privacy layer is not in force; commit succeeds, pending spool retained; refresh policy/rules and use backfill for missed commits
+promptpacket: warning: ORG POLICY IS NOT IN FORCE: org policy source "https://127.0.0.1:1/synthetic-policy.git" path "policy.json" commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: cached org policy is missing (run promptpacket init)
+promptpacket: warning: prompt log withheld: configured repository/org privacy layer is not in force; commit succeeds, pending spool retained; refresh policy/rules and use backfill for missed commits
+New note state: missing pending retained: True
+Explicit publication exit: 1 stderr: promptpacket publish: publication withheld: configuration or configured repository/org privacy layer is not in force; no remote write or local notes reconciliation attempted
+Remote notes exist: False

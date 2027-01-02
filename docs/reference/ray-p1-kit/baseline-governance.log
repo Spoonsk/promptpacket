@@ -1,0 +1,7 @@
+Default reasoningTailCapture: [{'key': 'reasoningTailCapture', 'type': 'bool', 'value': True, 'source': 'default'}]
+Prior note has reasoning tail: True
+Code commit exit 0 warnings promptpacket: warning: ORG POLICY IS NOT IN FORCE: org policy source "https://127.0.0.1:1/synthetic-policy.git" path "policy.json" commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: cached org policy is missing (run promptpacket init)
+promptpacket: warning: ORG POLICY IS NOT IN FORCE: org policy source "https://127.0.0.1:1/synthetic-policy.git" path "policy.json" commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: cached org policy is missing (run promptpacket init)
+New note state: present pending retained: False
+Explicit publication exit: 0 stderr: 
+Remote notes exist: True

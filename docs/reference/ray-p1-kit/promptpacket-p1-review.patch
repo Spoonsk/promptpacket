@@ -1,0 +1,1437 @@
+From d0f6369f40a11370bc2df135a3226597c175525b Mon Sep 17 00:00:00 2001
+From: PromptPacket independent review <reviewer@example.invalid>
+Date: Fri, 1 Jan 2027 19:53:00 -0800
+Subject: [PATCH] Require explicit incomplete-coverage acknowledgement and
+ guard prompt privacy
+
+---
+ README.md                                     |   2 +-
+ ...07-layered-configuration-and-org-policy.md |  11 ++
+ docs/architecture.md                          |   2 +-
+ docs/configuration.md                         |  12 +-
+ docs/redaction-rules.md                       |  14 +-
+ docs/review.md                                |  16 +-
+ docs/transport.md                             |  28 +++-
+ internal/cli/claudecode_e2e_test.go           |   1 +
+ internal/cli/cli.go                           |  61 ++++---
+ internal/cli/commitpath_e2e_test.go           |  21 ++-
+ internal/cli/config_e2e_test.go               |  37 +++--
+ internal/cli/org_policy_settings_e2e_test.go  |  14 +-
+ internal/cli/p1_review_e2e_test.go            | 156 ++++++++++++++++++
+ internal/cli/redaction_layers_e2e_test.go     |  30 ++--
+ internal/config/config_test.go                |  26 +--
+ internal/config/defs.go                       |   4 +-
+ internal/extract/extract.go                   |  31 ++--
+ internal/publish/publish.go                   |  17 ++
+ internal/reviewtable/reviewtable.go           | 127 +++++++++-----
+ internal/reviewtable/reviewtable_test.go      |  52 ++++++
+ internal/rulelayers/load.go                   |   6 +
+ internal/skill/promptpacket-review/SKILL.md   |   2 +-
+ internal/transport/config_hooks_test.go       |   5 +-
+ internal/transport/hooks.go                   |  42 +++--
+ 24 files changed, 552 insertions(+), 165 deletions(-)
+ create mode 100644 internal/cli/p1_review_e2e_test.go
+
+diff --git a/README.md b/README.md
+index 4f55b0c..9342da8 100644
+--- a/README.md
++++ b/README.md
+@@ -749,7 +749,7 @@ execution) can add redaction from three additive layers:
+ | Layer | Source | Pinning and behavior |
+ | --- | --- | --- |
+ | **Repo rules** | Committed `.promptpacket-rules.json` at the repository root | Travels with clones and is visible in PR review. `init` validates it strictly (invalid file fails init; match-everything rejected; match-nothing warned). |
+-| **Org rules** | A rules file in a private org repository, included by a committed `orgRules` pointer (`source`, `path`, pinned full `commit` SHA, `sha256`) in `.promptpacket.json` | `init` fetches it via the local git executable and existing git credentials (never embedded in config) and writes a per-clone cache under the common git dir (`promptpacket/org-rules.json` + `org-rules.meta.json`, 0o600, not committed/tracked, shared by worktrees). Any fetch/verify/stale/invalid failure warns loudly (`ORG REDACTION RULES ARE NOT IN FORCE: ...`) and is never silent; hooks warn there and still apply built-ins/repo rules without blocking commits. |
++| **Org rules** | A rules file in a private org repository, included by a committed `orgRules` pointer (`source`, `path`, pinned full `commit` SHA, `sha256`) in `.promptpacket.json` | `init` fetches it via the local git executable and existing git credentials (never embedded in config) and writes a per-clone cache under the common git dir (`promptpacket/org-rules.json` + `org-rules.meta.json`, 0o600, not committed/tracked, shared by worktrees). Any fetch/verify/stale/invalid failure warns loudly (`ORG REDACTION RULES ARE NOT IN FORCE: ...`) and is never silent; hooks warn and withhold new prompt capture/attachment without blocking code commits. Explicit notes publication refuses to proceed until configured privacy layers are in force. |
+ | **Local debug override** | `PROMPTPACKET_RULES_FILE` pointing at one extra rules file | Local debugging only — per-machine and invisible, never the load-bearing mechanism, never disables built-ins/repo/org rules; an invalid path warns loudly rather than skipping silently. |
+ 
+ ### Testing a rules file
+diff --git a/docs/adr/0007-layered-configuration-and-org-policy.md b/docs/adr/0007-layered-configuration-and-org-policy.md
+index f316b90..3b2bbc9 100644
+--- a/docs/adr/0007-layered-configuration-and-org-policy.md
++++ b/docs/adr/0007-layered-configuration-and-org-policy.md
+@@ -290,3 +290,14 @@ in PR #37.
+ - Evidence: issue #92; [configuration.md](../configuration.md);
+   [ADR 0005](0005-git-notes-transport-and-commit-path-contract.md) 2027-01-01
+   amendment.
++
++
++### Proposed P1 hardening amendment
++
++Reasoning-tail capture defaults off; explicit opt-in and organization policy
++constraints remain. A configured organization policy or required repository/org
++redaction layer that cannot be verified withholds hook-time capture and
++attachment, explicit capture/backfill, and notes publication. Git code commits
++remain nonblocking and pending entries are retained. The guard does not
++retroactively sanitize existing note history; older clients or raw Git can
++bypass it, so server-side repository policy remains necessary for enforcement.
+diff --git a/docs/architecture.md b/docs/architecture.md
+index c1ba070..a383ad0 100644
+--- a/docs/architecture.md
++++ b/docs/architecture.md
+@@ -151,7 +151,7 @@ bounded by byte-capped file reads/SQLite busy timeout and query context, not
+ preemptive mid-syscall; details are in
+ [transport.md](transport.md#hard-internal-commit-path-timeout).
+ 
+-**Optional fields** (filled in when cheaply exposed; absent otherwise, never blocking): reasoning effort, reasoning tail (capture keeps the last 2,000 characters by default via `reasoningTailLength`, configurable with 0/-1 = whole, redacted like prompts and truncated at a word boundary; render-time Markdown display truncates the stored tail further to per-view display limits, see [review.md](review.md); capture is gated by the layered `reasoningTailCapture` boolean, default true, org policy can force it off so the field is omitted entirely and spooled tails are stripped), per-message model sequence (`messageModels`), files changed, token/context metrics, outcomes. Each log entry also carries its own **schema version** — notes outlive binaries. The schema leaves room for these from day one so adding them later is an extension, not a redesign. Model *availability* doesn't need capturing — in both environments we know exactly which models people can pick, so "used a weak model" is a fair, checkable critique.
++**Optional fields** (filled in when cheaply exposed; absent otherwise, never blocking): reasoning effort, reasoning tail (capture keeps the last 2,000 characters by default via `reasoningTailLength`, configurable with 0/-1 = whole, redacted like prompts and truncated at a word boundary; render-time Markdown display truncates the stored tail further to per-view display limits, see [review.md](review.md); capture is gated by the layered `reasoningTailCapture` boolean, default false (explicit opt-in), org policy can force it off so the field is omitted entirely and spooled tails are stripped), per-message model sequence (`messageModels`), files changed, token/context metrics, outcomes. Each log entry also carries its own **schema version** — notes outlive binaries. The schema leaves room for these from day one so adding them later is an extension, not a redesign. Model *availability* doesn't need capturing — in both environments we know exactly which models people can pick, so "used a weak model" is a fair, checkable critique.
+ 
+ ### 2. Redaction — before anything is stored
+ 
+diff --git a/docs/configuration.md b/docs/configuration.md
+index 0615075..206944a 100644
+--- a/docs/configuration.md
++++ b/docs/configuration.md
+@@ -101,7 +101,7 @@ so multi-line criteria text cannot break the line-oriented output); JSON reports
+ | `reviewSkill` | boolean | true | true or false | default, repo (top-level reviewSkill), machine (settings), org-policy | Whether init installs or updates the embedded version-stamped skill family (promptpacket-review and the mining skills promptpacket-skill-miner, promptpacket-decision-miner, promptpacket-friction-map and promptpacket-onboarding-tour); the existing reviewSkill boolean/flags govern the whole bundle; init --review-skill and --no-review-skill update the committed repo layer. | Disabling keeps embedded skill files out of the repository; enabling keeps reviewers and mining skills matched to the pinned binary version. |
+ | `orchestratorPromptCapture` | boolean | false | true or false | default, repo, machine, org-policy | Master opt-in for capturing direct-child orchestrator/subagent prompts. Default false keeps the human-first default (orchestrator prompts stay excluded with count warnings). When true, committed orchestratorCaptureRules (and local per-clone promptpacket.captureOrchestratorSession exact-session rules) select which direct-child sessions are captured as promptOrigin orchestrator; with no rules nothing is captured. Org policy can force/lock it off ({forced:false}/allowed:[false]); built-in redaction and visibility locks are unaffected. | Enabling includes orchestrator-authored prompts in repo history (same visibility and capture-time redaction as human prompts) and can add volume; keeping false preserves human-only logs by default. |
+ | `reviewCriteria` | string | empty | non-empty string up to 64 KiB (default empty = no configured default) | default, repo, machine, org-policy | Configured default acceptance criteria for the full `promptpacket review-table` output (never --table-only) when no --criteria/--criteria-file is supplied. Org policy can require an additive baseline ({required: ...}) that is always included ahead of repo/machine additions and can never be removed; criteria still come only from external flags/config, never from the prompt log. | A shared default keeps reviews on one bar without copy-pasting; criteria text is free-form and cannot be semantically scored, so org policy can enforce that the baseline is present but not its meaning. |
+-| `reasoningTailCapture` | boolean | true | true or false | default, repo, machine, org-policy | Whether capture records the optional redacted reasoning tail (length from reasoningTailLength). When false, capture/backfill omit reasoningTail entirely (no reasoning redaction/truncation) and both commit hooks strip any pre-existing spooled reasoningTail before attach/trailer hashing so an org-policy force-off cannot be bypassed. | True keeps the optional reasoning hint for review while widening stored text, review tokens and redaction surface; forcing false reduces privacy exposure and note size but removes that review signal. |
++| `reasoningTailCapture` | boolean | false | true or false | default, repo, machine, org-policy | Whether capture records the optional redacted reasoning tail (length from reasoningTailLength). When false, capture/backfill omit reasoningTail entirely (no reasoning redaction/truncation) and both commit hooks strip any pre-existing spooled reasoningTail before attach/trailer hashing so an org-policy force-off cannot be bypassed. | False by default minimizes stored text, review tokens and privacy exposure; explicitly opting in adds optional reasoning hints and increases the redaction surface. |
+ | `minPromptPacketVersion` | version | empty | strict release tag vMAJOR.MINOR.PATCH[-PRERELEASE] (default empty = no minimum) | default, repo, machine, org-policy | Minimum PromptPacket binary version required for this repository. Org policy can set a floor ({min: vX.Y.Z[-pre]}); explicit repo/machine values below the floor fail loud (never clamped), and when effective minPromptPacketVersion is non-empty an older binary, a source build reporting dev, or an unparseable version gets a hard config problem (config/init/capture/backfill/doctor fail loud; hooks warn loudly but still exit 0). Pre-feature binaries reject the unknown policy setting and print ORG POLICY IS NOT IN FORCE. | A floor stops an old binary with weaker redaction from quietly running against policy; source builds report dev and are fail-closed under an explicit minimum, so release builds must be stamped with -ldflags and upgraded deliberately. |
+ <!-- promptpacket-settings-table:end -->
+ 
+@@ -252,7 +252,7 @@ Notes on settings with deferred or partial wiring:
+   prompt/model-only behavior and flag conflicts. Criteria still come only from
+   external flags/config, never from the prompt log
+   ([review.md](review.md), [ADR 0006](adr/0006-advisory-review-model-and-skill-pipeline-split.md)).
+-- **`reasoningTailCapture`** is a boolean (default **true**) that controls
++- **`reasoningTailCapture`** is a boolean (default **false**; explicit opt-in) that controls
+   whether the optional redacted reasoning tail is stored at all. `reasoningTailLength`
+   still controls the tail length when capture is on. When the effective setting
+   is false, capture/backfill skip reasoning redaction/truncation and omit
+@@ -687,10 +687,12 @@ the policy, and warn loudly `ORG POLICY IS NOT IN FORCE` every invocation when
+ the cache is missing, stale, digest-mismatched or invalid. If the committed
+ `.promptpacket.json` itself cannot be read or parsed as JSON, that config
+ problem is reported loudly and value-free instead (`config`/`init` fail naming
+-`.promptpacket.json`; hooks warn and use the safe defaults); policy is not
++`.promptpacket.json`; hooks warn and withhold capture/attachment); policy is not
+ applied in that case. A malformed committed `orgPolicy` pointer emits the
+ `ORG POLICY IS NOT IN FORCE` pointer banner above (init fails loud; hooks warn
+-value-free). No network call happens on the commit path (the source-level AST
++value-free). Configured policy/rules not in force withhold capture/attachment
++and explicit publication; pending data is retained and Git code commits still
++succeed. No network call happens on the commit path (the source-level AST
+ audit and GIT_TRACE runtime proof cover the closure, including the new policy
+ cache reader).
+ 
+@@ -761,7 +763,7 @@ plus `required` for a string baseline and `minVersion` for a version floor),
+ | Running binary older than effective `minPromptPacketVersion` (or source build reporting `dev`, or unparseable binary version) | Hard configuration problem naming setting, binary version and required minimum; `config`/`init`/`capture`/`backfill` fail exit 1, `review-table` full output fails exit 1, `doctor` configuration check reports broken | Warn loudly (HookWarnings) naming setting, binary version and required minimum; commit still succeeds (warn-only, exit 0) |
+ | Redaction-floor setting attempt (any layer) | Fail loud: built-in redaction is immutable; exit 1 | Warn loudly: built-in redaction is immutable; built-in redaction still runs; commit succeeds |
+ | Malformed committed `orgPolicy` pointer | `init` fails loud; `config` error naming `orgPolicy`; exit 1 | Warn loudly `ORG POLICY IS NOT IN FORCE` (malformed pointer); policy not in force; commit succeeds |
+-| Org policy cache missing / stale / digest mismatch / invalid policy | Warn loudly `ORG POLICY IS NOT IN FORCE` (value-free reason category); config output shows not in force; `init` fetches/verifies (warn-only on failure) | Warn loudly `ORG POLICY IS NOT IN FORCE` every hook run; policy not in force; defaults/repo/machine still apply; no fetch; commit succeeds |
++| Org policy cache missing / stale / digest mismatch / invalid policy | Warn loudly `ORG POLICY IS NOT IN FORCE` (value-free reason category); config output shows not in force; `init` fetches/verifies (warn-only on failure) | Warn loudly `ORG POLICY IS NOT IN FORCE` every hook run; policy not in force; no prompt capture/attachment, pending spool retained; no fetch; commit succeeds |
+ | Unknown top-level `.promptpacket.json` field | Preserved for forward compatibility (documented pin fields/custom fields); a documented setting misplaced at top level fails loud naming the setting | Preserved; misplaced setting warns loudly naming it; commit succeeds |
+ | Duplicate JSON object keys / malformed JSON | Fail loud (value-free decoder error); exit 1 | Warn loudly; config unusable → defaults safe fallback; commit succeeds |
+ | Invalid `orchestratorCaptureRules` (unknown field, empty rule, wrong type, invalid `matchAll`, duplicate key, bounds) | Fail loud naming `orchestratorCaptureRules`, rule index and field only (value-free); exit 1 | Warn loudly value-free; invalid committed rules ignored (a valid local `promptpacket.captureOrchestratorSession` rule can still activate capture when the setting is true; otherwise disabled), safe fallback; commit succeeds |
+diff --git a/docs/redaction-rules.md b/docs/redaction-rules.md
+index c05da3c..6607a7a 100644
+--- a/docs/redaction-rules.md
++++ b/docs/redaction-rules.md
+@@ -92,8 +92,8 @@ validates it strictly **before applying any changes**:
+ 
+ At runtime (hooks), an invalid repo rules file warns loudly
+ (`REPO REDACTION RULES ARE NOT IN FORCE: ...`) on every hook invocation and is
+-ignored while built-in rules (and any other valid layers) still run; commits
+-are never blocked.
++withholds hook-time prompt capture/attachment, while ordinary commits
++are never blocked and the pending spool is retained.
+ 
+ **Sensitivity caution:** a rules file can itself be sensitive — a pattern can
+ reveal the internal format it matches (prefix, length, character class). In a
+@@ -209,8 +209,9 @@ At runtime (every hook/redaction invocation), if `.promptpacket.json` has
+ `orgRules` but the cache/meta is missing, stale (meta does not match the
+ committed pointer), digest-mismatched or invalid, the loader refuses the cache,
+ prints the same unmistakable `ORG REDACTION RULES ARE NOT IN FORCE` warning
+-every invocation, and proceeds with built-in + repo (+ valid local debug) rules.
+-It never silently treats redaction as complete. Commits are still not blocked.
++every invocation. Hook-time capture/attachment is withheld, explicit capture,
++backfill and publication refuse to proceed, and existing pending entries are
++retained. Commits are still not blocked.
+ 
+ ## Local debugging override — `PROMPTPACKET_RULES_FILE`
+ 
+@@ -236,8 +237,9 @@ over pending entries, so commits with synthetic prompt entries get custom rules
+ applied alongside built-ins. `commit-msg` and `post-commit` use the same layered
+ rules so the trailer hash matches the attached note. Rules-layer warnings are
+ printed loudly on stderr from the hook; they are warn-only and never block a
+-commit. If redaction itself fails, existing behavior holds: warn loudly and
+-attach nothing (never store raw).
++commit. A missing/invalid configured repo or org layer withholds capture and
++attach; optional local debugging rules remain advisory. If redaction itself
++fails, existing behavior holds: warn loudly and attach nothing (never store raw).
+ 
+ ## Testing a rules file — `promptpacket rules test`
+ 
+diff --git a/docs/review.md b/docs/review.md
+index 327f475..4e2d80e 100644
+--- a/docs/review.md
++++ b/docs/review.md
+@@ -20,7 +20,7 @@ by scraping a PR description:
+ 
+ ```bash
+ promptpacket extract <range>
+-promptpacket review-table <range> [--view table|list] [--table-only] [--criteria <text> | --criteria-file <path>] [--verdict <value>] [--json]
++promptpacket review-table <range> [--view table|list] [--table-only] [--criteria <text> | --criteria-file <path>] [--verdict <value>] [--acknowledge-partial-coverage] [--json]
+ ```
+ 
+ `<range>` is a Git range containing `..` (resolved with `git rev-list --reverse`)
+@@ -40,6 +40,20 @@ described below; any other value is a usage error (exit 2). `--view` only
+ changes Markdown output — the `--json` report fields are unchanged and `--view`
+ is accepted alongside `--json`.
+ 
++### Note coverage and uncertainty
++
++A present log is not proof of complete capture. The renderer reports
++`noteCoverage` in both output modes (`all-noted`, `partial`, `none`, or
++`unknown`), missing and empty-note commits, and any schema warnings.
++`all-noted` means every commit in the range has a non-empty supported note;
++it does not prove all AI conversations were captured. A partial or unknown
++coverage result is an advisory finding, not a merge blocker. `--verdict
++"no action"` on such a result requires `--acknowledge-partial-coverage`.
++The acknowledged result still shows the coverage finding and qualifies the
++verdict as applying only to the available evidence. Follow-up code review
++and suggest rework remain available without an acknowledgement. Missing
++or entirely empty logs still cannot receive a verdict.
++
+ ### Review table
+ 
+ `--view table` (the default) renders the prompt/model section as a markdown
+diff --git a/docs/transport.md b/docs/transport.md
+index dd45080..861057b 100644
+--- a/docs/transport.md
++++ b/docs/transport.md
+@@ -287,9 +287,10 @@ promptpacket publish --push --remote origin  # explicit remote name
+   (placeholder types/counts only) and stores the redacted text. Rules-layer
+   problems warn loudly on stderr (`REPO REDACTION RULES ARE NOT IN FORCE` /
+   `ORG REDACTION RULES ARE NOT IN FORCE` / `LOCAL REDACTION RULES ARE NOT IN
+-  FORCE`) and never block the commit; built-in rules always still run. If
+-  redaction cannot run at all, entries are not attached and a warning is
+-  printed — raw prompt data is never stored. See
++  FORCE`) and never block the commit. Configured repository/org rule or
++  policy failures withhold new capture/attachment and retain the spool; optional
++  local debugging rules remain advisory. If redaction cannot run at all,
++  entries are not attached and a warning is printed — raw prompt data is never stored. See
+   [redaction-rules.md](redaction-rules.md).
+ - **Trailer mismatch:** if a note was attached but the commit message lacks a
+   matching `PromptPacket-Hash` (for example the `commit-msg` hook is
+@@ -1619,3 +1620,24 @@ Real-git tests build the binary and exercise temporary repositories:
+ CI's build/vet/test/gofmt/cross-compile matrix runs these on Linux and Windows,
+ plus the commit-path latency benchmark reporting step in `ci.yml` (no tight
+ wall-clock failure; numbers are reported for regression visibility).
++
++
++## Fail-closed publication and privacy defaults
++
++Reasoning tails are off by default; an explicit opt-in remains available
++subject to organization policy. A configured repository/org redaction
++layer that is missing, malformed, stale or otherwise not in force, or a
++configured org policy that is not in force, withholds hook-time capture
++and attachment without blocking code commits or draining pending entries.
++Explicit capture and backfill fail before writing prompt data, and
++`publish --push` (including backfill publication) refuses to reconcile
++or transmit notes if required layers or configuration validation fail.
++Preview and normal Git code pushes remain available. Restore the configured
++layers and use backfill/inspect to recover the missed coverage.
++
++These guards are not a retroactive rewrite or guarantee about previously
++captured notes, and cannot prevent a manual raw Git notes push or use of
++an older client. Before publishing legacy notes, inspect their full
++history and follow your organization's retention, access and incident
++procedures. A redaction rule is not a guarantee that all confidential
++meaning has been removed.
+diff --git a/internal/cli/claudecode_e2e_test.go b/internal/cli/claudecode_e2e_test.go
+index 45da36f..e575d4b 100644
+--- a/internal/cli/claudecode_e2e_test.go
++++ b/internal/cli/claudecode_e2e_test.go
+@@ -66,6 +66,7 @@ func TestE2ECaptureClaudeCodeHookAttachesRedactedNoteExtractReviewDoctor(t *test
+ 	env := newE2EEnv(t)
+ 	r := newTestRepo(t, env)
+ 	r.addBareRemote("origin")
++	r.writeFile(".promptpacket.json", `{"settings":{"reasoningTailCapture":true}}`) // opt in to test provider reasoning capture
+ 	r.initWired()
+ 	configDir := t.TempDir()
+ 	sessionID := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+diff --git a/internal/cli/cli.go b/internal/cli/cli.go
+index bdb25cc..4ff348e 100644
+--- a/internal/cli/cli.go
++++ b/internal/cli/cli.go
+@@ -134,7 +134,7 @@ setting. New string/version kinds: reviewCriteria accepts an additive org
+ policy {"required": ...} baseline, and minPromptPacketVersion accepts an org
+ policy {"min": vX.Y.Z[-pre]} floor whose binary version gate fails this command
+ loud when the running binary is older, unparseable or a source build (dev).
+-reasoningTailCapture is a boolean (default true). Built-in redaction is
++reasoningTailCapture is a boolean (default false; explicit opt-in). Built-in redaction is
+ immutable and cannot be disabled or weakened. Unavailable/stale/invalid org
+ policy warns loudly ORG POLICY IS NOT IN FORCE and init stays warn-only. Use
+ "promptpacket config" to inspect effective values and source layers.
+@@ -641,7 +641,7 @@ Details: docs/skills.md`,
+ 		help: `promptpacket review-table — render the prompt/model review table for a commit range
+ 
+ Usage:
+-  promptpacket review-table <range> [--view table|list] [--table-only] [--criteria <text> | --criteria-file <path>] [--verdict <value>] [--json]
++  promptpacket review-table <range> [--view table|list] [--table-only] [--criteria <text> | --criteria-file <path>] [--verdict <value>] [--acknowledge-partial-coverage] [--json]
+ 
+ <range> is either a Git range containing ".." or a single commit-ish such as
+ HEAD. Notes are read through the deterministic extractor (never by scraping a
+@@ -667,6 +667,9 @@ separately. --table-only cannot be combined with --criteria, --criteria-file,
+ 
+ In the default full output, states are explicit:
+   Log state: present | empty | missing (missing log is an advisory finding)
++  Note coverage: all-noted | partial | none | unknown. Note presence is not
++    proof of complete AI capture. A no action verdict with incomplete note
++    coverage requires --acknowledge-partial-coverage and remains qualified.
+   Acceptance criteria: present (from --criteria/--criteria-file or the layered
+     reviewCriteria setting) | missing; an in-force org policy required baseline
+     is always prepended ahead of repo/machine additions and explicit flags so
+@@ -1502,7 +1505,7 @@ func orchestratorMatcherForCLI(repo gitutil.Repo, eff config.Effective, stderr i
+ 
+ // effectiveBoolSetting returns the effective boolean for key, falling back to
+ // its built-in default when the resolved map has no entry for it (pure seam
+-// tests). Used for reasoningTailCapture (built-in default true).
++// tests). Used for reasoningTailCapture (built-in default false).
+ func effectiveBoolSetting(eff config.Effective, key string) bool {
+ 	if _, ok := eff.ByKey[key]; ok {
+ 		return eff.Bool(key)
+@@ -1548,6 +1551,10 @@ func runCapture(args []string, stdout, stderr io.Writer) int {
+ 	for _, w := range loadedRules.Warnings {
+ 		fmt.Fprintf(stderr, "%s: warning: %s\n", binaryName, w)
+ 	}
++	if loadedRules.RequiredUnavailable || (eff.Policy.Configured && !eff.Policy.InForce) {
++		fmt.Fprintf(stderr, "%s capture: configured repository/org privacy layer is not in force; no prompt log written; refresh policy/rules with promptpacket init\n", binaryName)
++		return 1
++	}
+ 	reasoningLen := config.DefaultInt(config.SettingReasoningTailLength)
+ 	if _, ok := eff.ByKey[config.SettingReasoningTailLength]; ok {
+ 		reasoningLen = eff.Int(config.SettingReasoningTailLength)
+@@ -1752,6 +1759,10 @@ func runBackfill(args []string, stdout, stderr io.Writer) int {
+ 	for _, w := range loadedRules.Warnings {
+ 		fmt.Fprintf(stderr, "%s: warning: %s\n", binaryName, w)
+ 	}
++	if loadedRules.RequiredUnavailable || (eff.Policy.Configured && !eff.Policy.InForce) {
++		fmt.Fprintf(stderr, "%s backfill: configured repository/org privacy layer is not in force; no prompt log written; refresh policy/rules with promptpacket init\n", binaryName)
++		return 1
++	}
+ 	reasoningLen := config.DefaultInt(config.SettingReasoningTailLength)
+ 	if _, ok := eff.ByKey[config.SettingReasoningTailLength]; ok {
+ 		reasoningLen = eff.Int(config.SettingReasoningTailLength)
+@@ -2267,16 +2278,17 @@ func runHistory(args []string, stdout, stderr io.Writer) int {
+ 
+ func runReviewTable(args []string, stdout, stderr io.Writer) int {
+ 	var (
+-		spec          string
+-		criteria      string
+-		criteriaFile  string
+-		verdictRaw    string
+-		verdictGiven  bool
+-		criteriaGiven bool
+-		viewRaw       string
+-		viewGiven     bool
+-		jsonOutput    bool
+-		tableOnly     bool
++		spec               string
++		criteria           string
++		criteriaFile       string
++		verdictRaw         string
++		verdictGiven       bool
++		criteriaGiven      bool
++		viewRaw            string
++		viewGiven          bool
++		jsonOutput         bool
++		tableOnly          bool
++		ackPartialCoverage bool
+ 	)
+ 	for i := 0; i < len(args); i++ {
+ 		arg := args[i]
+@@ -2289,6 +2301,8 @@ func runReviewTable(args []string, stdout, stderr io.Writer) int {
+ 			jsonOutput = true
+ 		case arg == "--table-only":
+ 			tableOnly = true
++		case arg == "--acknowledge-partial-coverage":
++			ackPartialCoverage = true
+ 		case arg == "--view":
+ 			if i+1 >= len(args) {
+ 				fmt.Fprintf(stderr, "%s review-table: --view requires a value (allowed: table, list)\n", binaryName)
+@@ -2369,8 +2383,8 @@ func runReviewTable(args []string, stdout, stderr io.Writer) int {
+ 		fmt.Fprintf(stderr, "%s review-table: %v\n", binaryName, derr)
+ 		return 2
+ 	}
+-	if tableOnly && (criteriaGiven || criteriaFile != "" || verdictGiven || jsonOutput) {
+-		fmt.Fprintf(stderr, "%s review-table: --table-only cannot be combined with --criteria, --criteria-file, --verdict or --json\n", binaryName)
++	if tableOnly && (criteriaGiven || criteriaFile != "" || verdictGiven || jsonOutput || ackPartialCoverage) {
++		fmt.Fprintf(stderr, "%s review-table: --table-only cannot be combined with --criteria, --criteria-file, --verdict, --acknowledge-partial-coverage or --json\n", binaryName)
+ 		return 2
+ 	}
+ 	if criteriaGiven && criteriaFile != "" {
+@@ -2450,14 +2464,15 @@ func runReviewTable(args []string, stdout, stderr io.Writer) int {
+ 		fmt.Fprintf(stderr, "%s: warning: %s\n", binaryName, w)
+ 	}
+ 	rendered, err := reviewtable.Render(reviewtable.Input{
+-		Range:          spec,
+-		Extract:        res,
+-		Criteria:       criteria,
+-		CriteriaSource: criteriaSource,
+-		Verdict:        verdict,
+-		View:           view,
+-		TableOnly:      tableOnly,
+-		Display:        &display,
++		Range:                      spec,
++		Extract:                    res,
++		Criteria:                   criteria,
++		CriteriaSource:             criteriaSource,
++		Verdict:                    verdict,
++		AcknowledgePartialCoverage: ackPartialCoverage,
++		View:                       view,
++		TableOnly:                  tableOnly,
++		Display:                    &display,
+ 	})
+ 	if err != nil {
+ 		fmt.Fprintf(stderr, "%s review-table: %v\n", binaryName, err)
+diff --git a/internal/cli/commitpath_e2e_test.go b/internal/cli/commitpath_e2e_test.go
+index 336bc3f..3ce8747 100644
+--- a/internal/cli/commitpath_e2e_test.go
++++ b/internal/cli/commitpath_e2e_test.go
+@@ -15,7 +15,7 @@ import (
+ //     so any accidental refresh/fetch would fail loudly (download failed) or
+ //     block;
+ //   - GIT_TRACE logs every git process the installed hook binary spawns; the
+-//     commit hook still succeeds, attaches the note, warns that cached org
++//     commit hook still succeeds, withholds the note, warns that cached org
+ //     rules and org policy are missing (no fetch attempt), and the trace
+ //     contains no git fetch/push/ls-remote/remote-helper invocation.
+ //
+@@ -68,18 +68,17 @@ func TestE2ECommitPathMakesNoNetworkCalls(t *testing.T) {
+ 		t.Errorf("commit stderr leaked prompt text:\n%s", res.stderr)
+ 	}
+ 	head := strings.TrimSpace(r.git("rev-parse", "HEAD"))
+-	noteBody, ok := r.note(head)
+-	if !ok {
+-		t.Fatal("no promptpacket note attached on commit with unreachable remotes")
++	if _, ok := r.note(head); ok {
++		t.Fatal("note attached despite missing configured privacy layers")
+ 	}
+-	if !strings.Contains(noteBody, "[REDACTED:api-key]") {
+-		t.Errorf("note missing expected redacted placeholder for synthetic key:\n%s", noteBody)
++	if strings.Contains(r.commitMessage(head), "PromptPacket-Hash:") {
++		t.Fatal("trailer written despite missing configured privacy layers")
+ 	}
+-	if strings.Contains(noteBody, syntheticKey) || strings.Contains(res.stderr, syntheticKey) || strings.Contains(res.stderr, "CORPUSfakekey") {
+-		t.Errorf("no-network fixture leaked raw synthetic key:\nnote=%s\nstderr=%s", noteBody, res.stderr)
++	if _, err := os.Stat(r.pendingPath()); err != nil {
++		t.Fatal("pending spool not retained:", err)
+ 	}
+-	if !strings.Contains(r.commitMessage(head), "PromptPacket-Hash:") {
+-		t.Errorf("commit message missing promptpacket trailer:\n%s", r.commitMessage(head))
++	if strings.Contains(res.stderr, syntheticKey) || strings.Contains(res.stderr, "CORPUSfakekey") {
++		t.Fatal("hook warning leaked synthetic key")
+ 	}
+ 
+ 	traceData, err := os.ReadFile(tracePath)
+@@ -90,7 +89,7 @@ func TestE2ECommitPathMakesNoNetworkCalls(t *testing.T) {
+ 	if strings.TrimSpace(trace) == "" {
+ 		t.Fatal("GIT_TRACE file is empty; audit proof has no evidence")
+ 	}
+-	if !strings.Contains(trace, "interpret-trailers") && !strings.Contains(trace, "notes") {
++	if !strings.Contains(trace, "rev-parse") {
+ 		t.Errorf("GIT_TRACE does not show commit-path hook git invocations:\n%s", trace)
+ 	}
+ 	for _, forbidden := range []string{
+diff --git a/internal/cli/config_e2e_test.go b/internal/cli/config_e2e_test.go
+index 53f6571..4989d9d 100644
+--- a/internal/cli/config_e2e_test.go
++++ b/internal/cli/config_e2e_test.go
+@@ -127,7 +127,7 @@ func TestE2EConfigDefaultsPlainAndJSONInspection(t *testing.T) {
+ 		"reviewSkill = true (source: default)",
+ 		"orchestratorPromptCapture = false (source: default)",
+ 		`reviewCriteria = "" (source: default)`,
+-		"reasoningTailCapture = true (source: default)",
++		"reasoningTailCapture = false (source: default)",
+ 		`minPromptPacketVersion = "" (source: default)`,
+ 		"Org policy: not configured",
+ 		"Redaction floor:",
+@@ -175,8 +175,8 @@ func TestE2EConfigDefaultsPlainAndJSONInspection(t *testing.T) {
+ 	if v, _, _, _ := rep.setting(t, "reviewCriteria"); v != "" {
+ 		t.Errorf("reviewCriteria = %v, want empty string", v)
+ 	}
+-	if v, _, _, _ := rep.setting(t, "reasoningTailCapture"); v != true {
+-		t.Errorf("reasoningTailCapture = %v, want true", v)
++	if v, _, _, _ := rep.setting(t, "reasoningTailCapture"); v != false {
++		t.Errorf("reasoningTailCapture = %v, want false", v)
+ 	}
+ 	if v, _, _, _ := rep.setting(t, "minPromptPacketVersion"); v != "" {
+ 		t.Errorf("minPromptPacketVersion = %v, want empty string", v)
+@@ -433,10 +433,13 @@ func TestE2ERedactionFloorRefusedAcrossLayersAndBuiltinStillActive(t *testing.T)
+ 		if !strings.Contains(commitRes.stderr, "built-in redaction is an immutable security floor") {
+ 			t.Errorf("hook floor warning missing:\n%s", commitRes.stderr)
+ 		}
+-		entries := storedNoteEntries(t, r, sha)
+-		if len(entries) != 1 || strings.Contains(entries[0].Prompt, syntheticKey) || !strings.Contains(entries[0].Prompt, "[REDACTED:api-key]") {
+-			t.Errorf("built-in redaction not active after floor refusal: %+v", entries)
++		if _, ok := r.note(sha); ok {
++			t.Fatal("invalid org policy attached a note")
+ 		}
++		if _, err := os.Stat(r.pendingPath()); err != nil {
++			t.Fatal("pending spool not retained:", err)
++		}
++
+ 	})
+ }
+ 
+@@ -586,9 +589,11 @@ func TestE2EOrgPolicyFetchCacheStaleWindowOverrideAndStalePin(t *testing.T) {
+ 	if !strings.Contains(res2.stderr, "ORG POLICY IS NOT IN FORCE") || !strings.Contains(res2.stderr, "stale pin") {
+ 		t.Errorf("hook stale policy warning missing:\n%s", res2.stderr)
+ 	}
+-	entries2 := parseNoteEntries(t, r, sha2)
+-	if len(entries2) != 1 {
+-		t.Errorf("stale policy commit should fall back to default window and attach ten-days, got %+v", entries2)
++	if _, ok := r.note(sha2); ok {
++		t.Fatal("stale policy attached a prompt note")
++	}
++	if _, err := os.Stat(r.pendingPath()); err != nil {
++		t.Fatal("pending spool not retained:", err)
+ 	}
+ }
+ 
+@@ -639,8 +644,11 @@ func TestE2EMachineConfigStaleWindowOverrideAndMissingPolicyCacheWarnings(t *tes
+ 			t.Errorf("hook attempted a policy fetch (%q):\n%s", forbidden, res2.stderr)
+ 		}
+ 	}
+-	if entries2 := parseNoteEntries(t, r, sha2); len(entries2) != 1 {
+-		t.Errorf("note missing with missing policy cache: %+v", entries2)
++	if _, ok := r.note(sha2); ok {
++		t.Fatal("missing policy attached a prompt note")
++	}
++	if _, err := os.Stat(r.pendingPath()); err != nil {
++		t.Fatal("pending spool not retained:", err)
+ 	}
+ 	cfgMissing := r.cli("config", "--json")
+ 	if cfgMissing.code != 0 || !strings.Contains(cfgMissing.stderr, "ORG POLICY IS NOT IN FORCE") || !strings.Contains(cfgMissing.stderr, "cached org policy is missing") {
+@@ -732,8 +740,11 @@ func TestE2EOrgPolicyDryRunPlansWithoutFetchAndMalformedPointer(t *testing.T) {
+ 		if strings.Contains(res.stderr, "user:pass") {
+ 			t.Errorf("hook warning echoed credential: %s", res.stderr)
+ 		}
+-		if entries := parseNoteEntries(t, r, sha); len(entries) != 1 {
+-			t.Errorf("note missing with malformed pointer: %+v", entries)
++		if _, ok := r.note(sha); ok {
++			t.Fatal("malformed policy attached a prompt note")
++		}
++		if _, err := os.Stat(r.pendingPath()); err != nil {
++			t.Fatal("pending spool not retained:", err)
+ 		}
+ 	})
+ }
+diff --git a/internal/cli/org_policy_settings_e2e_test.go b/internal/cli/org_policy_settings_e2e_test.go
+index a22bb0f..75ff4c8 100644
+--- a/internal/cli/org_policy_settings_e2e_test.go
++++ b/internal/cli/org_policy_settings_e2e_test.go
+@@ -258,14 +258,15 @@ func TestE2EReasoningTailCaptureCLIAndBackfill(t *testing.T) {
+ 		return entries
+ 	}
+ 
+-	t.Run("capture CLI omits reasoningTail when false and keeps redacted tail by default", func(t *testing.T) {
++	t.Run("capture CLI omits reasoningTail by default and keeps redacted tail on opt-in", func(t *testing.T) {
+ 		for _, tc := range []struct {
+ 			name         string
+ 			settingsBody string
+ 			wantTail     bool
+ 		}{
+ 			{"false omits", `{"settings":{"reasoningTailCapture":false}}`, false},
+-			{"default keeps", `{}`, true},
++			{"default omits", `{}`, false},
++			{"explicit opt-in keeps", `{"settings":{"reasoningTailCapture":true}}`, true},
+ 		} {
+ 			t.Run(tc.name, func(t *testing.T) {
+ 				env := newE2EEnv(t)
+@@ -290,7 +291,7 @@ func TestE2EReasoningTailCaptureCLIAndBackfill(t *testing.T) {
+ 				}
+ 				if tc.wantTail {
+ 					if entries[0].ReasoningTail == "" || !strings.Contains(entries[0].ReasoningTail, tailMarker) {
+-						t.Errorf("default reasoningTail = %q, want retained tail", entries[0].ReasoningTail)
++						t.Errorf("opt-in reasoningTail = %q, want retained tail", entries[0].ReasoningTail)
+ 					}
+ 				} else {
+ 					if entries[0].ReasoningTail != "" {
+@@ -336,14 +337,15 @@ func TestE2EReasoningTailCaptureCLIAndBackfill(t *testing.T) {
+ 		}
+ 	})
+ 
+-	t.Run("backfill CLI omits reasoningTail when false and keeps by default", func(t *testing.T) {
++	t.Run("backfill CLI omits reasoningTail by default and keeps on opt-in", func(t *testing.T) {
+ 		for _, tc := range []struct {
+ 			name         string
+ 			settingsBody string
+ 			wantTail     bool
+ 		}{
+ 			{"false omits", `{"settings":{"reasoningTailCapture":false}}`, false},
+-			{"default keeps", `{}`, true},
++			{"default omits", `{}`, false},
++			{"explicit opt-in keeps", `{"settings":{"reasoningTailCapture":true}}`, true},
+ 		} {
+ 			t.Run(tc.name, func(t *testing.T) {
+ 				env := newE2EEnv(t)
+@@ -373,7 +375,7 @@ func TestE2EReasoningTailCaptureCLIAndBackfill(t *testing.T) {
+ 				}
+ 				if tc.wantTail {
+ 					if entries[0].ReasoningTail == "" || !strings.Contains(entries[0].ReasoningTail, tailMarker) {
+-						t.Errorf("default backfill reasoningTail = %q, want retained", entries[0].ReasoningTail)
++						t.Errorf("opt-in backfill reasoningTail = %q, want retained", entries[0].ReasoningTail)
+ 					}
+ 				} else {
+ 					if entries[0].ReasoningTail != "" || strings.Contains(noteBody, tailMarker) {
+diff --git a/internal/cli/p1_review_e2e_test.go b/internal/cli/p1_review_e2e_test.go
+new file mode 100644
+index 0000000..5026385
+--- /dev/null
++++ b/internal/cli/p1_review_e2e_test.go
+@@ -0,0 +1,156 @@
++package cli
++
++import (
++	"encoding/json"
++	"os"
++	"strings"
++	"testing"
++
++	"github.com/Spoonsk/promptpacket/internal/logschema"
++	"github.com/Spoonsk/promptpacket/internal/reviewtable"
++	"github.com/Spoonsk/promptpacket/internal/rulelayers"
++)
++
++func TestE2EP1CoverageAndAcknowledgement(t *testing.T) {
++	env := newE2EEnv(t)
++	r := newTestRepo(t, env)
++	base := r.commit("base", map[string]string{"base": "base"})
++	e := e2eEntry("coverage", "opencode", "synthetic", 1, "Synthetic prompt", "Synthetic", "", "synthetic")
++	noted := r.commit("noted", map[string]string{"a": "a"})
++	body, err := logschema.EncodeContainer([]logschema.Entry{e})
++	if err != nil {
++		t.Fatal(err)
++	}
++	r.writeNoteRaw(noted, string(body))
++	empty := r.commit("empty note", map[string]string{"b": "b"})
++	r.writeNoteRaw(empty, `{"entries":[]}`)
++	missing := r.commit("missing note", map[string]string{"c": "c"})
++	spec := base + "..HEAD"
++	bad := r.cli("review-table", spec, "--criteria", "Synthetic test passes", "--verdict", "no action", "--json")
++	if bad.code != 2 || bad.stdout != "" || !strings.Contains(bad.stderr, "--acknowledge-partial-coverage") {
++		t.Fatalf("unacknowledged verdict = %+v", bad)
++	}
++	ack := r.cli("review-table", spec, "--criteria", "Synthetic test passes", "--verdict", "no action", "--acknowledge-partial-coverage", "--json")
++	if ack.code != 0 {
++		t.Fatalf("acknowledged review: %+v", ack)
++	}
++	var report reviewtable.Report
++	if err := json.Unmarshal([]byte(ack.stdout), &report); err != nil {
++		t.Fatal(err)
++	}
++	if report.NoteCoverage != reviewtable.CoveragePartial || !report.PartialCoverageAcknowledged || report.Verdict != reviewtable.VerdictNoAction || len(report.CommitsWithoutNotes) != 1 || report.CommitsWithoutNotes[0] != missing || len(report.CommitsWithEmptyNotes) != 1 || report.CommitsWithEmptyNotes[0] != empty || len(report.Findings) == 0 {
++		t.Fatalf("report %+v", report)
++	}
++	table := r.cli("review-table", spec, "--table-only")
++	if table.code != 0 || !strings.Contains(table.stdout, "Note coverage: **partial**") || !strings.Contains(table.stdout, "Commits with empty notes:") || !strings.Contains(table.stdout, "Evidence is incomplete") {
++		t.Fatalf("table-only = %+v", table)
++	}
++	full := r.cli("review-table", noted, "--criteria", "Synthetic test passes", "--verdict", "no action")
++	if full.code != 0 || !strings.Contains(full.stdout, "Note coverage: **all-noted**") {
++		t.Fatalf("full review: %+v", full)
++	}
++}
++
++func TestE2EP1PrivacyLayerWithholdsCaptureAttachmentAndPublish(t *testing.T) {
++	for _, kind := range []string{"orgPolicy", "orgRules"} {
++		t.Run(kind, func(t *testing.T) {
++			env := newE2EEnv(t)
++			r := newTestRepo(t, env)
++			bare := r.addBareRemote("origin")
++			r.initWired()
++			var pointerConfig string
++			var restore func() error
++			if kind == "orgPolicy" {
++				policy := []byte(`{"settings":{"reasoningTailCapture":{"forced":false}}}`)
++				source, rel, commit, sha := cliPolicyFixture(t, env, string(policy))
++				pointerConfig = cliPolicyConfig(source, rel, commit, sha)
++				pointer := rulelayers.OrgPolicyPointer{Source: source, Path: rel, Commit: commit, SHA256: sha}
++				restore = func() error { return rulelayers.WriteOrgPolicyCache(r.gitDir(), pointer, policy) }
++			} else {
++				rules := []byte(`{"schemaVersion":"promptpacket-rules/0.1","rules":[{"id":"synthetic-code","pattern":"ORCHID_[A-Z]{12,}","type":"token"}]}`)
++				source, rel, commit, sha := cliOrgFixture(t, env, string(rules))
++				pointerConfig = cliOrgConfig(source, rel, commit, sha)
++				pointer := rulelayers.OrgRulesPointer{Source: source, Path: rel, Commit: commit, SHA256: sha}
++				restore = func() error { return rulelayers.WriteOrgCache(r.gitDir(), pointer, rules) }
++			}
++			var committed, pointer map[string]json.RawMessage
++			original, err := os.ReadFile(r.dir + "/.promptpacket.json")
++			if err != nil {
++				t.Fatal(err)
++			}
++			if err := json.Unmarshal(original, &committed); err != nil {
++				t.Fatal(err)
++			}
++			if err := json.Unmarshal([]byte(pointerConfig), &pointer); err != nil {
++				t.Fatal(err)
++			}
++			for k, v := range pointer {
++				committed[k] = v
++			}
++			configured, err := json.Marshal(committed)
++			if err != nil {
++				t.Fatal(err)
++			}
++
++			entry := e2eEntry("prior", "opencode", "synthetic", 1, "Synthetic previously attached prompt", "Synthetic", "", "synthetic")
++			entry.ReasoningTail = "Synthetic reasoning marker"
++			r.writePending(entry)
++			prior := r.commit("prior", map[string]string{"a": "a"})
++			if es := storedNoteEntries(t, r, prior); len(es) != 1 || es[0].ReasoningTail != "" {
++				t.Fatalf("reasoning should be omitted by default: %+v", es)
++			}
++			r.writeFile(".promptpacket.json", string(configured))
++			r.writePending(e2eEntry("withheld", "opencode", "synthetic-2", 1, "Synthetic prompt", "Synthetic", "", "synthetic"))
++			beforePending, err := os.ReadFile(r.pendingPath())
++			if err != nil {
++				t.Fatal(err)
++			}
++			blockedCommit, c := r.commitRes("commit without privacy policy", map[string]string{"b": "b"})
++			if c.code != 0 || !strings.Contains(c.stderr, "prompt log withheld") {
++				t.Fatalf("commit = %+v", c)
++			}
++			if _, ok := r.note(blockedCommit); ok {
++				t.Fatal("privacy failure created a note")
++			}
++			if strings.Contains(r.commitMessage(blockedCommit), "PromptPacket-Hash:") {
++				t.Fatal("privacy failure added a trailer")
++			}
++			afterPending, err := os.ReadFile(r.pendingPath())
++			if err != nil || string(afterPending) != string(beforePending) {
++				t.Fatal("pending spool changed")
++			}
++			for _, args := range [][]string{{"capture", "--json"}, {"backfill", "--range", prior + "..HEAD", "--json"}} {
++				res := r.cli(args...)
++				if res.code != 1 || !strings.Contains(res.stderr, "privacy layer is not in force") {
++					t.Fatalf("%v = %+v", args, res)
++				}
++			}
++			r.git("push", "origin", "main")
++			before := remoteRefsSnapshot(t, env, bare)
++			localBefore := repoNotesOID(t, r)
++			res := r.cli("publish", "--push", "--json")
++			if res.code != 1 || !strings.Contains(res.stderr, "publication withheld") {
++				t.Fatalf("publish=%+v", res)
++			}
++			if after := remoteRefsSnapshot(t, env, bare); before != after {
++				t.Fatalf("remote changed: %q -> %q", before, after)
++			}
++			if after := repoNotesOID(t, r); after != localBefore {
++				t.Fatalf("local notes ref changed: %s -> %s", localBefore, after)
++			}
++			if remoteRefExists(t, env, bare, logschema.NoteRef) {
++				t.Fatal("notes published")
++			}
++			// Restore the referenced cache without removing the required policy/rules.
++			if err := restore(); err != nil {
++				t.Fatal(err)
++			}
++			if res := r.cli("publish", "--push", "--json"); res.code != 0 {
++				t.Fatalf("publish after valid config restored = %+v", res)
++			}
++			if !remoteRefExists(t, env, bare, logschema.NoteRef) {
++				t.Fatal("valid local notes failed to publish")
++			}
++		})
++	}
++}
+diff --git a/internal/cli/redaction_layers_e2e_test.go b/internal/cli/redaction_layers_e2e_test.go
+index ad2bb40..6e91bfb 100644
+--- a/internal/cli/redaction_layers_e2e_test.go
++++ b/internal/cli/redaction_layers_e2e_test.go
+@@ -199,15 +199,11 @@ func TestE2EOrgRulesIncludeAppliedAtInitAndFailureWarnsInHook(t *testing.T) {
+ 	if !strings.Contains(commitRes2.stderr, "ORG REDACTION RULES ARE NOT IN FORCE") {
+ 		t.Errorf("missing org cache did not warn loudly: %q", commitRes2.stderr)
+ 	}
+-	entries2 := storedNoteEntries(t, r, sha2)
+-	if len(entries2) != 1 {
+-		t.Fatalf("missing-cache note entries = %d, want 1", len(entries2))
++	if _, ok := r.note(sha2); ok {
++		t.Fatal("missing org cache attached a note")
+ 	}
+-	if strings.Contains(entries2[0].Prompt, "sk-CORPUSfakekey") || !strings.Contains(entries2[0].Prompt, "[REDACTED:api-key]") {
+-		t.Errorf("built-in redaction silently lost with missing org cache: %q", entries2[0].Prompt)
+-	}
+-	if strings.Contains(entries2[0].Prompt, "[REDACTED:token]") {
+-		t.Errorf("org rule applied despite missing cache: %q", entries2[0].Prompt)
++	if _, err := os.Stat(r.pendingPath()); err != nil {
++		t.Fatal("pending spool not retained:", err)
+ 	}
+ 
+ 	// Stale pin (cache meta does not match committed pointer): refusal warning.
+@@ -231,10 +227,13 @@ func TestE2EOrgRulesIncludeAppliedAtInitAndFailureWarnsInHook(t *testing.T) {
+ 			t.Errorf("stale org warning missing %q: %q", want, staleErr)
+ 		}
+ 	}
+-	entries3 := storedNoteEntries(t, r, sha3)
+-	if len(entries3) != 1 || strings.Contains(entries3[0].Prompt, "sk-CORPUSfakekey") || !strings.Contains(entries3[0].Prompt, "[REDACTED:api-key]") {
+-		t.Errorf("built-in redaction lost with stale org pin: %+v", entries3)
++	if _, ok := r.note(sha3); ok {
++		t.Fatal("stale org cache attached a note")
++	}
++	if _, err := os.Stat(r.pendingPath()); err != nil {
++		t.Fatal("pending spool not retained:", err)
+ 	}
++
+ }
+ 
+ func TestE2EInitCacheWriteFailureIsValueFree(t *testing.T) {
+@@ -346,10 +345,13 @@ func TestE2EInvalidRepoRulesWarnOnlyInHook(t *testing.T) {
+ 	if strings.Contains(commitRes.stderr, badPatternMarker) {
+ 		t.Errorf("hook warning leaked rule pattern: %q", commitRes.stderr)
+ 	}
+-	entries := storedNoteEntries(t, r, sha)
+-	if len(entries) != 1 || strings.Contains(entries[0].Prompt, "sk-CORPUSfakekey") || !strings.Contains(entries[0].Prompt, "[REDACTED:api-key]") {
+-		t.Errorf("built-in redaction lost when repo rules invalid: %+v", entries)
++	if _, ok := r.note(sha); ok {
++		t.Fatal("invalid repository rules attached a note")
+ 	}
++	if _, err := os.Stat(r.pendingPath()); err != nil {
++		t.Fatal("pending spool not retained:", err)
++	}
++
+ }
+ 
+ func TestRulesAndInitHelpMentionsRedactionLayers(t *testing.T) {
+diff --git a/internal/config/config_test.go b/internal/config/config_test.go
+index 95d38d8..40e4baa 100644
+--- a/internal/config/config_test.go
++++ b/internal/config/config_test.go
+@@ -126,8 +126,8 @@ func TestDefinitionsDefaultsAndDocDrift(t *testing.T) {
+ 	if DefaultBool(SettingOrchestratorPromptCapture) {
+ 		t.Errorf("DefaultBool(orchestratorPromptCapture) = true, want false (human-first default)")
+ 	}
+-	if !DefaultBool(SettingReasoningTailCapture) {
+-		t.Errorf("DefaultBool(reasoningTailCapture) = false, want true (capture reasoning tail by default)")
++	if DefaultBool(SettingReasoningTailCapture) {
++		t.Errorf("DefaultBool(reasoningTailCapture) = true, want false (reasoning capture is opt-in)")
+ 	}
+ 	if DefaultString(SettingReviewCriteria) != "" {
+ 		t.Errorf("DefaultString(reviewCriteria) = %q, want empty (no configured default)", DefaultString(SettingReviewCriteria))
+@@ -138,7 +138,7 @@ func TestDefinitionsDefaultsAndDocDrift(t *testing.T) {
+ 	if def, ok := Lookup(SettingReviewCriteria); !ok || def.Kind != KindString || def.DefaultString != "" || def.Layers != "default, repo, machine, org-policy" {
+ 		t.Errorf("reviewCriteria definition = %+v (ok=%v)", def, ok)
+ 	}
+-	if def, ok := Lookup(SettingReasoningTailCapture); !ok || def.Kind != KindBool || !def.DefaultBool || def.Layers != "default, repo, machine, org-policy" {
++	if def, ok := Lookup(SettingReasoningTailCapture); !ok || def.Kind != KindBool || def.DefaultBool || def.Layers != "default, repo, machine, org-policy" {
+ 		t.Errorf("reasoningTailCapture definition = %+v (ok=%v)", def, ok)
+ 	}
+ 	if def, ok := Lookup(SettingMinPromptPacketVersion); !ok || def.Kind != KindVersion || def.DefaultString != "" || def.Layers != "default, repo, machine, org-policy" {
+@@ -314,7 +314,7 @@ func TestResolutionPrecedenceAndPolicyConstraints(t *testing.T) {
+ 				t.Errorf("%s = %+v, want source default", key, sv)
+ 			}
+ 		}
+-		if eff.Int(SettingAttachStaleWindowDays) != 30 || !eff.Bool(SettingReviewSkill) || eff.Int(SettingNotesRetentionDays) != 0 || !eff.Bool(SettingReasoningTailCapture) || eff.String(SettingReviewCriteria) != "" || eff.String(SettingMinPromptPacketVersion) != "" {
++		if eff.Int(SettingAttachStaleWindowDays) != 30 || !eff.Bool(SettingReviewSkill) || eff.Int(SettingNotesRetentionDays) != 0 || eff.Bool(SettingReasoningTailCapture) || eff.String(SettingReviewCriteria) != "" || eff.String(SettingMinPromptPacketVersion) != "" {
+ 			t.Errorf("default values = %+v", eff.ByKey)
+ 		}
+ 	})
+@@ -1364,15 +1364,15 @@ func TestReviewCriteriaStringLayersAndAdditiveOrgBaseline(t *testing.T) {
+ }
+ 
+ func TestReasoningTailCaptureSettingAndPolicy(t *testing.T) {
+-	t.Run("default true", func(t *testing.T) {
++	t.Run("default false", func(t *testing.T) {
+ 		root := t.TempDir()
+ 		eff := Load(LoadOptions{RepoRoot: root, MachineConfigPath: filepath.Join(t.TempDir(), "missing.json"), CommonGitDir: t.TempDir()})
+ 		if err := eff.HardError(); err != nil {
+ 			t.Fatalf("defaults hard error: %v", err)
+ 		}
+ 		sv := eff.ByKey[SettingReasoningTailCapture]
+-		if sv.Kind != KindBool || !sv.BoolValue || sv.Source != SourceDefault {
+-			t.Errorf("reasoningTailCapture default = %+v, want true default", sv)
++		if sv.Kind != KindBool || sv.BoolValue || sv.Source != SourceDefault {
++			t.Errorf("reasoningTailCapture default = %+v, want false default", sv)
+ 		}
+ 	})
+ 
+@@ -1403,8 +1403,8 @@ func TestReasoningTailCaptureSettingAndPolicy(t *testing.T) {
+ 				t.Fatalf("policy force-off hard error: %v", err)
+ 			}
+ 			sv := eff.ByKey[SettingReasoningTailCapture]
+-			if sv.BoolValue || !sv.PolicyLocked || !strings.Contains(sv.PolicyConstraint, "forced to false") || sv.Source != SourceOrgPolicy {
+-				t.Errorf("policy force-off reasoningTailCapture = %+v, want false forced", sv)
++			if sv.BoolValue || !sv.PolicyLocked || !strings.Contains(sv.PolicyConstraint, "locked to false") || sv.Source != SourceDefault {
++				t.Errorf("policy force-off reasoningTailCapture = %+v, want false locked at default", sv)
+ 			}
+ 		}
+ 	})
+@@ -1418,16 +1418,16 @@ func TestReasoningTailCaptureSettingAndPolicy(t *testing.T) {
+ 		if findProblemContaining(effRepo.Problems, "reasoningTailCapture", "not allowed by org policy", "forced to false") == "" {
+ 			t.Errorf("missing repo violation: %v", effRepo.Problems)
+ 		}
+-		if sv := effRepo.ByKey[SettingReasoningTailCapture]; sv.BoolValue || !sv.PolicyLocked || !strings.Contains(sv.PolicyConstraint, "forced to false") {
+-			t.Errorf("repo fallback reasoningTailCapture = %+v, want false forced", sv)
++		if sv := effRepo.ByKey[SettingReasoningTailCapture]; sv.BoolValue || !sv.PolicyLocked || !strings.Contains(sv.PolicyConstraint, "locked to false") {
++			t.Errorf("repo fallback reasoningTailCapture = %+v, want false locked at default", sv)
+ 		}
+ 
+ 		effMachine := loadWithOrgPolicy(t, policy, "", `{"settings":{"reasoningTailCapture":true}}`, "v0.3.0")
+ 		if effMachine.HardError() == nil || findProblemContaining(effMachine.Problems, "machine config", "reasoningTailCapture", "forced to false") == "" {
+ 			t.Errorf("missing machine violation: %v", effMachine.Problems)
+ 		}
+-		if sv := effMachine.ByKey[SettingReasoningTailCapture]; sv.BoolValue || !strings.Contains(sv.PolicyConstraint, "forced to false") {
+-			t.Errorf("machine fallback reasoningTailCapture = %+v, want false forced", sv)
++		if sv := effMachine.ByKey[SettingReasoningTailCapture]; sv.BoolValue || !strings.Contains(sv.PolicyConstraint, "locked to false") {
++			t.Errorf("machine fallback reasoningTailCapture = %+v, want false locked at default", sv)
+ 		}
+ 
+ 		// Explicit false satisfies the force-off and keeps its layer source.
+diff --git a/internal/config/defs.go b/internal/config/defs.go
+index e070840..afe86fe 100644
+--- a/internal/config/defs.go
++++ b/internal/config/defs.go
+@@ -195,10 +195,10 @@ var settingDefs = []SettingDef{
+ 	{
+ 		Key:         SettingReasoningTailCapture,
+ 		Kind:        KindBool,
+-		DefaultBool: true,
++		DefaultBool: false,
+ 		Layers:      "default, repo, machine, org-policy",
+ 		Effect:      "Whether capture records the optional redacted reasoning tail (length from reasoningTailLength). When false, capture/backfill omit reasoningTail entirely (no reasoning redaction/truncation) and both commit hooks strip any pre-existing spooled reasoningTail before attach/trailer hashing so an org-policy force-off cannot be bypassed.",
+-		Tradeoff:    "True keeps the optional reasoning hint for review while widening stored text, review tokens and redaction surface; forcing false reduces privacy exposure and note size but removes that review signal.",
++		Tradeoff:    "False by default minimizes stored text, review tokens and privacy exposure; explicitly opting in adds optional reasoning hints and increases the redaction surface.",
+ 	},
+ 	{
+ 		Key:      SettingMinPromptPacketVersion,
+diff --git a/internal/extract/extract.go b/internal/extract/extract.go
+index edd5d12..7d54efb 100644
+--- a/internal/extract/extract.go
++++ b/internal/extract/extract.go
+@@ -23,13 +23,14 @@ const (
+ // Result is the deterministic extractor output. State is one of present,
+ // empty or missing; entries are grouped and ordered per schema §5.3.
+ type Result struct {
+-	Range               string            `json:"range"`
+-	State               string            `json:"state"`
+-	Commits             []string          `json:"commits"`
+-	CommitsWithoutNotes []string          `json:"commitsWithoutNotes"`
+-	NotesFound          int               `json:"notesFound"`
+-	Warnings            []string          `json:"warnings"`
+-	Entries             []logschema.Entry `json:"entries"`
++	Range                 string            `json:"range"`
++	State                 string            `json:"state"`
++	Commits               []string          `json:"commits"`
++	CommitsWithoutNotes   []string          `json:"commitsWithoutNotes"`
++	CommitsWithEmptyNotes []string          `json:"commitsWithEmptyNotes"`
++	NotesFound            int               `json:"notesFound"`
++	Warnings              []string          `json:"warnings"`
++	Entries               []logschema.Entry `json:"entries"`
+ }
+ 
+ func resolveCommits(r gitutil.Repo, spec string) ([]string, error) {
+@@ -66,12 +67,13 @@ func resolveCommits(r gitutil.Repo, spec string) ([]string, error) {
+ // "empty".
+ func ForRange(r gitutil.Repo, spec string) (Result, error) {
+ 	res := Result{
+-		Range:               spec,
+-		State:               StateMissing,
+-		Commits:             make([]string, 0),
+-		CommitsWithoutNotes: make([]string, 0),
+-		Warnings:            make([]string, 0),
+-		Entries:             make([]logschema.Entry, 0),
++		Range:                 spec,
++		State:                 StateMissing,
++		Commits:               make([]string, 0),
++		CommitsWithoutNotes:   make([]string, 0),
++		CommitsWithEmptyNotes: make([]string, 0),
++		Warnings:              make([]string, 0),
++		Entries:               make([]logschema.Entry, 0),
+ 	}
+ 	commits, err := resolveCommits(r, spec)
+ 	if err != nil {
+@@ -93,6 +95,9 @@ func ForRange(r gitutil.Repo, spec string) (Result, error) {
+ 		if err != nil {
+ 			return Result{}, fmt.Errorf("note for commit %s is not a valid promptpacket log container", shortSHA(commit))
+ 		}
++		if len(entries) == 0 {
++			res.CommitsWithEmptyNotes = append(res.CommitsWithEmptyNotes, commit)
++		}
+ 		short := shortSHA(commit)
+ 		for _, e := range entries {
+ 			if !logschema.IsSupportedSchemaVersion(e.SchemaVersion) {
+diff --git a/internal/publish/publish.go b/internal/publish/publish.go
+index 6ca51c0..daeeb72 100644
+--- a/internal/publish/publish.go
++++ b/internal/publish/publish.go
+@@ -16,8 +16,10 @@ import (
+ 	"strings"
+ 	"time"
+ 
++	"github.com/Spoonsk/promptpacket/internal/config"
+ 	"github.com/Spoonsk/promptpacket/internal/gitutil"
+ 	"github.com/Spoonsk/promptpacket/internal/logschema"
++	"github.com/Spoonsk/promptpacket/internal/rulelayers"
+ )
+ 
+ // SchemaVersion identifies the value-free JSON report shape.
+@@ -522,6 +524,21 @@ func Run(ctx context.Context, opts Options) (Result, error) {
+ 	if !opts.Push {
+ 		return runPreview(ctx, opts, remote, res)
+ 	}
++	commonGitDir := opts.Repo.CommonGitDirContext(ctx)
++	eff := config.Load(config.LoadOptions{RepoRoot: opts.Repo.Root, CommonGitDir: commonGitDir})
++	loaded := rulelayers.Load(opts.Repo.Root, commonGitDir)
++	if ctx.Err() != nil {
++		res.Status = "failed"
++		res.PublicationStatus = "failed"
++		return res, ctx.Err()
++	}
++	if eff.HardError() != nil || (eff.Policy.Configured && !eff.Policy.InForce) || loaded.RequiredUnavailable {
++		// Deliberately value-free: no prompt content, rule patterns, or URLs.
++		res.Status = "failed"
++		res.PublicationStatus = "failed"
++		res.Recovery = "inspect promptpacket config/doctor, refresh configured privacy layers with promptpacket init, then inspect notes before retrying"
++		return res, errors.New("publication withheld: configuration or configured repository/org privacy layer is not in force; no remote write or local notes reconciliation attempted")
++	}
+ 	return runPublish(ctx, opts, remote, res)
+ }
+ 
+diff --git a/internal/reviewtable/reviewtable.go b/internal/reviewtable/reviewtable.go
+index 62a8c1b..565d130 100644
+--- a/internal/reviewtable/reviewtable.go
++++ b/internal/reviewtable/reviewtable.go
+@@ -101,6 +101,14 @@ const (
+ 	VerdictSuggestWork  = "suggest rework"
+ )
+ 
++// Note coverage describes observable note presence, not completeness of AI capture.
++const (
++	CoverageAllNoted = "all-noted"
++	CoveragePartial  = "partial"
++	CoverageNone     = "none"
++	CoverageUnknown  = "unknown"
++)
++
+ // NormalizeVerdict accepts the three advisory triage verdicts in common
+ // spellings (spaces or hyphens, any case) and returns the canonical label.
+ func NormalizeVerdict(raw string) (string, bool) {
+@@ -145,30 +153,34 @@ type Finding struct {
+ 
+ // Report is the structured result of rendering a range.
+ type Report struct {
+-	Range               string    `json:"range"`
+-	LogState            string    `json:"logState"`
+-	Commits             []string  `json:"commits"`
+-	CommitsWithoutNotes []string  `json:"commitsWithoutNotes"`
+-	NotesFound          int       `json:"notesFound"`
+-	Warnings            []string  `json:"warnings"`
+-	EntryCount          int       `json:"entryCount"`
+-	ConversationCount   int       `json:"conversationCount"`
+-	CriteriaState       string    `json:"criteriaState"`
+-	Criteria            string    `json:"criteria,omitempty"`
+-	CriteriaSource      string    `json:"criteriaSource,omitempty"`
+-	VerdictState        string    `json:"verdictState"`
+-	Verdict             string    `json:"verdict,omitempty"`
+-	Findings            []Finding `json:"findings"`
+-	Rows                []Row     `json:"rows"`
++	Range                       string    `json:"range"`
++	LogState                    string    `json:"logState"`
++	Commits                     []string  `json:"commits"`
++	CommitsWithoutNotes         []string  `json:"commitsWithoutNotes"`
++	CommitsWithEmptyNotes       []string  `json:"commitsWithEmptyNotes"`
++	NoteCoverage                string    `json:"noteCoverage"`
++	PartialCoverageAcknowledged bool      `json:"partialCoverageAcknowledged"`
++	NotesFound                  int       `json:"notesFound"`
++	Warnings                    []string  `json:"warnings"`
++	EntryCount                  int       `json:"entryCount"`
++	ConversationCount           int       `json:"conversationCount"`
++	CriteriaState               string    `json:"criteriaState"`
++	Criteria                    string    `json:"criteria,omitempty"`
++	CriteriaSource              string    `json:"criteriaSource,omitempty"`
++	VerdictState                string    `json:"verdictState"`
++	Verdict                     string    `json:"verdict,omitempty"`
++	Findings                    []Finding `json:"findings"`
++	Rows                        []Row     `json:"rows"`
+ }
+ 
+ // Input carries extractor output plus externally supplied review context.
+ type Input struct {
+-	Range          string
+-	Extract        extract.Result
+-	Criteria       string // externally supplied; never read from the log
+-	CriteriaSource string
+-	Verdict        string // canonical verdict, optional; requires criteria + present log
++	Range                      string
++	Extract                    extract.Result
++	Criteria                   string // externally supplied; never read from the log
++	CriteriaSource             string
++	Verdict                    string // canonical verdict, optional; requires criteria + present log
++	AcknowledgePartialCoverage bool   // explicit acknowledgement for no-action verdict with incomplete evidence
+ 	// View selects the markdown layout of the prompt/model section: "table"
+ 	// (default, empty means table) or "list" (label/value blocks). It only
+ 	// affects markdown; the structured Report fields are unchanged.
+@@ -190,6 +202,20 @@ type Result struct {
+ 	Markdown string
+ }
+ 
++// noteCoverage reports observed note coverage without inferring completeness.
++func noteCoverage(e extract.Result) string {
++	if e.State != extract.StatePresent {
++		return CoverageNone
++	}
++	if len(e.Commits) == 0 {
++		return CoverageUnknown
++	}
++	if len(e.CommitsWithoutNotes) > 0 || len(e.CommitsWithEmptyNotes) > 0 || len(e.Warnings) > 0 || e.NotesFound != len(e.Commits) {
++		return CoveragePartial
++	}
++	return CoverageAllNoted
++}
++
+ // Render builds the deterministic review table and explicit states.
+ func Render(in Input) (Result, error) {
+ 	rangeSpec := in.Range
+@@ -207,7 +233,7 @@ func Render(in Input) (Result, error) {
+ 		return Result{}, errors.New("invalid view (allowed: table, list)")
+ 	}
+ 	hasCriteria := criteria != ""
+-	if in.TableOnly && (hasCriteria || strings.TrimSpace(in.Verdict) != "") {
++	if in.TableOnly && (hasCriteria || strings.TrimSpace(in.Verdict) != "" || in.AcknowledgePartialCoverage) {
+ 		return Result{}, errors.New("table-only output cannot be combined with acceptance criteria or a verdict")
+ 	}
+ 	display := DefaultDisplaySettings()
+@@ -218,6 +244,7 @@ func Render(in Input) (Result, error) {
+ 		display = *in.Display
+ 	}
+ 
++	coverage := noteCoverage(in.Extract)
+ 	verdict := ""
+ 	if in.Verdict != "" {
+ 		canonical, ok := NormalizeVerdict(in.Verdict)
+@@ -230,8 +257,14 @@ func Render(in Input) (Result, error) {
+ 		if in.Extract.State != extract.StatePresent {
+ 			return Result{}, fmt.Errorf("a verdict requires a present prompt log (log state is %q)", in.Extract.State)
+ 		}
++		if canonical == VerdictNoAction && coverage != CoverageAllNoted && !in.AcknowledgePartialCoverage {
++			return Result{}, errors.New("no action with incomplete note coverage requires --acknowledge-partial-coverage; review missing/empty notes and warnings first, or select follow-up code review")
++		}
+ 		verdict = canonical
+ 	}
++	if in.AcknowledgePartialCoverage && (verdict != VerdictNoAction || coverage == CoverageAllNoted) {
++		return Result{}, errors.New("--acknowledge-partial-coverage applies only to a no action verdict with incomplete note coverage")
++	}
+ 
+ 	logState := in.Extract.State
+ 	if logState == "" {
+@@ -239,15 +272,18 @@ func Render(in Input) (Result, error) {
+ 	}
+ 
+ 	report := Report{
+-		Range:               rangeSpec,
+-		LogState:            logState,
+-		Commits:             append([]string{}, in.Extract.Commits...),
+-		CommitsWithoutNotes: append([]string{}, in.Extract.CommitsWithoutNotes...),
+-		NotesFound:          in.Extract.NotesFound,
+-		Warnings:            append([]string{}, in.Extract.Warnings...),
+-		EntryCount:          len(in.Extract.Entries),
+-		Findings:            make([]Finding, 0),
+-		Rows:                make([]Row, 0, len(in.Extract.Entries)),
++		Range:                       rangeSpec,
++		LogState:                    logState,
++		Commits:                     append([]string{}, in.Extract.Commits...),
++		CommitsWithoutNotes:         append([]string{}, in.Extract.CommitsWithoutNotes...),
++		CommitsWithEmptyNotes:       append([]string{}, in.Extract.CommitsWithEmptyNotes...),
++		NoteCoverage:                coverage,
++		PartialCoverageAcknowledged: in.AcknowledgePartialCoverage,
++		NotesFound:                  in.Extract.NotesFound,
++		Warnings:                    append([]string{}, in.Extract.Warnings...),
++		EntryCount:                  len(in.Extract.Entries),
++		Findings:                    make([]Finding, 0),
++		Rows:                        make([]Row, 0, len(in.Extract.Entries)),
+ 	}
+ 	if report.Commits == nil {
+ 		report.Commits = []string{}
+@@ -288,6 +324,9 @@ func Render(in Input) (Result, error) {
+ 	}
+ 	report.ConversationCount = len(conversations)
+ 
++	if logState == extract.StatePresent && coverage != CoverageAllNoted {
++		report.Findings = append(report.Findings, Finding{Kind: "incomplete-note-coverage", Message: "Incomplete note coverage: some commits lack non-empty supported notes or coverage cannot be established. Missing evidence does not establish that a commit used no AI. A no action verdict requires explicit acknowledgement; independently review the code."})
++	}
+ 	switch logState {
+ 	case extract.StateMissing:
+ 		report.Findings = append(report.Findings, Finding{
+@@ -595,6 +634,19 @@ func renderListView(b *strings.Builder, rows []Row, hasBranch, hasOrchestratorOr
+ 	}
+ }
+ 
++func renderCoverage(b *strings.Builder, report Report) {
++	fmt.Fprintf(b, "Note coverage: **%s** — %d of %d commit(s) have a note; this does not establish complete AI capture.\n", report.NoteCoverage, report.NotesFound, len(report.Commits))
++	if len(report.CommitsWithoutNotes) > 0 {
++		fmt.Fprintf(b, "Commits without notes: %s\n", escapeCell(shortSHAs(report.CommitsWithoutNotes)))
++	}
++	if len(report.CommitsWithEmptyNotes) > 0 {
++		fmt.Fprintf(b, "Commits with empty notes: %s\n", escapeCell(shortSHAs(report.CommitsWithEmptyNotes)))
++	}
++	if report.NoteCoverage == CoveragePartial || report.NoteCoverage == CoverageUnknown {
++		b.WriteString("Evidence is incomplete; absence of a prompt is not evidence of absence of AI use.\n")
++	}
++}
++
+ func renderMarkdown(report Report, criteria string, hasCriteria bool, tableOnly bool, view string, display DisplaySettings) string {
+ 	var b strings.Builder
+ 	b.WriteString("# promptpacket review table\n\n")
+@@ -607,9 +659,7 @@ func renderMarkdown(report Report, criteria string, hasCriteria bool, tableOnly
+ 	case extract.StatePresent:
+ 		fmt.Fprintf(&b, "Log state: **present** — %d entries across %d conversation(s); notes found: %d.\n",
+ 			report.EntryCount, report.ConversationCount, report.NotesFound)
+-		if len(report.CommitsWithoutNotes) > 0 {
+-			fmt.Fprintf(&b, "Commits without notes: %s\n", escapeCell(shortSHAs(report.CommitsWithoutNotes)))
+-		}
++		renderCoverage(&b, report)
+ 		fmt.Fprintf(&b, "\n## Prompt/model %s\n\n", sectionKind)
+ 		hasTail := false
+ 		hasBranch := false
+@@ -667,15 +717,11 @@ func renderMarkdown(report Report, criteria string, hasCriteria bool, tableOnly
+ 	case extract.StateEmpty:
+ 		b.WriteString("Log state: **empty** — a refs/notes/promptpacket note exists in the range but contains zero entries.\n")
+ 		fmt.Fprintf(&b, "No prompt/model %s: the prompt log is empty.\n", sectionKind)
+-		if len(report.CommitsWithoutNotes) > 0 {
+-			fmt.Fprintf(&b, "Commits without notes: %s\n", escapeCell(shortSHAs(report.CommitsWithoutNotes)))
+-		}
++		renderCoverage(&b, report)
+ 	default:
+ 		b.WriteString("Log state: **missing** — no refs/notes/promptpacket note exists for any commit in the range.\n")
+ 		fmt.Fprintf(&b, "No prompt/model %s: missing prompt log (advisory finding, not a merge blocker).\n", sectionKind)
+-		if len(report.CommitsWithoutNotes) > 0 {
+-			fmt.Fprintf(&b, "Commits without notes: %s\n", escapeCell(shortSHAs(report.CommitsWithoutNotes)))
+-		}
++		renderCoverage(&b, report)
+ 	}
+ 
+ 	if len(report.Warnings) > 0 {
+@@ -716,6 +762,9 @@ func renderMarkdown(report Report, criteria string, hasCriteria bool, tableOnly
+ 	switch report.VerdictState {
+ 	case VerdictEmitted:
+ 		fmt.Fprintf(&b, "Verdict: **%s** (advisory triage only; never blocks a PR and never replaces code review).\n", report.Verdict)
++		if report.PartialCoverageAcknowledged {
++			b.WriteString("Incomplete note coverage explicitly acknowledged; this verdict applies only to available prompt evidence, not unobserved work.\n")
++		}
+ 	case VerdictPending:
+ 		b.WriteString("Verdict: **pending evaluation** — criteria present; apply the advisory triage rules to reach one of: no action, follow-up code review, suggest rework. Advisory only; never blocks a PR and never replaces code review.\n")
+ 	default:
+diff --git a/internal/reviewtable/reviewtable_test.go b/internal/reviewtable/reviewtable_test.go
+index 044c35f..5ae485b 100644
+--- a/internal/reviewtable/reviewtable_test.go
++++ b/internal/reviewtable/reviewtable_test.go
+@@ -814,3 +814,55 @@ func TestRenderSharedEscapeCellCallers(t *testing.T) {
+ 		t.Errorf("warning bullet rendered %d times, want 1:\n%s", got, res.Markdown)
+ 	}
+ }
++
++func TestIncompleteNoteCoverageRequiresAcknowledgement(t *testing.T) {
++	e := testEntry("opencode", "session", "entry", 1, "Synthetic prompt", logschema.Model{Name: "Synthetic"})
++	for _, tc := range []struct {
++		name   string
++		mutate func(*extract.Result)
++		want   string
++	}{
++		{"missing", func(r *extract.Result) {
++			r.Commits = append(r.Commits, "missing")
++			r.CommitsWithoutNotes = []string{"missing"}
++		}, CoveragePartial},
++		{"empty", func(r *extract.Result) {
++			r.Commits = append(r.Commits, "empty")
++			r.CommitsWithEmptyNotes = []string{"empty"}
++			r.NotesFound++
++		}, CoveragePartial},
++		{"unknown schema", func(r *extract.Result) { r.Warnings = []string{"unknown schema"} }, CoveragePartial},
++		{"unknown coverage", func(r *extract.Result) { r.Commits = nil }, CoverageUnknown},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			ex := presentResult(e)
++			tc.mutate(&ex)
++			in := Input{Range: "HEAD", Extract: ex, Criteria: "Synthetic test passes", Verdict: "no action"}
++			if _, err := Render(in); err == nil || !strings.Contains(err.Error(), "--acknowledge-partial-coverage") {
++				t.Fatalf("unacknowledged no action: %v", err)
++			}
++			in.AcknowledgePartialCoverage = true
++			res, err := Render(in)
++			if err != nil {
++				t.Fatal(err)
++			}
++			if res.Report.NoteCoverage != tc.want || !res.Report.PartialCoverageAcknowledged || res.Report.Verdict != VerdictNoAction || len(res.Report.Findings) == 0 || res.Report.Findings[len(res.Report.Findings)-1].Kind != "incomplete-note-coverage" || !strings.Contains(res.Markdown, "Incomplete note coverage explicitly acknowledged") {
++				t.Fatalf("qualified verdict: %+v\n%s", res.Report, res.Markdown)
++			}
++			in.Verdict = "follow-up code review"
++			in.AcknowledgePartialCoverage = false
++			if res, err := Render(in); err != nil || res.Report.NoteCoverage != tc.want {
++				t.Fatalf("advisory escalation should remain available: %+v %v", res.Report, err)
++			}
++		})
++	}
++	in := Input{Extract: presentResult(e), Criteria: "Synthetic test passes", Verdict: "no action"}
++	res, err := Render(in)
++	if err != nil || res.Report.NoteCoverage != CoverageAllNoted {
++		t.Fatalf("all-noted review: %+v %v", res.Report, err)
++	}
++	in.AcknowledgePartialCoverage = true
++	if _, err := Render(in); err == nil {
++		t.Fatal("unnecessary acknowledgement silently accepted")
++	}
++}
+diff --git a/internal/rulelayers/load.go b/internal/rulelayers/load.go
+index c188bba..6af173b 100644
+--- a/internal/rulelayers/load.go
++++ b/internal/rulelayers/load.go
+@@ -29,6 +29,9 @@ const (
+ type Loaded struct {
+ 	RuleSets []*redaction.RuleSet
+ 	Warnings []string
++	// RequiredUnavailable is true when a configured repository or organization
++	// redaction layer cannot be verified. Optional local debugging rules remain advisory.
++	RequiredUnavailable bool
+ }
+ 
+ // LoadForRepo loads the layered custom rules for a git repository using its
+@@ -61,6 +64,7 @@ func Load(repoRoot, commonGitDir string) Loaded {
+ 	// Layer 1: committed repo rules.
+ 	repoSet, found, err := LoadRepoRules(repoRoot)
+ 	if err != nil {
++		out.RequiredUnavailable = true
+ 		out.Warnings = append(out.Warnings, fmt.Sprintf("REPO REDACTION RULES ARE NOT IN FORCE: committed %s could not be loaded: %v", RepoRulesFile, err))
+ 	} else if found && repoSet != nil {
+ 		out.RuleSets = append(out.RuleSets, repoSet)
+@@ -71,9 +75,11 @@ func Load(repoRoot, commonGitDir string) Loaded {
+ 
+ 	// Layer 2: org rules include from committed .promptpacket.json.
+ 	if pointer, warn := loadOrgPointer(repoRoot); warn != "" {
++		out.RequiredUnavailable = true
+ 		out.Warnings = append(out.Warnings, warn)
+ 	} else if pointer != nil {
+ 		if _, set, reason := CheckOrgCache(*pointer, commonGitDir); reason != "" {
++			out.RequiredUnavailable = true
+ 			out.Warnings = append(out.Warnings, OrgNotInForce(*pointer, reason))
+ 		} else if set != nil {
+ 			out.RuleSets = append(out.RuleSets, set)
+diff --git a/internal/skill/promptpacket-review/SKILL.md b/internal/skill/promptpacket-review/SKILL.md
+index 7dbcc92..e3a68e2 100644
+--- a/internal/skill/promptpacket-review/SKILL.md
++++ b/internal/skill/promptpacket-review/SKILL.md
+@@ -174,7 +174,7 @@ through redaction.
+ 
+ Allowed verdicts (and only these):
+ 
+-- `no action`
++- `no action` (only after inspecting note coverage; if incomplete, explicitly acknowledge uncertainty with `--acknowledge-partial-coverage` and qualify the result as applying only to available evidence)
+ - `follow-up code review`
+ - `suggest rework`
+ 
+diff --git a/internal/transport/config_hooks_test.go b/internal/transport/config_hooks_test.go
+index 03248a7..9a69f21 100644
+--- a/internal/transport/config_hooks_test.go
++++ b/internal/transport/config_hooks_test.go
+@@ -375,9 +375,10 @@ func TestHookReasoningTailCaptureStripsSpooledTails(t *testing.T) {
+ 		}
+ 	})
+ 
+-	t.Run("true regression preserves tail by default", func(t *testing.T) {
++	t.Run("explicit opt-in preserves tail", func(t *testing.T) {
+ 		isolateHookUserConfig(t)
+ 		r, _ := newTimeoutHookRepo(t)
++		writeHookRepoConfig(t, r, `{"settings":{"reasoningTailCapture":true}}`)
+ 		writeTimeoutPending(t, r, newEntry())
+ 		var stderr bytes.Buffer
+ 		if err := HookPostCommitWithOptions(r, &stderr, HookOptions{Now: func() time.Time { return fixedNow }}); err != nil {
+@@ -396,7 +397,7 @@ func TestHookReasoningTailCaptureStripsSpooledTails(t *testing.T) {
+ 			t.Fatalf("note entries = %+v err=%v", entries, perr)
+ 		}
+ 		if entries[0].ReasoningTail == "" {
+-			t.Errorf("default reasoningTailCapture true dropped the tail")
++			t.Errorf("explicit reasoningTailCapture true dropped the tail")
+ 		}
+ 	})
+ 
+diff --git a/internal/transport/hooks.go b/internal/transport/hooks.go
+index dc4e3ec..cacbf41 100644
+--- a/internal/transport/hooks.go
++++ b/internal/transport/hooks.go
+@@ -16,7 +16,6 @@ import (
+ 	"github.com/Spoonsk/promptpacket/internal/gitutil"
+ 	"github.com/Spoonsk/promptpacket/internal/logschema"
+ 	"github.com/Spoonsk/promptpacket/internal/orchestrator"
+-	"github.com/Spoonsk/promptpacket/internal/redaction"
+ 	"github.com/Spoonsk/promptpacket/internal/rulelayers"
+ )
+ 
+@@ -60,16 +59,22 @@ func hookTimeoutWarning(hookName string, timeout time.Duration) string {
+ 	}
+ }
+ 
+-// loadRuleLayers loads repo/org/local custom rules for the transport defensive
+-// redaction pass and surfaces every layer warning loudly on stderr. Failures
+-// are warn-only: built-in rules still run and commits are never blocked. Org
+-// rules are served from the per-clone cache only; no network call happens here.
+-func loadRuleLayersContext(ctx context.Context, r gitutil.Repo, stderr io.Writer) []*redaction.RuleSet {
++// loadRuleLayersContext loads local cached rules and warns. Configured
++// repository/organization layers must be available before attaching notes:
++// the ordinary code commit still succeeds and the pending spool is retained.
++func loadRuleLayersContext(ctx context.Context, r gitutil.Repo, stderr io.Writer) rulelayers.Loaded {
+ 	loaded := rulelayers.LoadForRepoContext(ctx, r)
+ 	for _, w := range loaded.Warnings {
+ 		warn(stderr, "%s", w)
+ 	}
+-	return loaded.RuleSets
++	return loaded
++}
++
++// Known incomplete mandatory privacy configuration cannot be treated as
++// permission to capture or attach shareable prompt notes. This only withholds
++// PromptPacket work, not Git commits, and does not fetch on the hook path.
++func privacyUnavailable(eff *config.Effective, loaded rulelayers.Loaded) bool {
++	return loaded.RequiredUnavailable || (eff != nil && eff.Policy.Configured && !eff.Policy.InForce)
+ }
+ 
+ // loadHookConfig resolves behavior settings for a commit-path hook from local
+@@ -185,8 +190,7 @@ func orchestratorCaptureEnabled(eff *config.Effective) bool {
+ }
+ 
+ // reasoningTailCaptureEnabled resolves the effective reasoningTailCapture
+-// setting for the hook path. The built-in default is true, so an absent
+-// effective map/key still captures reasoning tails (existing behavior).
++// setting for the hook path. The built-in default is false; capture is opt-in.
+ func reasoningTailCaptureEnabled(eff *config.Effective) bool {
+ 	if eff != nil {
+ 		if _, ok := eff.ByKey[config.SettingReasoningTailCapture]; ok {
+@@ -220,7 +224,15 @@ func hookCommitMsg(ctx context.Context, r gitutil.Repo, msgFile string, stderr i
+ 	if err := opts.step(ctx, "commit-msg:start"); err != nil {
+ 		return err
+ 	}
+-	rules := loadRuleLayersContext(ctx, r, stderr)
++	loaded := loadRuleLayersContext(ctx, r, stderr)
++	if err := ctx.Err(); err != nil {
++		return err
++	}
++	if privacyUnavailable(opts.effective, loaded) {
++		warn(stderr, "prompt log withheld: configured repository/org privacy layer is not in force; commit succeeds, pending spool retained; refresh policy/rules and use backfill for missed commits")
++		return nil
++	}
++	rules := loaded.RuleSets
+ 	// Hook-time capture runs in commit-msg before the pending spool is read, so
+ 	// newly appended session prompts are captured into this commit's trailer and
+ 	// note. Capture does no network I/O, no daemon/watch, and writes only
+@@ -422,7 +434,15 @@ func hookPostCommit(ctx context.Context, r gitutil.Repo, stderr io.Writer, opts
+ 	if err := opts.step(ctx, "post-commit:start"); err != nil {
+ 		return err
+ 	}
+-	rules := loadRuleLayersContext(ctx, r, stderr)
++	loaded := loadRuleLayersContext(ctx, r, stderr)
++	if err := ctx.Err(); err != nil {
++		return err
++	}
++	if privacyUnavailable(opts.effective, loaded) {
++		warn(stderr, "prompt log withheld: configured repository/org privacy layer is not in force; commit succeeds, pending spool retained; refresh policy/rules and use backfill for missed commits")
++		return nil
++	}
++	rules := loaded.RuleSets
+ 	if err := opts.step(ctx, "post-commit:message"); err != nil {
+ 		return err
+ 	}
+-- 
+2.56.1
+
