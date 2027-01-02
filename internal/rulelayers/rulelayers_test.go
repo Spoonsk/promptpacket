@@ -458,6 +458,112 @@ func TestLoadLayersRepoEnvOrgWarningsAndAdditive(t *testing.T) {
 	}
 }
 
+func TestLoadRequiredUnavailableSignal(t *testing.T) {
+	t.Setenv(EnvRulesFile, "")
+
+	t.Run("valid required layers are available", func(t *testing.T) {
+		root := t.TempDir()
+		common := t.TempDir()
+		rules := validRulesBytes(t)
+		pointer := validPointer(t, rules)
+		writeRepoFile(t, root, RepoRulesFile, string(rules))
+		if err := WriteOrgCache(common, pointer, rules); err != nil {
+			t.Fatalf("WriteOrgCache: %v", err)
+		}
+		writeRepoFile(t, root, repoConfigFile, `{"orgRules":{"source":"`+pointer.Source+`","path":"`+pointer.Path+`","commit":"`+pointer.Commit+`","sha256":"`+pointer.SHA256+`"}}`)
+		loaded := Load(root, common)
+		if loaded.RequiredUnavailable {
+			t.Fatalf("valid repo/org layers marked unavailable: warnings=%v", loaded.Warnings)
+		}
+		if len(loaded.RuleSets) != 2 || len(loaded.Warnings) != 0 {
+			t.Fatalf("valid repo/org layers = sets %d warnings %v", len(loaded.RuleSets), loaded.Warnings)
+		}
+	})
+
+	t.Run("invalid committed repo rules set required unavailable", func(t *testing.T) {
+		root := t.TempDir()
+		writeRepoFile(t, root, RepoRulesFile, `{"schemaVersion":"`+redaction.RulesSchemaVersion+`","rules":[{"id":"bad","pattern":"SYNTHETIC_BAD_[","type":"token"}]}`)
+		loaded := Load(root, t.TempDir())
+		if !loaded.RequiredUnavailable {
+			t.Fatalf("invalid committed repo rules did not set RequiredUnavailable (warnings=%v)", loaded.Warnings)
+		}
+		if len(loaded.RuleSets) != 0 {
+			t.Fatalf("invalid committed repo rules loaded sets=%d", len(loaded.RuleSets))
+		}
+	})
+
+	t.Run("malformed or unreadable orgRules config sets required unavailable", func(t *testing.T) {
+		for _, body := range []string{
+			`{"orgRules":{"source":"https://user:pass@example.com/org/rules.git","path":"rules.json","commit":"` + strings.Repeat("a", 40) + `","sha256":"sha256:` + strings.Repeat("b", 64) + `"}}`,
+			"{not json",
+		} {
+			root := t.TempDir()
+			writeRepoFile(t, root, repoConfigFile, body)
+			loaded := Load(root, t.TempDir())
+			if !loaded.RequiredUnavailable {
+				t.Errorf("malformed/unreadable org config did not set RequiredUnavailable (warnings=%v)", loaded.Warnings)
+			}
+		}
+	})
+
+	t.Run("missing stale or invalid org rules cache sets required unavailable", func(t *testing.T) {
+		rules := validRulesBytes(t)
+		pointer := validPointer(t, rules)
+		root := t.TempDir()
+		writeRepoFile(t, root, repoConfigFile, `{"orgRules":{"source":"`+pointer.Source+`","path":"`+pointer.Path+`","commit":"`+pointer.Commit+`","sha256":"`+pointer.SHA256+`"}}`)
+
+		missing := Load(root, t.TempDir())
+		if !missing.RequiredUnavailable {
+			t.Errorf("missing org cache did not set RequiredUnavailable")
+		}
+
+		common := t.TempDir()
+		if err := WriteOrgCache(common, pointer, rules); err != nil {
+			t.Fatalf("WriteOrgCache: %v", err)
+		}
+		rulesPath, _ := CachePaths(common)
+		cached, err := os.ReadFile(rulesPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writeFileAtomic(rulesPath, append(cached, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		digest := Load(root, common)
+		if !digest.RequiredUnavailable {
+			t.Errorf("digest-mismatched org cache did not set RequiredUnavailable")
+		}
+	})
+
+	t.Run("optional local rules remain advisory and never set required unavailable", func(t *testing.T) {
+		root := t.TempDir()
+		writeRepoFile(t, root, RepoRulesFile, string(validRulesBytes(t)))
+		t.Setenv(EnvRulesFile, filepath.Join(t.TempDir(), "missing-local-rules.json"))
+		loaded := Load(root, t.TempDir())
+		if loaded.RequiredUnavailable {
+			t.Fatalf("invalid optional local rules set RequiredUnavailable (warnings=%v)", loaded.Warnings)
+		}
+		if !strings.Contains(strings.Join(loaded.Warnings, "\n"), "LOCAL REDACTION RULES ARE NOT IN FORCE") {
+			t.Errorf("invalid optional local rules warning missing: %v", loaded.Warnings)
+		}
+		if len(loaded.RuleSets) != 1 {
+			t.Errorf("valid repo layer dropped by optional local warning: sets=%d", len(loaded.RuleSets))
+		}
+	})
+
+	t.Run("match-nothing repo advisory stays available", func(t *testing.T) {
+		root := t.TempDir()
+		writeRepoFile(t, root, RepoRulesFile, `{"schemaVersion":"`+redaction.RulesSchemaVersion+`","rules":[{"id":"never-matches","pattern":"NEVERMATCH_[0-9]{8}","type":"secret"}]}`)
+		loaded := Load(root, t.TempDir())
+		if loaded.RequiredUnavailable {
+			t.Fatalf("advisory match-nothing repo rules set RequiredUnavailable (warnings=%v)", loaded.Warnings)
+		}
+		if !strings.Contains(strings.Join(loaded.Warnings, "\n"), "REPO REDACTION RULES ADVISORY") {
+			t.Errorf("advisory warning missing: %v", loaded.Warnings)
+		}
+	})
+}
+
 func TestLoadEnvOverrideCannotWeakenBuiltins(t *testing.T) {
 	t.Setenv(EnvRulesFile, "")
 	envPath := writeRepoFile(t, t.TempDir(), "overlap-local.json",

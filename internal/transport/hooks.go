@@ -16,7 +16,6 @@ import (
 	"github.com/Spoonsk/promptpacket/internal/gitutil"
 	"github.com/Spoonsk/promptpacket/internal/logschema"
 	"github.com/Spoonsk/promptpacket/internal/orchestrator"
-	"github.com/Spoonsk/promptpacket/internal/redaction"
 	"github.com/Spoonsk/promptpacket/internal/rulelayers"
 )
 
@@ -60,16 +59,37 @@ func hookTimeoutWarning(hookName string, timeout time.Duration) string {
 	}
 }
 
-// loadRuleLayers loads repo/org/local custom rules for the transport defensive
-// redaction pass and surfaces every layer warning loudly on stderr. Failures
-// are warn-only: built-in rules still run and commits are never blocked. Org
-// rules are served from the per-clone cache only; no network call happens here.
-func loadRuleLayersContext(ctx context.Context, r gitutil.Repo, stderr io.Writer) []*redaction.RuleSet {
+// loadRuleLayersContext loads repo/org/local custom rules for the transport
+// defensive redaction pass and surfaces every layer warning loudly on stderr.
+// Warnings remain value-free. Configured required repository/organization
+// layers that cannot be loaded or verified also mark the result
+// RequiredUnavailable so hook-time capture/attachment is withheld; ordinary
+// Git commits still succeed and the pending spool is retained. Org rules are
+// served from the per-clone cache only; no network call happens here.
+func loadRuleLayersContext(ctx context.Context, r gitutil.Repo, stderr io.Writer) rulelayers.Loaded {
 	loaded := rulelayers.LoadForRepoContext(ctx, r)
 	for _, w := range loaded.Warnings {
 		warn(stderr, "%s", w)
 	}
-	return loaded.RuleSets
+	return loaded
+}
+
+// privacyUnavailable reports whether configured required privacy layers are
+// not in force and PromptPacket evidence must be withheld. Nil effective means
+// pure seam tests with no repository configuration (only loaded rule layers).
+func privacyUnavailable(eff *config.Effective, loaded rulelayers.Loaded) bool {
+	if eff == nil {
+		return loaded.RequiredUnavailable
+	}
+	return eff.PrivacyLayerUnavailable(loaded)
+}
+
+// privacyLayerWithheldWarning is the value-free hook warning when configured
+// required privacy layers are not in force. The Git commit itself still
+// succeeds; PromptPacket withholds capture/trailer/note and retains the
+// pending spool for explicit recovery after the layers are restored.
+func privacyLayerWithheldWarning() string {
+	return "prompt log withheld: configured repository/org privacy layer is not in force; no prompt log entry, trailer or note written, commit succeeds, pending spool retained; restore connectivity and re-pull policy/rules with promptpacket init, then use promptpacket backfill for missed commits"
 }
 
 // loadHookConfig resolves behavior settings for a commit-path hook from local
@@ -220,7 +240,15 @@ func hookCommitMsg(ctx context.Context, r gitutil.Repo, msgFile string, stderr i
 	if err := opts.step(ctx, "commit-msg:start"); err != nil {
 		return err
 	}
-	rules := loadRuleLayersContext(ctx, r, stderr)
+	loaded := loadRuleLayersContext(ctx, r, stderr)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if privacyUnavailable(opts.effective, loaded) {
+		warn(stderr, "%s", privacyLayerWithheldWarning())
+		return nil
+	}
+	rules := loaded.RuleSets
 	// Hook-time capture runs in commit-msg before the pending spool is read, so
 	// newly appended session prompts are captured into this commit's trailer and
 	// note. Capture does no network I/O, no daemon/watch, and writes only
@@ -422,7 +450,15 @@ func hookPostCommit(ctx context.Context, r gitutil.Repo, stderr io.Writer, opts 
 	if err := opts.step(ctx, "post-commit:start"); err != nil {
 		return err
 	}
-	rules := loadRuleLayersContext(ctx, r, stderr)
+	loaded := loadRuleLayersContext(ctx, r, stderr)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if privacyUnavailable(opts.effective, loaded) {
+		warn(stderr, "%s", privacyLayerWithheldWarning())
+		return nil
+	}
+	rules := loaded.RuleSets
 	if err := opts.step(ctx, "post-commit:message"); err != nil {
 		return err
 	}

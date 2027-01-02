@@ -29,6 +29,11 @@ const (
 type Loaded struct {
 	RuleSets []*redaction.RuleSet
 	Warnings []string
+	// RequiredUnavailable is true when a configured required repository or
+	// organization redaction layer cannot be verified (parse/load error,
+	// malformed pointer or unavailable/stale/invalid org cache). Optional local
+	// debugging rules remain advisory and never set this flag.
+	RequiredUnavailable bool
 }
 
 // LoadForRepo loads the layered custom rules for a git repository using its
@@ -61,6 +66,7 @@ func Load(repoRoot, commonGitDir string) Loaded {
 	// Layer 1: committed repo rules.
 	repoSet, found, err := LoadRepoRules(repoRoot)
 	if err != nil {
+		out.RequiredUnavailable = true
 		out.Warnings = append(out.Warnings, fmt.Sprintf("REPO REDACTION RULES ARE NOT IN FORCE: committed %s could not be loaded: %v", RepoRulesFile, err))
 	} else if found && repoSet != nil {
 		out.RuleSets = append(out.RuleSets, repoSet)
@@ -71,9 +77,11 @@ func Load(repoRoot, commonGitDir string) Loaded {
 
 	// Layer 2: org rules include from committed .promptpacket.json.
 	if pointer, warn := loadOrgPointer(repoRoot); warn != "" {
+		out.RequiredUnavailable = true
 		out.Warnings = append(out.Warnings, warn)
 	} else if pointer != nil {
 		if _, set, reason := CheckOrgCache(*pointer, commonGitDir); reason != "" {
+			out.RequiredUnavailable = true
 			out.Warnings = append(out.Warnings, OrgNotInForce(*pointer, reason))
 		} else if set != nil {
 			out.RuleSets = append(out.RuleSets, set)

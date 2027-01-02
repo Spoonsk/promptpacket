@@ -75,6 +75,21 @@ Rules:
   applied; the effective config shows policy not in force. A malformed
   committed `orgPolicy` pointer fails `init` loudly; at hook/config runtime it
   warns loudly and is not in force.
+- **Configured-but-unavailable privacy layers withhold evidence (issue #105).**
+  When a committed `orgPolicy` pointer is configured but not in force (missing
+  cache, invalid metadata, stale pin, digest mismatch, invalid cached policy or
+  malformed pointer) or a required committed repo/org redaction layer cannot be
+  loaded/verified, PromptPacket must not write unpolicied evidence: commit hooks
+  warn value-free and write no capture entry, trailer or note while the Git
+  commit still succeeds and the pending spool is retained; explicit
+  `promptpacket capture` and `promptpacket backfill` fail non-zero before
+  writing spool/watermark/notes/remote; explicit publication
+  (`publish --push`, including `backfill --push`) refuses with failed status and
+  recovery without any remote write or local notes reconciliation; `publish`
+  preview stays read-only. Optional local `PROMPTPACKET_RULES_FILE` debugging
+  rules stay advisory (warning only). Restore connectivity, re-pull policy/rules
+  (`promptpacket init`), then use explicit `promptpacket backfill` for commits
+  missed while withheld. `init` stays warn-only on fetch failure.
 
 Source labels shown by `promptpacket config`: `default`, `repo`, `machine`,
 `org-policy`, plus policy constraint text (`within org policy bounds (min X,
@@ -687,12 +702,20 @@ the policy, and warn loudly `ORG POLICY IS NOT IN FORCE` every invocation when
 the cache is missing, stale, digest-mismatched or invalid. If the committed
 `.promptpacket.json` itself cannot be read or parsed as JSON, that config
 problem is reported loudly and value-free instead (`config`/`init` fail naming
-`.promptpacket.json`; hooks warn and use the safe defaults); policy is not
-applied in that case. A malformed committed `orgPolicy` pointer emits the
-`ORG POLICY IS NOT IN FORCE` pointer banner above (init fails loud; hooks warn
-value-free). No network call happens on the commit path (the source-level AST
-audit and GIT_TRACE runtime proof cover the closure, including the new policy
-cache reader).
+`.promptpacket.json`; hooks warn and withhold evidence, with unrelated settings
+using safe defaults); policy is not applied in that case. A malformed committed
+`orgPolicy` pointer emits the `ORG POLICY IS NOT IN FORCE` pointer banner above
+(init fails loud; hooks warn value-free). Configured policy or required
+repo/org redaction layers not in force withhold prompt evidence instead of
+writing under a skipped policy: hooks warn and write no capture entry, trailer
+or note (pending spool retained; commit succeeds), explicit
+`capture`/`backfill` fail non-zero before writing, and `publish --push` refuses
+with failed status/recovery and no remote write or local notes reconciliation;
+`publish` preview remains read-only. Restore connectivity and re-pull
+policy/rules with `promptpacket init`, then use explicit `promptpacket backfill`
+for missed commits. No network call happens on the commit path (the
+source-level AST audit and GIT_TRACE runtime proof cover the closure, including
+the new policy cache reader).
 
 ## `promptpacket config` — effective-config inspection
 
@@ -760,12 +783,12 @@ plus `required` for a string baseline and `minVersion` for a version floor),
 | Built-in default outside policy bounds/lock (no explicit value, including `notesRetentionDays` default `0` under a `max` cap tightening to the cap and empty `minPromptPacketVersion` clamping to `min`) | Policy enforces bounds/lock; effective value from `org-policy` (source `org-policy`); not an error | Same; source `org-policy`; commit succeeds |
 | Running binary older than effective `minPromptPacketVersion` (or source build reporting `dev`, or unparseable binary version) | Hard configuration problem naming setting, binary version and required minimum; `config`/`init`/`capture`/`backfill` fail exit 1, `review-table` full output fails exit 1, `doctor` configuration check reports broken | Warn loudly (HookWarnings) naming setting, binary version and required minimum; commit still succeeds (warn-only, exit 0) |
 | Redaction-floor setting attempt (any layer) | Fail loud: built-in redaction is immutable; exit 1 | Warn loudly: built-in redaction is immutable; built-in redaction still runs; commit succeeds |
-| Malformed committed `orgPolicy` pointer | `init` fails loud; `config` error naming `orgPolicy`; exit 1 | Warn loudly `ORG POLICY IS NOT IN FORCE` (malformed pointer); policy not in force; commit succeeds |
-| Org policy cache missing / stale / digest mismatch / invalid policy | Warn loudly `ORG POLICY IS NOT IN FORCE` (value-free reason category); config output shows not in force; `init` fetches/verifies (warn-only on failure) | Warn loudly `ORG POLICY IS NOT IN FORCE` every hook run; policy not in force; defaults/repo/machine still apply; no fetch; commit succeeds |
+| Malformed committed `orgPolicy` pointer | `init` fails loud; `config` error naming `orgPolicy`; `capture`/`backfill` fail loud; exit 1 | Warn loudly `ORG POLICY IS NOT IN FORCE` (malformed pointer); policy not in force; hook evidence withheld (no capture entry, trailer or note; pending spool retained); commit succeeds |
+| Org policy cache missing / stale / digest mismatch / invalid policy | Warn loudly `ORG POLICY IS NOT IN FORCE` (value-free reason category); config output shows not in force; `init` fetches/verifies (warn-only on failure); `capture`/`backfill` fail exit 1; `publish --push` refuses failed status/recovery with no remote write; preview read-only | Warn loudly `ORG POLICY IS NOT IN FORCE` every hook run; policy not in force; hook evidence withheld (no capture entry, trailer or note; pending spool retained); no fetch; commit succeeds |
 | Unknown top-level `.promptpacket.json` field | Preserved for forward compatibility (documented pin fields/custom fields); a documented setting misplaced at top level fails loud naming the setting | Preserved; misplaced setting warns loudly naming it; commit succeeds |
 | Duplicate JSON object keys / malformed JSON | Fail loud (value-free decoder error); exit 1 | Warn loudly; config unusable → defaults safe fallback; commit succeeds |
 | Invalid `orchestratorCaptureRules` (unknown field, empty rule, wrong type, invalid `matchAll`, duplicate key, bounds) | Fail loud naming `orchestratorCaptureRules`, rule index and field only (value-free); exit 1 | Warn loudly value-free; invalid committed rules ignored (a valid local `promptpacket.captureOrchestratorSession` rule can still activate capture when the setting is true; otherwise disabled), safe fallback; commit succeeds |
-| Org policy file > 1 MiB, bounds outside built-in range, `min > max`, both `allowed` and `forced`, empty `allowed`, invalid string/version policy rule (wrong type/empty/NUL/oversize `required`; invalid or empty `min` version, unknown `max`) | Policy rejected (`ORG POLICY IS NOT IN FORCE` with value-free reason); init warn-only on fetch; `config`/hooks show not in force | Warn loudly `ORG POLICY IS NOT IN FORCE`; commit succeeds |
+| Org policy file > 1 MiB, bounds outside built-in range, `min > max`, both `allowed` and `forced`, empty `allowed`, invalid string/version policy rule (wrong type/empty/NUL/oversize `required`; invalid or empty `min` version, unknown `max`) | Policy rejected (`ORG POLICY IS NOT IN FORCE` with value-free reason); init warn-only on fetch; `config`/hooks show not in force; `capture`/`backfill` fail exit 1; `publish --push` refuses with no remote write | Warn loudly `ORG POLICY IS NOT IN FORCE`; hook evidence withheld (pending spool retained); commit succeeds |
 
 Safe fallback for hooks is per affected setting: the rejected explicit value is
 never used, the built-in default applies (and is bounded/forced by an in-force

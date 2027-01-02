@@ -15,9 +15,9 @@ import (
 //     so any accidental refresh/fetch would fail loudly (download failed) or
 //     block;
 //   - GIT_TRACE logs every git process the installed hook binary spawns; the
-//     commit hook still succeeds, attaches the note, warns that cached org
-//     rules and org policy are missing (no fetch attempt), and the trace
-//     contains no git fetch/push/ls-remote/remote-helper invocation.
+//     commit hook still succeeds, withholds prompt capture/attachment, warns
+//     that cached org rules and org policy are missing (no fetch attempt), and
+//     the trace contains no git fetch/push/ls-remote/remote-helper invocation.
 //
 // The pre-push hook is offline by design (no network, no remote writes) and is
 // not on the commit path; explicit notes publication (promptpacket publish
@@ -67,19 +67,22 @@ func TestE2ECommitPathMakesNoNetworkCalls(t *testing.T) {
 	if strings.Contains(res.stderr, sentinel) {
 		t.Errorf("commit stderr leaked prompt text:\n%s", res.stderr)
 	}
+	if !strings.Contains(res.stderr, "prompt log withheld") || !strings.Contains(res.stderr, "pending spool retained") {
+		t.Errorf("missing value-free withholding warning on commit:\n%s", res.stderr)
+	}
 	head := strings.TrimSpace(r.git("rev-parse", "HEAD"))
 	noteBody, ok := r.note(head)
-	if !ok {
-		t.Fatal("no promptpacket note attached on commit with unreachable remotes")
-	}
-	if !strings.Contains(noteBody, "[REDACTED:api-key]") {
-		t.Errorf("note missing expected redacted placeholder for synthetic key:\n%s", noteBody)
+	if ok {
+		t.Fatal("no promptpacket note must be attached when configured privacy layers are not in force")
 	}
 	if strings.Contains(noteBody, syntheticKey) || strings.Contains(res.stderr, syntheticKey) || strings.Contains(res.stderr, "CORPUSfakekey") {
 		t.Errorf("no-network fixture leaked raw synthetic key:\nnote=%s\nstderr=%s", noteBody, res.stderr)
 	}
-	if !strings.Contains(r.commitMessage(head), "PromptPacket-Hash:") {
-		t.Errorf("commit message missing promptpacket trailer:\n%s", r.commitMessage(head))
+	if strings.Contains(r.commitMessage(head), "PromptPacket-Hash:") {
+		t.Fatal("trailer written despite missing configured privacy layers")
+	}
+	if _, err := os.Stat(r.pendingPath()); err != nil {
+		t.Fatal("pending spool not retained:", err)
 	}
 
 	traceData, err := os.ReadFile(tracePath)
@@ -90,7 +93,7 @@ func TestE2ECommitPathMakesNoNetworkCalls(t *testing.T) {
 	if strings.TrimSpace(trace) == "" {
 		t.Fatal("GIT_TRACE file is empty; audit proof has no evidence")
 	}
-	if !strings.Contains(trace, "interpret-trailers") && !strings.Contains(trace, "notes") {
+	if !strings.Contains(trace, "rev-parse") {
 		t.Errorf("GIT_TRACE does not show commit-path hook git invocations:\n%s", trace)
 	}
 	for _, forbidden := range []string{

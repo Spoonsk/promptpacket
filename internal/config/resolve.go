@@ -696,3 +696,14 @@ func (e Effective) HookWarnings() []string {
 	out = append(out, e.Warnings...)
 	return out
 }
+
+// PrivacyLayerUnavailable is the shared predicate for "configured required
+// privacy layer is not in force": a committed orgPolicy pointer is configured
+// but not verified/in force (missing cache, malformed metadata or pointer,
+// stale pin, digest mismatch or invalid cached policy), or loaded reports a
+// configured required repository/organization redaction layer could not be
+// loaded or verified. Optional local debugging rules (PROMPTPACKET_RULES_FILE)
+// are advisory and never make this true. No network call is performed.
+func (e Effective) PrivacyLayerUnavailable(loaded rulelayers.Loaded) bool {
+	return loaded.RequiredUnavailable || (e.Policy.Configured && !e.Policy.InForce)
+}

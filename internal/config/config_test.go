@@ -488,6 +488,9 @@ func TestResolutionPrecedenceAndPolicyConstraints(t *testing.T) {
 		if eff.Int(SettingAttachStaleWindowDays) != 12 || eff.ByKey[SettingAttachStaleWindowDays].Source != SourceRepo {
 			t.Errorf("explicit repo value not applied without policy: %+v", eff.ByKey[SettingAttachStaleWindowDays])
 		}
+		if !eff.PrivacyLayerUnavailable(rulelayers.Loaded{}) {
+			t.Errorf("missing org policy cache must make the shared predicate true")
+		}
 
 		// Stale cache (pointer commit changed after cache written).
 		common := t.TempDir()
@@ -505,6 +508,9 @@ func TestResolutionPrecedenceAndPolicyConstraints(t *testing.T) {
 		if strings.Contains(joined, "user:pass") {
 			t.Errorf("warning leaked credential: %s", joined)
 		}
+		if !effStale.PrivacyLayerUnavailable(rulelayers.Loaded{}) {
+			t.Errorf("stale org policy pin must make the shared predicate true")
+		}
 
 		// Digest tamper.
 		tampered := append(append([]byte(nil), policyBytes...), '\n')
@@ -513,8 +519,22 @@ func TestResolutionPrecedenceAndPolicyConstraints(t *testing.T) {
 		}
 		writeTestFile(t, filepath.Join(root, RepoConfigFile), repoConfigWithPolicy(pointer, `{"attachStaleWindowDays":12}`))
 		effDigest := Load(LoadOptions{RepoRoot: root, MachineConfigPath: filepath.Join(t.TempDir(), "missing.json"), CommonGitDir: common})
-		if !strings.Contains(strings.Join(effDigest.Warnings, "\n"), "content digest does not match") {
+		if !strings.Contains(strings.Join(effDigest.Warnings, "\n"), "content digest does not match") || !effDigest.PrivacyLayerUnavailable(rulelayers.Loaded{}) {
 			t.Errorf("digest tamper warnings = %v", effDigest.Warnings)
+		}
+
+		// Invalid cache metadata.
+		metaCommon := t.TempDir()
+		if err := rulelayers.WriteOrgPolicyCache(metaCommon, pointer, policyBytes); err != nil {
+			t.Fatal(err)
+		}
+		_, metaPath := rulelayers.PolicyCachePaths(metaCommon)
+		if err := os.WriteFile(metaPath, []byte("not json"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		effMeta := Load(LoadOptions{RepoRoot: root, MachineConfigPath: filepath.Join(t.TempDir(), "missing.json"), CommonGitDir: metaCommon})
+		if !strings.Contains(strings.Join(effMeta.Warnings, "\n"), "cached org policy metadata is invalid") || !effMeta.PrivacyLayerUnavailable(rulelayers.Loaded{}) {
+			t.Errorf("invalid policy meta warnings = %+v policy=%+v", effMeta.Warnings, effMeta.Policy)
 		}
 
 		// Invalid cached policy content with matching meta/digest.
@@ -529,6 +549,20 @@ func TestResolutionPrecedenceAndPolicyConstraints(t *testing.T) {
 		invalidWarn := strings.Join(effInvalid.Warnings, "\n")
 		if effInvalid.Policy.InForce || !strings.Contains(invalidWarn, "ORG POLICY IS NOT IN FORCE") || !strings.Contains(invalidWarn, "unknown setting") {
 			t.Errorf("invalid cached policy warning = %q policy=%+v", invalidWarn, effInvalid.Policy)
+		}
+		if !effInvalid.PrivacyLayerUnavailable(rulelayers.Loaded{}) {
+			t.Errorf("invalid cached policy must make the shared predicate true")
+		}
+
+		// Required rule-layer unavailability alone also triggers the shared
+		// predicate (optional local advisory warnings never do; covered in
+		// internal/rulelayers).
+		unconfigured := Load(LoadOptions{RepoRoot: t.TempDir(), MachineConfigPath: filepath.Join(t.TempDir(), "missing.json"), CommonGitDir: t.TempDir()})
+		if unconfigured.PrivacyLayerUnavailable(rulelayers.Loaded{}) {
+			t.Errorf("unconfigured privacy layers must not be unavailable")
+		}
+		if !unconfigured.PrivacyLayerUnavailable(rulelayers.Loaded{RequiredUnavailable: true}) {
+			t.Errorf("loaded RequiredUnavailable must trigger the shared predicate")
 		}
 	})
 
@@ -546,7 +580,23 @@ func TestResolutionPrecedenceAndPolicyConstraints(t *testing.T) {
 		if strings.Contains(joined, "user:pass") {
 			t.Errorf("malformed pointer error leaked credential: %q", joined)
 		}
+		if !eff.PrivacyLayerUnavailable(rulelayers.Loaded{}) {
+			t.Errorf("malformed orgPolicy pointer must make the shared predicate true")
+		}
 	})
+}
+
+func TestReasoningTailDefaultsStayOnAnd2000(t *testing.T) {
+	if !DefaultBool(SettingReasoningTailCapture) {
+		t.Fatal("reasoningTailCapture default must stay ON (true)")
+	}
+	if got := DefaultInt(SettingReasoningTailLength); got != 2000 {
+		t.Fatalf("reasoningTailLength default = %d, want 2000 (unchanged default)", got)
+	}
+	def := DefaultEffective()
+	if !def.Bool(SettingReasoningTailCapture) || def.Int(SettingReasoningTailLength) != 2000 {
+		t.Fatalf("DefaultEffective reasoning tail = capture %t length %d, want true/2000", def.Bool(SettingReasoningTailCapture), def.Int(SettingReasoningTailLength))
+	}
 }
 
 func TestSettingsAndMachineValidationFailLoudNamingSetting(t *testing.T) {

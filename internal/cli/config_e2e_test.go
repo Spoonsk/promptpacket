@@ -433,9 +433,14 @@ func TestE2ERedactionFloorRefusedAcrossLayersAndBuiltinStillActive(t *testing.T)
 		if !strings.Contains(commitRes.stderr, "built-in redaction is an immutable security floor") {
 			t.Errorf("hook floor warning missing:\n%s", commitRes.stderr)
 		}
-		entries := storedNoteEntries(t, r, sha)
-		if len(entries) != 1 || strings.Contains(entries[0].Prompt, syntheticKey) || !strings.Contains(entries[0].Prompt, "[REDACTED:api-key]") {
-			t.Errorf("built-in redaction not active after floor refusal: %+v", entries)
+		if !strings.Contains(commitRes.stderr, "prompt log withheld") {
+			t.Errorf("hook withholding warning missing:\n%s", commitRes.stderr)
+		}
+		if _, ok := r.note(sha); ok {
+			t.Fatal("invalid org policy attached a prompt note")
+		}
+		if _, err := os.Stat(r.pendingPath()); err != nil {
+			t.Fatal("pending spool not retained:", err)
 		}
 	})
 }
@@ -586,9 +591,14 @@ func TestE2EOrgPolicyFetchCacheStaleWindowOverrideAndStalePin(t *testing.T) {
 	if !strings.Contains(res2.stderr, "ORG POLICY IS NOT IN FORCE") || !strings.Contains(res2.stderr, "stale pin") {
 		t.Errorf("hook stale policy warning missing:\n%s", res2.stderr)
 	}
-	entries2 := parseNoteEntries(t, r, sha2)
-	if len(entries2) != 1 {
-		t.Errorf("stale policy commit should fall back to default window and attach ten-days, got %+v", entries2)
+	if !strings.Contains(res2.stderr, "prompt log withheld") {
+		t.Errorf("hook stale policy withholding warning missing:\n%s", res2.stderr)
+	}
+	if _, ok := r.note(sha2); ok {
+		t.Fatal("stale policy commit attached a prompt note")
+	}
+	if _, err := os.Stat(r.pendingPath()); err != nil {
+		t.Fatal("pending spool not retained:", err)
 	}
 }
 
@@ -639,8 +649,14 @@ func TestE2EMachineConfigStaleWindowOverrideAndMissingPolicyCacheWarnings(t *tes
 			t.Errorf("hook attempted a policy fetch (%q):\n%s", forbidden, res2.stderr)
 		}
 	}
-	if entries2 := parseNoteEntries(t, r, sha2); len(entries2) != 1 {
-		t.Errorf("note missing with missing policy cache: %+v", entries2)
+	if !strings.Contains(res2.stderr, "prompt log withheld") {
+		t.Errorf("hook missing policy cache withholding warning missing:\n%s", res2.stderr)
+	}
+	if _, ok := r.note(sha2); ok {
+		t.Fatal("missing policy cache attached a prompt note")
+	}
+	if _, err := os.Stat(r.pendingPath()); err != nil {
+		t.Fatal("pending spool not retained:", err)
 	}
 	cfgMissing := r.cli("config", "--json")
 	if cfgMissing.code != 0 || !strings.Contains(cfgMissing.stderr, "ORG POLICY IS NOT IN FORCE") || !strings.Contains(cfgMissing.stderr, "cached org policy is missing") {
@@ -732,8 +748,14 @@ func TestE2EOrgPolicyDryRunPlansWithoutFetchAndMalformedPointer(t *testing.T) {
 		if strings.Contains(res.stderr, "user:pass") {
 			t.Errorf("hook warning echoed credential: %s", res.stderr)
 		}
-		if entries := parseNoteEntries(t, r, sha); len(entries) != 1 {
-			t.Errorf("note missing with malformed pointer: %+v", entries)
+		if !strings.Contains(res.stderr, "prompt log withheld") {
+			t.Errorf("hook malformed pointer withholding warning missing:\n%s", res.stderr)
+		}
+		if _, ok := r.note(sha); ok {
+			t.Fatal("malformed policy pointer attached a prompt note")
+		}
+		if _, err := os.Stat(r.pendingPath()); err != nil {
+			t.Fatal("pending spool not retained:", err)
 		}
 	})
 }

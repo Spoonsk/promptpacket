@@ -199,15 +199,14 @@ func TestE2EOrgRulesIncludeAppliedAtInitAndFailureWarnsInHook(t *testing.T) {
 	if !strings.Contains(commitRes2.stderr, "ORG REDACTION RULES ARE NOT IN FORCE") {
 		t.Errorf("missing org cache did not warn loudly: %q", commitRes2.stderr)
 	}
-	entries2 := storedNoteEntries(t, r, sha2)
-	if len(entries2) != 1 {
-		t.Fatalf("missing-cache note entries = %d, want 1", len(entries2))
+	if !strings.Contains(commitRes2.stderr, "prompt log withheld") {
+		t.Errorf("missing org cache withholding warning missing: %q", commitRes2.stderr)
 	}
-	if strings.Contains(entries2[0].Prompt, "sk-CORPUSfakekey") || !strings.Contains(entries2[0].Prompt, "[REDACTED:api-key]") {
-		t.Errorf("built-in redaction silently lost with missing org cache: %q", entries2[0].Prompt)
+	if _, ok := r.note(sha2); ok {
+		t.Fatal("missing org cache attached a note")
 	}
-	if strings.Contains(entries2[0].Prompt, "[REDACTED:token]") {
-		t.Errorf("org rule applied despite missing cache: %q", entries2[0].Prompt)
+	if _, err := os.Stat(r.pendingPath()); err != nil {
+		t.Fatal("pending spool not retained:", err)
 	}
 
 	// Stale pin (cache meta does not match committed pointer): refusal warning.
@@ -231,9 +230,14 @@ func TestE2EOrgRulesIncludeAppliedAtInitAndFailureWarnsInHook(t *testing.T) {
 			t.Errorf("stale org warning missing %q: %q", want, staleErr)
 		}
 	}
-	entries3 := storedNoteEntries(t, r, sha3)
-	if len(entries3) != 1 || strings.Contains(entries3[0].Prompt, "sk-CORPUSfakekey") || !strings.Contains(entries3[0].Prompt, "[REDACTED:api-key]") {
-		t.Errorf("built-in redaction lost with stale org pin: %+v", entries3)
+	if !strings.Contains(staleErr, "prompt log withheld") {
+		t.Errorf("stale org pin withholding warning missing: %q", staleErr)
+	}
+	if _, ok := r.note(sha3); ok {
+		t.Fatal("stale org pin attached a note")
+	}
+	if _, err := os.Stat(r.pendingPath()); err != nil {
+		t.Fatal("pending spool not retained:", err)
 	}
 }
 
@@ -327,7 +331,7 @@ func TestE2ELocalEnvRulesOverrideAppliedAndInvalidWarnsInHook(t *testing.T) {
 	}
 }
 
-func TestE2EInvalidRepoRulesWarnOnlyInHook(t *testing.T) {
+func TestE2EInvalidRepoRulesWithholdsInHook(t *testing.T) {
 	env := newE2EEnv(t)
 	r := newTestRepo(t, env)
 	r.initWired()
@@ -336,19 +340,24 @@ func TestE2EInvalidRepoRulesWarnOnlyInHook(t *testing.T) {
 		`{"schemaVersion":"promptpacket-rules/0.1","rules":[{"id":"bad-regex","pattern":"`+badPatternMarker+`","type":"token"}]}`)
 	prompt := "Use sk-CORPUSfakekey000000000000000000000000 and ACME_FAKEFAKEFAKEFAKEFAKE"
 	r.writePending(e2eEntry("e1", "opencode", "ses_badrepo", 1, prompt, "Claude Sonnet", "4.5", "claude-sonnet-4-5-20250929"))
-	sha, commitRes := r.commitRes("feat: invalid repo rules warn only", map[string]string{"app.txt": "one\n"})
+	sha, commitRes := r.commitRes("feat: invalid repo rules withhold", map[string]string{"app.txt": "one\n"})
 	if commitRes.code != 0 {
 		t.Fatalf("commit with invalid repo rules blocked: %s\n%s", commitRes.stdout, commitRes.stderr)
 	}
 	if !strings.Contains(commitRes.stderr, "REPO REDACTION RULES ARE NOT IN FORCE") {
 		t.Errorf("invalid repo rules did not warn loudly in hook: %q", commitRes.stderr)
 	}
+	if !strings.Contains(commitRes.stderr, "prompt log withheld") {
+		t.Errorf("invalid repo rules withholding warning missing: %q", commitRes.stderr)
+	}
 	if strings.Contains(commitRes.stderr, badPatternMarker) {
 		t.Errorf("hook warning leaked rule pattern: %q", commitRes.stderr)
 	}
-	entries := storedNoteEntries(t, r, sha)
-	if len(entries) != 1 || strings.Contains(entries[0].Prompt, "sk-CORPUSfakekey") || !strings.Contains(entries[0].Prompt, "[REDACTED:api-key]") {
-		t.Errorf("built-in redaction lost when repo rules invalid: %+v", entries)
+	if _, ok := r.note(sha); ok {
+		t.Fatal("invalid repository rules attached a note")
+	}
+	if _, err := os.Stat(r.pendingPath()); err != nil {
+		t.Fatal("pending spool not retained:", err)
 	}
 }
 
