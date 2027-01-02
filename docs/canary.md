@@ -13,9 +13,15 @@ jobs, including the private org-rules fetch and redaction scenario. Four
 scheduled nightly runs then failed after #66 because the canary target copies
 of the example pipeline/helper and the pinned binaries had gone stale; issue
 #96 refreshed the targets and added the target copy drift preflight and
-failure tracking described below. The latest verified manual run link is
-recorded on issue #96 (and in the Actions run history). The PR gate is layers
-1–3; see [integration-testing.md](integration-testing.md). Recorded in
+failure tracking described below. Issue #101 adds the canonical
+synthetic fixture tree (`canary/fixtures/`) and its target mirror
+(`canary-fixtures/`), the extended live forge edge-case scenarios (present-log
+`<br>`/`Origin` assertions, same-PR second-commit in-place update without a
+duplicate comment, missing-log notice/`missing` state PR), multi-PR/branch
+cleanup and the pinned target binary freshness preflight; the orchestrator
+records the latest verified manual run link on issue #101 after refreshing the
+targets (earlier run links on issue #96 and in the Actions run history). The PR gate is layers 1–3; see
+[integration-testing.md](integration-testing.md). Recorded in
 [ADR 0012](adr/0012-testing-and-canary-strategy.md).*
 
 ## What the canary exercises
@@ -25,22 +31,47 @@ env-driven — no maintainer values are baked in. Both forges share one script:
 
 - **GitHub** (`PROMPTPACKET_CANARY_FORGE=github`): against the dedicated
   public test repo `Spoonsk/promptpacket-canary` (synthetic fixtures only; its
-  copy of the #7 GitHub Actions example pipeline and `bin/promptpacket` live
-  there). The canary clones the base branch, creates a throwaway
-  `canary/github/<timestamp-rand>` branch with a synthetic note fixture, pushes
-  the branch and `refs/notes/promptpacket`, opens a PR, polls issue comments
-  for the marker, asserts the PromptPacket review table, then closes the PR
-  and deletes the branch/note.
+  copy of the #7 GitHub Actions example pipeline, the `canary-fixtures/` mirror
+  and `bin/promptpacket` live there). The canary clones the base branch, runs
+  the target copy/fixture drift and pinned binary freshness preflights, creates
+  throwaway `canary/github/<timestamp-rand>` branch(es) and PR(s), pushes
+  branches and `refs/notes/promptpacket`, polls PR issue comments for the
+  marker, asserts the PromptPacket review table/comments, then closes all PRs
+  and deletes all branches/notes in cleanup.
 - **Azure DevOps** (`PROMPTPACKET_CANARY_FORGE=azuredevops`): the same flow
   against a test organization/project/repo with the #7 Azure DevOps example
-  pipeline configured. It posts a PR via the REST API, polls PR threads
-  (following `continuationToken` pagination), asserts the comment and abandons
-  the PR during cleanup.
-- **Org-rules scenario** (when org-rules env is configured; runs by default in
-  the GitHub job and optionally in the Azure DevOps job): uses the private
-  synthetic canary repo `Spoonsk/promptpacket-canary-org-rules` to exercise
-  the authenticated org rules fetch, pin verification, cache and hook
-  redaction end to end, plus a stale-pin loud-warning check.
+  pipeline configured. It posts PRs via the REST API, polls PR threads
+  (following `continuationToken` pagination), asserts the comments and
+  abandons all PRs during cleanup.
+- **Live edge-case scenarios on both forges** (after the preflights):
+  1. **Present-log PR** (upgraded basic scenario): a throwaway branch/PR with a
+     synthetic commit and a note built from the canonical
+     `canary/fixtures/notes/pr-present.json` entries (a human multi-line prompt
+     and an orchestrator-origin entry; runtime-safe timestamps). The single
+     marker comment must show `Log state: **present**`, the review-table
+     header and both entries (`CANARY-FIXTURE-MULTILINE-HUMAN-LINE-1..3`,
+     `CANARY-FIXTURE-ORCHESTRATOR`), repository-emitted `<br>` line breaks for
+     the prompt newline (never a raw newline in a table cell) with a literal
+     `<br>` input escaped as `&lt;br&gt;` data, and the conditional `Origin`
+     column with `human` and `orchestrator` cells. An old pinned binary lacking
+     `<br>`/Origin rendering fails the canary.
+  2. **Same-PR second commit, no duplicate**: on the same branch/PR a second
+     synthetic commit gets a note from `canary/fixtures/notes/second-commit.json`
+     and is pushed. The same marker comment identity (GitHub comment `id`;
+     ADO same thread/comment id) must be updated in place with both entries
+     (`3 entries across 2 conversation(s)` and both fixture markers), exactly
+     one marker comment, and no duplicate comment.
+  3. **Missing-log PR**: a second throwaway branch/PR with a synthetic commit
+     and **no** prompt note. Its single marker comment must show the explicit
+     `**No prompt log attached**` notice and review-table
+     `Log state: **missing**` state (matching the example upsert helper), with
+     no present-fixture prompt markers and no duplicate marker comment.
+- **Org-rules scenario** (when org-rules env is configured; runs after/alongside
+  the basic scenarios, by default in the GitHub job and optionally in the Azure
+  DevOps job): uses the private synthetic canary repo
+  `Spoonsk/promptpacket-canary-org-rules` to exercise the authenticated org
+  rules fetch, pin verification, cache and hook redaction end to end, plus a
+  stale-pin loud-warning check. Existing org-rules assertions are preserved.
 
 Every run uses synthetic marker data only ("Synthetic"/"fake" prompts, fake
 models/sessions/tokens). Real prompts are never stored, and tokens/PATs are
@@ -83,6 +114,7 @@ regression.
 | Variable | Required | Default | Meaning |
 | --- | --- | --- | --- |
 | `PROMPTPACKET_BIN` | no | `promptpacket` | Built `promptpacket` binary (used by the org-rules scenario). The workflow builds `dist/promptpacket` and points here. |
+| `PROMPTPACKET_CANARY_GO_BIN` | no | `go` | Optional Go binary used for the pinned target binary freshness preflight (`go version -m`). The workflow's `setup-go` step provides `go` on PATH; set this locally only when Go is not on PATH. |
 | `PROMPTPACKET_CANARY_FORGE` | for live run | unset → skip | `github` or `azuredevops`. |
 | `PROMPTPACKET_CANARY_POLL_TIMEOUT` | no | `300` | Seconds to wait for the PR comment marker. |
 | `PROMPTPACKET_CANARY_POLL_INTERVAL` | no | `5` | Seconds between comment/thread polls. |
@@ -132,17 +164,43 @@ When org-rules env is absent the script runs the basic PR-comment canary with a
 direct synthetic note fixture and logs
 `canary: org-rules sub-scenario SKIPPED: ...`.
 
+## Canary synthetic fixtures and target mirror
+
+The canonical **synthetic-only** fixture tree lives in this repository at
+[`canary/fixtures/`](../canary/fixtures/README.md). Every fixture carries
+synthetic markers only ("Synthetic"/"fake"/"CANARY-FIXTURE"/`CANARY-CAPTURE`/
+`CANARYRULE_`, fake `sk-CORPUS...` markers, `example.invalid` URLs); never put
+real prompts, credentials or personal data in them.
+
+Both canary target repositories carry an exact LF-normalized mirror of the
+whole tree under `canary-fixtures/` (same relative paths):
+
+| Category | Canonical files (`canary/fixtures/...`) | Purpose / consumer |
+| --- | --- | --- |
+| Note entries | `notes/pr-present.json`, `notes/second-commit.json`, `notes/long-reasoning.json` | Live present-log PR (`<br>` + conditional `Origin` column), same-PR second-commit update, long-reasoning display-limit assertions (#102). |
+| Orchestrator opt-in | `config/orchestrator-opt-in.promptpacket.json`, `config/orchestrator-local-session.txt` | `settings.orchestratorPromptCapture: true` + committed direct-child matcher and local exact-session config note (#102). |
+| Capture providers | `capture/build_capture_fixtures.py`, `capture/opencode/*`, `capture/copilot-cli/*`, `capture/claudecode/*` | Synthetic OpenCode / Copilot CLI SQLite seeds and Claude Code JSONL transcripts with fake secret markers, malformed variants and runtime placeholders (`@REPO_ROOT@`, `@NOW_ISO@`, `@NOW_MS@`) rewritten by the builder (#102 CLI feature matrix). |
+| Rules / corpus / policy | `rules/repo-rules.json`, `rules/rules-samples.txt`, `rules/corpus-pass.json`, `rules/corpus-fail.json`, `rules/org-policy.json` | Valid `promptpacket-rules/0.1` low-entropy rule + samples, custom corpus pass/fail gate fixtures, valid `promptpacket-policy/0.1` bounds (orchestrator opt-in forced off, reasoning-tail bound) (#102). Org-only rules stay in `Spoonsk/promptpacket-canary-org-rules` (`rules.json`). |
+| Adversarial | `adversarial/adversarial-packet.json` | Exact mirrored copy of the synthetic adversarial packet fixture kept inert as data (#102). |
+
+See [`canary/fixtures/README.md`](../canary/fixtures/README.md) for per-file
+details, the `build_capture_fixtures.py` usage and the refresh mirror rule.
+The tree-level drift preflight below rejects a missing or stale
+`canary-fixtures/` file before any target branch/PR/note mutation.
+
 ## Target copy drift preflight (stale canary targets)
 
 Before any target branch push, notes mutation or PR creation, `canary/canary.py`
 clones the target base branch and compares the target repository's copies of
 the example pipeline/helper against the upstream `examples/` files in this
-checkout (the repository root is resolved from the script path; the workflow
-checks out the whole repository). Comparison is exact after normalizing line
-endings to LF (`\r\n` -> `\n`), except for the documented target-copy
-adaptations and the recorded upstream commit on the header line
-`# Upstream source: promptpacket examples/ ...` (any recorded value is
-accepted).
+checkout, **and** compares every file under this checkout's `canary/fixtures/`
+against the target repository's `canary-fixtures/` mirror (the repository root
+is resolved from the script path; the workflow checks out the whole
+repository). Comparison is exact after normalizing line endings to LF (`\r\n`
+-> `\n`), except for the documented target-copy adaptations and the recorded
+upstream commit on the header line `# Upstream source: promptpacket examples/
+...` (any recorded value is accepted by the copy comparison; the pinned binary
+freshness preflight below requires a 40-hex commit).
 
 | Forge target | Target file | Upstream example | Documented adaptation |
 | --- | --- | --- | --- |
@@ -150,35 +208,81 @@ accepted).
 | GitHub `Spoonsk/promptpacket-canary` | `.github/promptpacket/upsert-pr-comment.py` | `examples/github-actions/upsert-pr-comment.py` | Exact copy (LF-normalized) |
 | Azure DevOps `gastjosephj/Testing/basic-bio-page` main branch | `azure-pipelines/promptpacket-pr-comment.yml` | `examples/azure-devops/promptpacket-pr-comment.yml` | Header line recorded commit; `pool:` / `vmImage: ubuntu-latest` -> `pool: Default`; final helper invocation `python3 "${PROMPTPACKET_COMMENT_SCRIPT:-$BUILD_SOURCESDIRECTORY/azure-pipelines/upsert-pr-comment.py}" \` -> two-line Windows-agent fallback `if command -v python >/dev/null 2>&1; then python_bin=python; else python_bin=python3; fi` followed by `"$python_bin" "${PROMPTPACKET_COMMENT_SCRIPT:-$BUILD_SOURCESDIRECTORY/azure-pipelines/upsert-pr-comment.py}" \` |
 | Azure DevOps `gastjosephj/Testing/basic-bio-page` main branch | `azure-pipelines/upsert-pr-comment.py` | `examples/azure-devops/upsert-pr-comment.py` | Exact copy (LF-normalized) |
+| Both forges (fixture mirror) | `canary-fixtures/<relative path>` (every file under `canary/fixtures/`) | `canary/fixtures/<relative path>` | Exact copy (LF-normalized), no adaptation |
 
-If any expected target file is missing or differs beyond those adaptations
-(for example an old target workflow without `--table-only`, a stale helper or
-a changed comment), `canary.py` fails with exit code 1 before creating the
-throwaway branch/PR or mutating notes, and emits a clear message naming the
-target:
+If any expected target file or `canary-fixtures/` mirror file is missing or
+differs beyond those adaptations (for example an old target workflow without
+`--table-only`, a stale helper or a changed comment, or a missing/stale
+`canary-fixtures/notes/pr-present.json`), `canary.py` fails with exit code 1
+before creating any throwaway branch/PR or mutating notes, and emits a clear
+message naming the target. For an example copy:
 
 ```text
 canary: FAIL: STALE CANARY TARGET: <forge> canary target repository <target> has out-of-date example copies: <relative path> (upstream example: examples/...) is missing or differs from the adapted upstream example. Refresh the canary target copies (and pinned binaries) per docs/canary.md (Refreshing the canary target copies section) and re-run.
 ```
 
+For a fixture mirror file:
+
+```text
+canary: FAIL: STALE CANARY TARGET: <forge> canary target repository <target> has out-of-date canary fixtures: canary-fixtures/<relative path> (canary fixture: canary/fixtures/<relative path>) is missing or differs from the upstream canary fixture. Refresh the canary target copies and the canary-fixtures/ mirror (and pinned binaries) per docs/canary.md (Refreshing the canary target copies section) and re-run.
+```
+
 Cleanup still removes the temporary directory; no PR, branch or note is
-created. Pinned binary staleness is not content-compared here: the canary
-assertion itself catches CLI/behaviour drift, so refresh the pinned binaries
-together with the target copies.
+created.
+
+## Pinned target binary freshness preflight
+
+Pinned target binary staleness is now detected before any branch/PR/note
+mutation using Go build metadata (`go version -m <target binary>`), which works
+cross-platform on the GitHub Linux binary and the Azure DevOps Windows `.exe`.
+The preflight requires:
+
+- the pinned module/package path to be `github.com/Spoonsk/promptpacket`
+  (the target binary must be a PromptPacket build);
+- the pinned binary (`bin/promptpacket` on the GitHub target,
+  `bin/promptpacket.exe` on the Azure DevOps target) to embed
+  `vcs.revision` equal to the 40-hex upstream commit recorded on the copied
+  pipeline header line (`# Upstream source: promptpacket examples/ ...: <40-hex
+  commit>`; the header line wording may vary as long as it carries that full
+  40-hex commit), and `vcs.modified=false` (built from a clean checkout);
+- the target's `setup-go` step provides the `go` toolchain on the runner
+  (local runs need Go on PATH or `PROMPTPACKET_CANARY_GO_BIN`).
+
+A revision mismatch (stale pinned binary), a dirty build (`vcs.modified=true`),
+a missing binary, missing/unparseable Go build metadata, a build from another
+module or a header line without a 40-hex recorded commit fails loudly as
+`STALE CANARY TARGET` naming the forge, target repository, pinned binary path,
+recorded upstream commit, the copied pipeline path and the `docs/canary.md`
+refresh pointer; the temporary directory is removed and no PR, branch or note
+is created. Refresh the pinned binaries together with the recorded 40-hex
+commit header and target copies. Behaviour assertions (`<br>`/Origin/table
+rendering, missing-log notice) also catch stale CLI behaviour even when the
+metadata looks current.
+
+A canary target binary with no or unreadable build metadata reports the
+specific reason (missing binary, `go version -m` failure, missing Go module
+metadata, missing VCS revision, unexpected module path) rather than a generic
+copy-drift failure.
 
 ### Refreshing the canary target copies
 
-When the drift preflight fails or `examples/` changes, refresh the target
-repositories together with their pinned binaries:
+When the drift/fixture/freshness preflight fails or `examples/` or
+`canary/fixtures/` changes, refresh the target repositories together with their
+pinned binaries:
 
 1. **GitHub target (`Spoonsk/promptpacket-canary`)**:
    - copy `examples/github-actions/promptpacket-pr-comment.yml` to
      `.github/workflows/promptpacket-pr-comment.yml`, adapting only the header
-     line (record the new upstream commit/tag) and `PROMPTPACKET_BIN` to
-     `bin/promptpacket`;
+     line (record the full 40-hex upstream commit, not a tag or placeholder)
+     and `PROMPTPACKET_BIN` to `bin/promptpacket`;
    - copy `examples/github-actions/upsert-pr-comment.py` to
      `.github/promptpacket/upsert-pr-comment.py` (exact copy);
-   - build and replace the pinned Linux binary:
+   - copy every file under `canary/fixtures/` unchanged (LF-normalized, same
+     relative paths) to `canary-fixtures/` (for example
+     `canary-fixtures/notes/pr-present.json`, `canary-fixtures/README.md`);
+   - from a **clean checkout** of the recorded upstream commit, build and
+     replace the pinned Linux binary (Go build VCS metadata must embed
+     `vcs.revision=<recorded commit>` and `vcs.modified=false`):
      ```bash
      CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o bin/promptpacket ./cmd/promptpacket
      ```
@@ -186,28 +290,37 @@ repositories together with their pinned binaries:
    branch)**:
    - copy `examples/azure-devops/promptpacket-pr-comment.yml` to
      `azure-pipelines/promptpacket-pr-comment.yml`, adapting only the header
-     line, `pool: Default` (self-hosted Windows agent) and the two-line Python
-     fallback invocation;
+     line (full 40-hex upstream commit), `pool: Default` (self-hosted Windows
+     agent) and the two-line Python fallback invocation;
    - copy `examples/azure-devops/upsert-pr-comment.py` to
      `azure-pipelines/upsert-pr-comment.py` (exact copy);
-   - build and replace the pinned Windows binary:
+   - copy every file under `canary/fixtures/` unchanged (LF-normalized, same
+     relative paths) to `canary-fixtures/`;
+   - from a **clean checkout** of the recorded upstream commit, build and
+     replace the pinned Windows binary:
      ```bash
      CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -o bin/promptpacket.exe ./cmd/promptpacket
      ```
-3. Update the recorded upstream commit/tag in each target file header (and any
-   target README note) so the copied commit is recorded.
+3. Update the recorded upstream commit in each target file header (record the
+   full 40-hex commit the pinned binary was built from; tags/placeholders are
+   not accepted by the freshness preflight) and any target README note.
 4. Verify the Azure DevOps pipeline definition variables:
    `PROMPTPACKET_BIN=bin/promptpacket.exe`, and `PROMPTPACKET_VIEW` unset or
    `table` (the canary asserts the table view, so `list` would fail the
    assertion); keep the automatic Build validation branch policy.
-5. Commit and push the refreshed target copies and binaries on the target base
-   branches.
+5. Commit and push the refreshed target copies, the `canary-fixtures/` mirror
+   and binaries on the target base branches.
 6. Run the **Canary** workflow manually (`workflow_dispatch`) or wait for the
-   scheduled nightly run and confirm both jobs pass (the next fully green run
-   also comments on and closes any open failure tracker issue).
+   scheduled nightly run and confirm both jobs pass (drift/fixture/freshness
+   preflights, the present-log `<br>`/Origin scenario, the same-PR second
+   commit update, the missing-log PR and the org-rules scenario; the next fully
+   green run also comments on and closes any open failure tracker issue).
 
-The pinned binaries must be refreshed together with the copies; the canary
-assertion catches CLI/behaviour drift if an old binary is left behind.
+The pinned binaries must be refreshed together with the copies and recorded
+commit headers: the freshness preflight compares `vcs.revision`/`vcs.modified`
+against the recorded 40-hex header, and the present-log `<br>`/`Origin` and
+missing-log behaviour assertions also catch CLI/behaviour drift if an old
+binary is left behind.
 
 ## PAT scopes and credentials
 
@@ -308,8 +421,11 @@ Current live status: repository secrets/variables are configured under
 the GitHub and Azure DevOps legs after the rename. Four scheduled nightly runs
 failed after #66 because the target copies of the example pipeline/helper and
 the pinned binaries had gone stale; issue #96 refreshed the targets and added
-the target drift preflight and failure tracking above/below, and the latest
-verified manual run link is recorded on issue #96. The Azure DevOps test
+the target drift preflight and failure tracking above/below; issue #101 adds
+the canonical fixtures/target mirror preflights, extended live edge-case
+scenarios and pinned binary freshness preflight, and the orchestrator records
+the latest verified manual run link on issue #101 after refreshing the targets
+(earlier run link on issue #96). The Azure DevOps test
 project has an automatic Build validation branch policy (`promptpacket PR
 comment (advisory)`) pointing at the test repo's adapted #7 pipeline copy
 (`azure-pipelines/promptpacket-pr-comment.yml`, pipeline
@@ -462,15 +578,18 @@ and the org-rules source/commit/sha256 envs.
 Cleanup runs in a `finally` block on success, assertion failure, timeout,
 credential error after PR creation and any exception; cleanup failures are
 reported as `canary: cleanup warning: ...` and turn a successful run into
-failure (exit 1). Steps:
+failure (exit 1). One canary run can create multiple throwaway
+branches/PRs/commits (present-log PR + second commit, missing-log PR and the
+org-rules PR); cleanup tracks all of them and always attempts:
 
-1. Close the PR (GitHub `PATCH /repos/{repo}/pulls/{n}` state `closed`) or
-   abandon it (Azure DevOps `PATCH .../pullRequests/{id}` status `abandoned`).
+1. Close every created PR (GitHub `PATCH
+   /repos/{repo}/pulls/{n}` state `closed`) or abandon every created PR (Azure
+   DevOps `PATCH .../pullRequests/{id}` status `abandoned`).
 2. Fetch `refs/notes/promptpacket` from the target remote first, remove only
-   the canary commit's note(s) with `git notes --ref=refs/notes/promptpacket
+   the canary commits' notes with `git notes --ref=refs/notes/promptpacket
    remove`, then push the updated notes ref if other notes remain; if no notes
    remain, delete the remote notes ref. Unrelated notes are preserved.
-3. Delete the throwaway remote branch (`refs/heads/canary/...`).
+3. Delete every throwaway remote branch (`refs/heads/canary/...`).
 4. Remove the temporary work directory (including org-rules resolution/bad-pin
    clones).
 
@@ -482,22 +601,28 @@ otherwise the run fails if any cleanup step failed.
 
 - **GitHub target repo:** public synthetic canary repo
   `Spoonsk/promptpacket-canary` with the copied #7 GitHub Actions example
-  workflow and `bin/promptpacket`. Public keeps Actions minutes free; keep
-  interaction limits on. The token must be a dedicated cross-repo PAT/App
-  token, not `GITHUB_TOKEN`. Token-created PRs must be able to trigger the
-  target workflow (anti-recursion does not apply to PAT/App tokens).
+  workflow, the `canary-fixtures/` mirror and `bin/promptpacket`. Public keeps
+  Actions minutes free; keep interaction limits on. The token must be a
+  dedicated cross-repo PAT/App token, not `GITHUB_TOKEN`. Token-created PRs must
+  be able to trigger the target workflow (anti-recursion does not apply to
+  PAT/App tokens).
 - **Azure DevOps target:** test org/project/repo with the copied #7 example
-  pipeline. Because Azure Repos Git does not support YAML `pr:` triggers,
-  configure an **automatic Build validation branch policy** on the target base
-  branch pointing at the example pipeline so PR creation queues the pipeline
-  and populates `System.PullRequest.*` variables. Grant the project **Build
-  Service** identity permission to contribute to pull requests (otherwise the
-  comment upsert returns 403). PAT scoped to Code read/write + PR threads on
-  the test project only. The project also needs a Microsoft-hosted parallel job
-  (billing or free grant) or a self-hosted agent; if it has no hosted
-  parallelism, adapt `pool` in your copy to a self-hosted pool and provision a
-  binary for that agent's OS. Authorize the pipeline for the agent-pool queue
-  when using a non-default queue.
+  pipeline, `azure-pipelines/` copies, `canary-fixtures/` mirror and pinned
+  `bin/promptpacket.exe`. Because Azure Repos Git does not support YAML `pr:`
+  triggers, configure an **automatic Build validation branch policy** on the
+  target base branch pointing at the example pipeline so PR creation queues the
+  pipeline and populates `System.PullRequest.*` variables. Grant the project
+  **Build Service** identity permission to contribute to pull requests
+  (otherwise the comment upsert returns 403). PAT scoped to Code read/write + PR
+  threads on the test project only. The project also needs a Microsoft-hosted
+  parallel job (billing or free grant) or a self-hosted agent; if it has no
+  hosted parallelism, adapt `pool` in your copy to a self-hosted pool and
+  provision a binary for that agent's OS. Authorize the pipeline for the
+  agent-pool queue when using a non-default queue.
+- **Go toolchain:** the pinned binary freshness preflight runs
+  `go version -m` against the target binary. The `Canary` workflow's
+  `setup-go` step provides Go; local runs need `go` on PATH or
+  `PROMPTPACKET_CANARY_GO_BIN` set.
 - **Private org-rules repo:** `Spoonsk/promptpacket-canary-org-rules` exists
   (renamed/re-provisioned under PromptPacket identifiers) with the synthetic
   rules fixture; the live workflow secret needs read access to it. Auth over
@@ -505,19 +630,32 @@ otherwise the run fails if any cleanup step failed.
   rely on the runner's SSH agent/keys (documented but not the default).
 - **Synthetic fixtures only:** fixture prompt/model/session/tokens are
   synthetic markers; never put real secrets or real prompts in the canary
-  target repos.
+  target repos or the `canary-fixtures/` mirror.
 - **Base branch:** defaults to `main`; override with the `_BASE_BRANCH` envs if
   your test repo differs.
 - **Live status:** repository secrets/variables are configured under
   `PROMPTPACKET_CANARY_*` and post-rename manual `workflow_dispatch` run
   `52352874120` passed both forge legs; after four scheduled nightly runs
   failed following #66 on stale target copies, issue #96 refreshed the canary
-  targets and added the drift preflight and failure tracking, and the latest
-  verified manual run link is recorded on issue #96. The canary tests in
-  `canary/` cover skip, bad forge, GitHub/ADO mock success and failure cleanup,
-  PAT-expiry exit code 3, org-rules success redaction by the org-only rule and
-  bad-pin loud warning, target copy drift preflight (stale/missing files and
-  allowed CRLF/header variations), summary file exit paths, simulated failure,
-  the failure reporter mock HTTP tests (create/update/reopen/green close/no-op/
-  pagination/PR skip/sanitize/auth failure), workflow structure and Python
-  syntax without network access.
+  targets and added the drift preflight and failure tracking. Issue #101 adds
+  the canonical `canary/fixtures/` tree and target `canary-fixtures/` mirror
+  preflight, the present-log `<br>`/Origin, same-PR second-commit and
+  missing-log live scenarios, multi-PR/branch cleanup and the pinned binary
+  freshness preflight; the orchestrator records the latest verified manual run
+  link on issue #101 after refreshing the targets and verifying the live run
+  (earlier run links on issue #96). The canary tests in `canary/` cover
+  skip, bad forge, GitHub/ADO mock success and failure cleanup, PAT-expiry exit
+  code 3, org-rules success redaction by the org-only rule and bad-pin loud
+  warning, target copy and `canary-fixtures/` mirror drift preflight
+  (stale/missing files and allowed CRLF/header variations), pinned binary
+  freshness preflight (matching metadata, revision mismatch, dirty
+  `vcs.modified=true`, missing build metadata, module mismatch, missing
+  binary, unreadable non-Go binary), the present-log `<br>`/Origin assertions
+  (old comment without `<br>`/Origin fails), same-PR second-commit in-place
+  update/no duplicate comment (duplicate marker or changed comment id fails),
+  missing-log notice/`missing` state assertions (wrong notice/state body
+  fails), multi-PR/branch cleanup after mid-scenario failure, canonical
+  fixture validation/rendering (`canary/fixtures_test.go`), summary file exit
+  paths, simulated failure, the failure reporter mock HTTP tests
+  (create/update/reopen/green close/no-op/pagination/PR skip/sanitize/auth
+  failure), workflow structure and Python syntax without network access.

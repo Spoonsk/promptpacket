@@ -63,6 +63,44 @@ SUMMARY_MAX_LENGTH = 400
 SIMULATED_FAILURE_MESSAGE = "canary: FAIL: simulated canary failure (manual dispatch input)"
 UPSTREAM_HEADER_PREFIX = "# Upstream source: promptpacket examples/"
 
+# Canonical synthetic fixture tree (issue #101): documented in
+# canary/fixtures/README.md and mirrored unchanged under the same relative paths
+# in each target repository's canary-fixtures/ directory.
+FIXTURES_UPSTREAM_DIR = "canary/fixtures"
+FIXTURES_TARGET_DIR = "canary-fixtures"
+FIXTURE_NOTES_PRESENT = "notes/pr-present.json"
+FIXTURE_NOTES_SECOND_COMMIT = "notes/second-commit.json"
+
+# Synthetic markers carried by the canonical note fixtures. The live present-log
+# scenario loads the fixture files and asserts these markers plus the rendered
+# <br> line breaks and conditional Origin column.
+FIXTURE_HUMAN_LINE_ONE = "CANARY-FIXTURE-MULTILINE-HUMAN-LINE-1"
+FIXTURE_HUMAN_LINE_TWO = "CANARY-FIXTURE-MULTILINE-HUMAN-LINE-2"
+FIXTURE_HUMAN_LINE_THREE = "CANARY-FIXTURE-MULTILINE-HUMAN-LINE-3"
+FIXTURE_LITERAL_BR = "CANARY-FIXTURE-LITERAL-BR"
+FIXTURE_ORCHESTRATOR = "CANARY-FIXTURE-ORCHESTRATOR"
+FIXTURE_SECOND_COMMIT = "CANARY-FIXTURE-SECOND-COMMIT"
+FIXTURE_PRESENT_MARKERS = (
+    FIXTURE_HUMAN_LINE_ONE,
+    FIXTURE_HUMAN_LINE_TWO,
+    FIXTURE_HUMAN_LINE_THREE,
+    FIXTURE_ORCHESTRATOR,
+)
+
+# Target copied example pipeline and pinned binary paths per forge. The header
+# line of the copied pipeline records the upstream commit the pinned binary was
+# built from; freshness is checked from Go build metadata (`go version -m`).
+TARGET_PIPELINE_PATHS = {
+    "github": ".github/workflows/promptpacket-pr-comment.yml",
+    "azuredevops": "azure-pipelines/promptpacket-pr-comment.yml",
+}
+PINNED_BINARY_PATHS = {
+    "github": "bin/promptpacket",
+    "azuredevops": "bin/promptpacket.exe",
+}
+BINARY_MODULE_PATH = "github.com/Spoonsk/promptpacket"
+RECORDED_COMMIT_PATTERN = re.compile(r"(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])")
+
 
 class CanaryError(Exception):
     exit_code = 1
@@ -719,8 +757,10 @@ class State:
         self.workdir = workdir
         self.clone_dir = ""
         self.branch = ""
+        self.branches = []
         self.created_commits = []
         self.pr_id = None
+        self.pr_ids = []
         self.auth = target_auth_entries(settings)
         self.org_expected = False
         self.skip_remote_cleanup = False
@@ -835,6 +875,259 @@ def check_target_copy_drift(settings, clone_dir):
         )
 
 
+def fixtures_upstream_root():
+    return Path(__file__).resolve().parents[1] / "canary" / "fixtures"
+
+
+def list_canonical_fixture_files():
+    root = fixtures_upstream_root()
+    if not root.is_dir():
+        raise CanaryError("canary fixture directory is missing from this checkout: " + FIXTURES_UPSTREAM_DIR)
+    files = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames.sort()
+        for name in sorted(filenames):
+            full = Path(dirpath) / name
+            files.append(full.relative_to(root).as_posix())
+    if not files:
+        raise CanaryError("canary fixture directory is empty in this checkout: " + FIXTURES_UPSTREAM_DIR)
+    return sorted(files)
+
+
+def normalize_lf_text(text):
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def load_fixture_entries(relative_path, required_markers=()):
+    """Load a canonical note-container fixture from canary/fixtures/."""
+    path = fixtures_upstream_root() / relative_path
+    upstream = FIXTURES_UPSTREAM_DIR + "/" + relative_path
+    try:
+        with open(path, "rb") as handle:
+            raw = handle.read()
+        text = raw.decode("utf-8")
+    except Exception:
+        raise CanaryError("canary fixture is missing or unreadable: " + upstream)
+    try:
+        data = json.loads(text)
+    except Exception:
+        raise CanaryError("canary fixture is not valid JSON: " + upstream)
+    entries = data.get("entries") if isinstance(data, dict) else None
+    if not isinstance(entries, list) or not entries:
+        raise CanaryError("canary fixture has no entries array: " + upstream)
+    for entry in entries:
+        if not isinstance(entry, dict) or not isinstance(entry.get("prompt"), str):
+            raise CanaryError("canary fixture entry is malformed: " + upstream)
+    prompts = "\n".join(entry["prompt"] for entry in entries)
+    for marker in required_markers:
+        if marker not in prompts:
+            raise CanaryError(
+                "canary fixture %s lacks required synthetic marker %r; refresh canary/fixtures and the target canary-fixtures/ mirror together"
+                % (upstream, marker)
+            )
+    return entries
+
+
+def runtime_note_entries(entries, now=None):
+    """Copy fixture entries with runtime-relative timestamps (never a time bomb)."""
+    recent = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime((now if now is not None else time.time()) - 3600))
+    result = []
+    for entry in entries:
+        copy = json.loads(json.dumps(entry))
+        copy["timestamp"] = recent
+        result.append(copy)
+    return result
+
+
+def check_target_fixtures_drift(settings, clone_dir):
+    """Fail loudly when the target's canary-fixtures/ mirror is missing or stale."""
+    repository_root = Path(__file__).resolve().parents[1]
+    problems = []
+    for relative in list_canonical_fixture_files():
+        upstream_path = repository_root / FIXTURES_UPSTREAM_DIR / relative
+        try:
+            with open(upstream_path, "rb") as handle:
+                upstream_text = handle.read().decode("utf-8")
+        except Exception:
+            raise CanaryError("canary upstream fixture file is missing or unreadable from this checkout: " + FIXTURES_UPSTREAM_DIR + "/" + relative)
+        expected = normalize_lf_text(upstream_text)
+        target_relative = FIXTURES_TARGET_DIR + "/" + relative
+        target_path = Path(clone_dir) / FIXTURES_TARGET_DIR / relative
+        if not target_path.is_file():
+            problems.append("%s (canary fixture: %s/%s) is missing" % (target_relative, FIXTURES_UPSTREAM_DIR, relative))
+            continue
+        try:
+            with open(target_path, "rb") as handle:
+                actual_text = handle.read().decode("utf-8")
+        except Exception:
+            problems.append("%s (canary fixture: %s/%s) is unreadable" % (target_relative, FIXTURES_UPSTREAM_DIR, relative))
+            continue
+        if normalize_lf_text(actual_text) != expected:
+            problems.append("%s (canary fixture: %s/%s) differs from the upstream canary fixture" % (target_relative, FIXTURES_UPSTREAM_DIR, relative))
+    if problems:
+        raise CanaryError(
+            "STALE CANARY TARGET: %s canary target repository %s has out-of-date canary fixtures: %s. "
+            "Refresh the canary target copies and the canary-fixtures/ mirror (and pinned binaries) per docs/canary.md (Refreshing the canary target copies section) and re-run."
+            % (settings.forge, target_repository_label(settings), "; ".join(problems))
+        )
+
+
+def parse_recorded_upstream_commit(text):
+    """Extract the 40-hex upstream commit recorded on the copied pipeline header line."""
+    for line in (text or "").splitlines():
+        stripped = line.strip()
+        if not stripped.startswith(UPSTREAM_HEADER_PREFIX):
+            continue
+        match = RECORDED_COMMIT_PATTERN.search(stripped)
+        return match.group(0) if match else ""
+    return ""
+
+
+def parse_go_build_info(output):
+    """Parse `go version -m` output into path/mod/vcs metadata (never raises)."""
+    info = {
+        "path": "",
+        "mod": "",
+        "module_version": "",
+        "vcs": "",
+        "vcs_revision": "",
+        "vcs_modified": "",
+    }
+    for raw_line in (output or "").splitlines():
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        cols = stripped.split("\t")
+        if len(cols) < 2:
+            continue
+        key = cols[0].strip()
+        if key == "path":
+            info["path"] = cols[1].strip()
+        elif key == "mod":
+            info["mod"] = cols[1].strip()
+            if len(cols) >= 3:
+                info["module_version"] = cols[2].strip()
+        elif key == "build":
+            kv = cols[1].strip()
+            if kv.startswith("vcs.revision="):
+                info["vcs_revision"] = kv.split("=", 1)[1].strip()
+            elif kv.startswith("vcs.modified="):
+                info["vcs_modified"] = kv.split("=", 1)[1].strip()
+            elif kv.startswith("vcs="):
+                info["vcs"] = kv.split("=", 1)[1].strip()
+    return info
+
+
+def binary_module_matches(info):
+    mod = info.get("mod", "")
+    path = info.get("path", "")
+    for candidate in (mod, path):
+        if candidate == BINARY_MODULE_PATH or candidate.startswith(BINARY_MODULE_PATH + "/"):
+            return True
+    return False
+
+
+def resolve_go_binary():
+    candidate = env_str("PROMPTPACKET_CANARY_GO_BIN") or "go"
+    if os.path.dirname(candidate):
+        path = os.path.abspath(candidate)
+        if os.path.isfile(path):
+            return path
+        return None
+    return shutil.which(candidate)
+
+
+def check_pinned_binary_freshness(settings, clone_dir):
+    """Fail loudly when the target's pinned binary build metadata is stale.
+
+    Reads Go build metadata (`go version -m`) from the pinned target binary and
+    requires `vcs.revision` to match the 40-hex upstream commit recorded in the
+    target's copied example pipeline header line and `vcs.modified=false`.
+    """
+    forge = settings.forge
+    target = target_repository_label(settings)
+    pipeline_rel = TARGET_PIPELINE_PATHS[forge]
+    binary_rel = PINNED_BINARY_PATHS[forge]
+    refresh = "Refresh the target copies, recorded upstream commit header and pinned binary together per docs/canary.md (Refreshing the canary target copies section) and re-run."
+
+    pipeline_text = read_text_file(Path(clone_dir) / pipeline_rel)
+    if pipeline_text is None:
+        raise CanaryError(
+            "STALE CANARY TARGET: %s canary target repository %s cannot verify pinned binary %s: the copied example pipeline %s is missing or unreadable. %s"
+            % (forge, target, binary_rel, pipeline_rel, refresh)
+        )
+    recorded = parse_recorded_upstream_commit(pipeline_text)
+    if not recorded:
+        raise CanaryError(
+            "STALE CANARY TARGET: %s canary target repository %s cannot verify pinned binary %s: the copied example pipeline %s does not record a 40-hex upstream commit on its %r header line. Record the full 40-hex upstream commit in the header (%s ...: <40-hex commit>) and refresh the pinned binary together. %s"
+            % (forge, target, binary_rel, pipeline_rel, UPSTREAM_HEADER_PREFIX.strip(), UPSTREAM_HEADER_PREFIX.strip(), refresh)
+        )
+
+    binary_path = Path(clone_dir) / binary_rel
+    if not binary_path.is_file():
+        raise CanaryError(
+            "STALE CANARY TARGET: %s canary target repository %s has a missing pinned binary at %s (recorded upstream commit %s in %s). %s"
+            % (forge, target, binary_rel, recorded, pipeline_rel, refresh)
+        )
+
+    go_bin = resolve_go_binary()
+    if not go_bin:
+        raise CanaryError(
+            "STALE CANARY TARGET: %s canary target repository %s cannot verify pinned binary %s (recorded upstream commit %s): the Go toolchain is unavailable to run 'go version -m' (setup-go provides Go in the Canary workflow; set PROMPTPACKET_CANARY_GO_BIN locally if Go is not on PATH)."
+            % (forge, target, binary_rel, recorded)
+        )
+    try:
+        proc = subprocess.run(
+            [go_bin, "version", "-m", str(binary_path)],
+            env=git_env(None),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+    except OSError:
+        raise CanaryError(
+            "STALE CANARY TARGET: %s canary target repository %s cannot verify pinned binary %s (recorded upstream commit %s): could not run go version -m. Provide a working Go toolchain (setup-go in the Canary workflow; set PROMPTPACKET_CANARY_GO_BIN locally) and re-run."
+            % (forge, target, binary_rel, recorded)
+        )
+    if proc.returncode != 0:
+        detail = sanitize(proc.stderr.decode("utf-8", "replace")).strip()[:300]
+        raise CanaryError(
+            "STALE CANARY TARGET: %s canary target repository %s could not read build metadata for pinned binary %s (recorded upstream commit %s): go version -m failed (exit %d)%s. %s"
+            % (forge, target, binary_rel, recorded, proc.returncode, (": " + detail) if detail else "", refresh)
+        )
+    info = parse_go_build_info(proc.stdout.decode("utf-8", "replace"))
+    if not info["path"] and not info["mod"]:
+        raise CanaryError(
+            "STALE CANARY TARGET: %s canary target repository %s pinned binary %s has no Go module/build metadata (recorded upstream commit %s); it is not a verifiable promptpacket build. rebuild it with VCS build info at the recorded commit. %s"
+            % (forge, target, binary_rel, recorded, refresh)
+        )
+    if not binary_module_matches(info):
+        raise CanaryError(
+            "STALE CANARY TARGET: %s canary target repository %s pinned binary %s is not a %s build (module path %r, package path %r; recorded upstream commit %s). Provision a pinned promptpacket binary built from this module. %s"
+            % (forge, target, binary_rel, BINARY_MODULE_PATH, info["mod"], info["path"], recorded, refresh)
+        )
+    if not info["vcs_revision"]:
+        raise CanaryError(
+            "STALE CANARY TARGET: %s canary target repository %s pinned binary %s has no embedded VCS revision (vcs.revision missing; recorded upstream commit %s). Rebuild the pinned binary from a clean checkout at the recorded upstream commit (build VCS metadata is required; do not use -buildvcs=false). %s"
+            % (forge, target, binary_rel, recorded, refresh)
+        )
+    if info["vcs_modified"] == "":
+        raise CanaryError(
+            "STALE CANARY TARGET: %s canary target repository %s pinned binary %s has no embedded vcs.modified build metadata (recorded upstream commit %s). Rebuild the pinned binary from a clean checkout at the recorded upstream commit. %s"
+            % (forge, target, binary_rel, recorded, refresh)
+        )
+    if info["vcs_modified"].lower() != "false":
+        raise CanaryError(
+            "STALE CANARY TARGET: %s canary target repository %s pinned binary %s was built from a modified working tree (vcs.modified=%s; recorded upstream commit %s). Rebuild the pinned binary from a clean checkout at the recorded upstream commit and refresh it with the target copies. %s"
+            % (forge, target, binary_rel, info["vcs_modified"], recorded, refresh)
+        )
+    if info["vcs_revision"] != recorded:
+        raise CanaryError(
+            "STALE CANARY TARGET: %s canary target repository %s pinned binary %s has embedded VCS revision %s but the copied example pipeline %s records upstream commit %s. Refresh the pinned binary and recorded commit header together per docs/canary.md (Refreshing the canary target copies section) and re-run."
+            % (forge, target, binary_rel, info["vcs_revision"], pipeline_rel, recorded)
+        )
+
+
 def remote_ref_exists(settings, clone_dir, auth, ref):
     proc = run_git(["ls-remote", "--exit-code", "origin", ref], cwd=clone_dir, auth_entries=auth, check=False)
     if proc.returncode == 0:
@@ -909,6 +1202,20 @@ def stage_and_commit(clone_dir, auth, files_to_add, message):
     return sha
 
 
+def begin_branch(state):
+    """Start a fresh throwaway branch from the base branch for one PR scenario."""
+    branch = make_branch_name(state.settings.forge)
+    run_git(
+        ["checkout", "-q", "-B", branch, state.settings.base_branch],
+        cwd=state.clone_dir,
+        auth_entries=state.auth,
+    )
+    state.branch = branch
+    if branch not in state.branches:
+        state.branches.append(branch)
+    return branch
+
+
 def write_promptpacket_config_preserving(root, org, bad_commit=None):
     path = os.path.join(root, ".promptpacket.json")
     data = {}
@@ -956,6 +1263,7 @@ def scenario_org(state, org):
     clone_dir = state.clone_dir
     org_auth = org_auth_entries(org.source, org.token)
 
+    begin_branch(state)
     write_promptpacket_config_preserving(clone_dir, org)
     code, stdout, stderr = run_init_in_clone(settings, clone_dir, org_auth)
     combined = stdout + "\n" + stderr
@@ -1003,7 +1311,8 @@ def scenario_org(state, org):
     state.org_expected = True
     push_branch_and_notes(state)
     create_pr(state)
-    poll_for_comment(state)
+    poll_for_comment(state, None, label="the promptpacket PR comment marker")
+    emit("canary: org-rules PR comment scenario passed")
 
 
 def run_bad_pin_scenario(state, org):
@@ -1029,30 +1338,92 @@ def run_bad_pin_scenario(state, org):
             raise CanaryError("bad-pin scenario installed an org rules cache entry despite the stale pin")
 
 
-def scenario_basic(state):
+def attach_fixture_note(state, sha, entries, note_name):
+    note_file = os.path.join(state.workdir, note_name)
+    write_file(note_file, encode_note(entries))
+    run_git(["notes", "--ref", GIT_NOTE_REF, "add", "-F", note_file, sha], cwd=state.clone_dir, auth_entries=state.auth)
+
+
+def scenario_present_log(state):
+    """Present-log PR with canonical multi-line + orchestrator fixtures, then
+    an in-place second-commit update on the same PR (no duplicate comment)."""
     auth = state.auth
     clone_dir = state.clone_dir
+    begin_branch(state)
     write_file(
         os.path.join(clone_dir, "canary-fixture.txt"),
         "Synthetic fake canary fixture for promptpacket integration testing (never real data).\n",
     )
-    sha = stage_and_commit(
+    first_sha = stage_and_commit(
         clone_dir,
         auth,
         ["canary-fixture.txt"],
-        "Synthetic canary fixture commit",
+        "Synthetic canary present-log fixture commit",
     )
-    state.created_commits.append(sha)
-    prompt = (
-        "Synthetic fake canary prompt: confirm the review table renders [REDACTED:api-key] "
-        "for the synthetic fixture (never real data)."
-    )
-    note_file = os.path.join(state.workdir, "canary-note.json")
-    write_file(note_file, encode_note([synthetic_entry(prompt)]))
-    run_git(["notes", "--ref", GIT_NOTE_REF, "add", "-F", note_file, sha], cwd=clone_dir, auth_entries=auth)
+    state.created_commits.append(first_sha)
+    present_entries = load_fixture_entries(FIXTURE_NOTES_PRESENT, FIXTURE_PRESENT_MARKERS)
+    attach_fixture_note(state, first_sha, runtime_note_entries(present_entries), "canary-note-present.json")
     push_branch_and_notes(state)
     create_pr(state)
-    poll_for_comment(state)
+    first_comment = poll_for_comment(
+        state, present_first_validator, label="the promptpacket PR comment marker"
+    )
+    emit("canary: present-log PR comment shows the table, <br> line breaks and the Origin column")
+
+    write_file(
+        os.path.join(clone_dir, "canary-fixture-2.txt"),
+        "Synthetic fake canary second-commit fixture for promptpacket integration testing (never real data).\n",
+    )
+    second_sha = stage_and_commit(
+        clone_dir,
+        auth,
+        ["canary-fixture-2.txt"],
+        "Synthetic canary second-commit fixture commit",
+    )
+    state.created_commits.append(second_sha)
+    second_entries = load_fixture_entries(FIXTURE_NOTES_SECOND_COMMIT, (FIXTURE_SECOND_COMMIT,))
+    attach_fixture_note(state, second_sha, runtime_note_entries(second_entries), "canary-note-second-commit.json")
+    push_branch_and_notes(state)
+    updated_comment = poll_for_comment(
+        state, second_commit_validator, label="the updated promptpacket PR comment marker content"
+    )
+    if updated_comment["id"] != first_comment["id"]:
+        raise CanaryError(
+            "PR comment assertion failed: the second-commit update changed the marker comment identity "
+            "(first %r, now %r); expected the same comment updated in place with no duplicate"
+            % (first_comment["id"], updated_comment["id"])
+        )
+    emit("canary: second-commit update reused the same PR comment in place with both entries")
+
+
+def scenario_missing_log(state):
+    """Second throwaway branch/PR with a synthetic commit and no prompt note."""
+    auth = state.auth
+    clone_dir = state.clone_dir
+    begin_branch(state)
+    write_file(
+        os.path.join(clone_dir, "canary-missing-fixture.txt"),
+        "Synthetic fake canary missing-log fixture (never real data).\n",
+    )
+    sha = stage_and_commit(
+        clone_dir,
+        auth,
+        ["canary-missing-fixture.txt"],
+        "Synthetic canary missing-log fixture commit (no prompt note)",
+    )
+    state.created_commits.append(sha)
+    push_branch_only(state)
+    create_pr(state)
+    poll_for_comment(state, missing_log_validator, label="the promptpacket PR comment marker")
+    emit("canary: missing-log PR comment shows the explicit No prompt log attached notice and missing state")
+
+
+def push_branch_only(state):
+    run_git(
+        ["push", "-q", "origin", "refs/heads/%s:refs/heads/%s" % (state.branch, state.branch)],
+        cwd=state.clone_dir,
+        auth_entries=state.auth,
+    )
 
 
 def push_branch_and_notes(state):
@@ -1089,6 +1460,7 @@ def create_pr(state):
         if not isinstance(number, int):
             raise CanaryError("GitHub API did not return a pull request number")
         state.pr_id = number
+        state.pr_ids.append(number)
         return
     payload = {
         "sourceRefName": "refs/heads/" + state.branch,
@@ -1108,6 +1480,7 @@ def create_pr(state):
     if not isinstance(number, int):
         raise CanaryError("Azure DevOps API did not return a pull request id")
     state.pr_id = number
+    state.pr_ids.append(number)
 
 
 def github_marker_comments(settings, pr_number):
@@ -1126,7 +1499,7 @@ def github_marker_comments(settings, pr_number):
     for comment in comments:
         body = (comment or {}).get("body") or ""
         if MARKER in body:
-            matches.append(body)
+            matches.append({"id": (comment or {}).get("id"), "body": body})
     return matches
 
 
@@ -1148,13 +1521,101 @@ def ado_marker_comments(settings, pr_id):
     for thread in threads:
         if (thread or {}).get("isDeleted"):
             continue
+        thread_id = (thread or {}).get("id")
         for comment in (thread or {}).get("comments") or []:
             if (comment or {}).get("isDeleted"):
                 continue
             content = (comment or {}).get("content") or ""
             if MARKER in content:
-                matches.append(content)
+                comment_id = (comment or {}).get("id")
+                matches.append({
+                    "id": "thread-%s/comment-%s" % (thread_id, comment_id),
+                    "body": content,
+                })
     return matches
+
+
+def _require_comment_content(body, required, unwanted=(), label="PR comment assertion failed"):
+    for want in required:
+        if want not in body:
+            raise CanaryError("%s: missing required content %r" % (label, want))
+    for bad in unwanted:
+        if bad in body:
+            raise CanaryError("%s: contains unwanted content %r" % (label, bad))
+
+
+def present_comment_structure_required():
+    return [
+        MARKER,
+        "# promptpacket review table",
+        "Log state: **present**",
+        "| Conversation (short) | Origin | Prompt (redacted, quoted data) | Model |",
+        "| opencode/ses_canary1 | human |",
+        "| opencode/ses_canary2 | orchestrator |",
+        FIXTURE_HUMAN_LINE_ONE + " synthetic fake line one (never real data)<br>" + FIXTURE_HUMAN_LINE_TWO,
+        "literal &lt;br&gt; tag marker " + FIXTURE_LITERAL_BR,
+        FIXTURE_LITERAL_BR + " (never real data)<br>" + FIXTURE_HUMAN_LINE_THREE,
+        FIXTURE_ORCHESTRATOR,
+        MODEL_LABEL,
+    ]
+
+
+def present_comment_structure_unwanted():
+    return (
+        "literal <br>",
+        "line one (never real data)\n" + FIXTURE_HUMAN_LINE_TWO,
+        "Acceptance criteria",
+        "## Findings",
+        "## Verdict",
+        "No verdict",
+    )
+
+
+def verify_present_comment_structure(body):
+    _require_comment_content(
+        body,
+        present_comment_structure_required(),
+        present_comment_structure_unwanted(),
+    )
+
+
+def present_first_validator(body):
+    """First-commit present-log comment: multi-line <br> + Origin column + both entries."""
+    verify_present_comment_structure(body)
+    _require_comment_content(body, ["2 entries across 2 conversation(s)"])
+    return True
+
+
+def verify_present_full_comment(body):
+    verify_present_comment_structure(body)
+    _require_comment_content(
+        body,
+        ["3 entries across 2 conversation(s)", FIXTURE_SECOND_COMMIT],
+    )
+    return True
+
+
+def second_commit_validator(body):
+    """Poll until the updated comment shows both commits, or fail hard if invalid."""
+    verify_present_comment_structure(body)
+    if FIXTURE_SECOND_COMMIT in body and "3 entries across 2 conversation(s)" in body:
+        return verify_present_full_comment(body)
+    return False
+
+
+def missing_log_validator(body):
+    """Missing-log PR comment: explicit notice + missing state, no present markers."""
+    _require_comment_content(
+        body,
+        [
+            MARKER,
+            "# promptpacket review table",
+            "Log state: **missing**",
+            "**No prompt log attached**",
+        ],
+        tuple(FIXTURE_PRESENT_MARKERS) + (FIXTURE_SECOND_COMMIT,),
+    )
+    return True
 
 
 def verify_pr_comment(body, org_expected):
@@ -1182,7 +1643,7 @@ def verify_pr_comment(body, org_expected):
         raise CanaryError("PR comment assertion failed: unredacted synthetic org token marker present")
 
 
-def poll_for_comment(state):
+def poll_for_comment(state, validator=None, label="the promptpacket PR comment marker"):
     settings = state.settings
     deadline = time.monotonic() + settings.poll_timeout
     while True:
@@ -1196,10 +1657,14 @@ def poll_for_comment(state):
                 % len(matches)
             )
         if len(matches) == 1:
-            verify_pr_comment(matches[0], state.org_expected)
-            return
+            body = matches[0]["body"]
+            if validator is None:
+                verify_pr_comment(body, state.org_expected)
+                return matches[0]
+            if validator(body):
+                return matches[0]
         if time.monotonic() >= deadline:
-            raise CanaryError("timed out waiting for the promptpacket PR comment marker")
+            raise CanaryError("timed out waiting for " + label)
         time.sleep(settings.poll_interval)
 
 
@@ -1216,15 +1681,19 @@ def cleanup(state):
         for err in errors:
             emit_err("canary: cleanup warning: " + sanitize(err))
         return errors
-    if state.pr_id is not None:
+    pr_ids = []
+    for pr_id in list(state.pr_ids) + ([state.pr_id] if state.pr_id is not None else []):
+        if pr_id is not None and pr_id not in pr_ids:
+            pr_ids.append(pr_id)
+    for pr_id in pr_ids:
         try:
             if settings.forge == "github":
-                http_json(settings, "PATCH", "%s/pulls/%d" % (github_repo_api(settings), state.pr_id), {"state": "closed"})
+                http_json(settings, "PATCH", "%s/pulls/%d" % (github_repo_api(settings), pr_id), {"state": "closed"})
             else:
                 http_json(
                     settings,
                     "PATCH",
-                    "%s/pullRequests/%d?api-version=7.1" % (ado_repo_api(settings), state.pr_id),
+                    "%s/pullRequests/%d?api-version=7.1" % (ado_repo_api(settings), pr_id),
                     {"status": "abandoned"},
                 )
         except Exception as exc:
@@ -1283,11 +1752,15 @@ def cleanup(state):
                         errors.append("updating remote notes ref during cleanup")
         except Exception as exc:
             errors.append("cleaning notes ref: " + sanitize(str(exc)))
-        if state.branch:
+        branches = []
+        for branch in list(state.branches) + ([state.branch] if state.branch else []):
+            if branch and branch not in branches:
+                branches.append(branch)
+        for branch in branches:
             try:
-                if remote_ref_exists(settings, clone_dir, auth, "refs/heads/" + state.branch):
+                if remote_ref_exists(settings, clone_dir, auth, "refs/heads/" + branch):
                     deleted = run_git(
-                        ["push", "-q", "origin", ":refs/heads/" + state.branch],
+                        ["push", "-q", "origin", ":refs/heads/" + branch],
                         cwd=clone_dir,
                         auth_entries=auth,
                         check=False,
@@ -1333,15 +1806,16 @@ def run_canary(settings):
         clone_target(settings, workdir, clone_dir, state.auth)
         try:
             check_target_copy_drift(settings, clone_dir)
+            check_target_fixtures_drift(settings, clone_dir)
+            check_pinned_binary_freshness(settings, clone_dir)
         except CanaryError:
             state.skip_remote_cleanup = True
             raise
         fetch_remote_notes(settings, clone_dir, state.auth)
-        state.branch = make_branch_name(settings.forge)
-        run_git(["checkout", "-q", "-b", state.branch], cwd=clone_dir, auth_entries=state.auth)
+        scenario_present_log(state)
+        scenario_missing_log(state)
         if org is None:
             emit("canary: org-rules sub-scenario SKIPPED: " + org_skip_reason)
-            scenario_basic(state)
         else:
             scenario_org(state, org)
     finally:
