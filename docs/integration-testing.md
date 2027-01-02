@@ -12,7 +12,7 @@ canary variables, credentials and cleanup behaviour. Recorded in
 | 1. Fixture prompts + golden outputs | Synthetic capture fixture entries (fake sessions, fake passwords, connection strings) through schema validation, redaction, canonical note-container encoding and git-notes attachment, compared byte-for-byte with checked-in golden files. | `go test ./...` on Linux and Windows (`.github/workflows/ci.yml`) | **Yes** (including fork PRs) |
 | 2. Ephemeral git repos | Real local temp git repos: init wiring, commits with fixture prompts, amend, rebase, local squash, merge squash and fresh-clone notes fetch. No forge involved. | `go test ./...` on Linux and Windows | **Yes** (including fork PRs) |
 | 3. Stubbed forge API | PR-comment helpers against local HTTP stub servers: exact payload/upsert behaviour, marker matching, pagination and missing/empty-log notices. Never touches GitHub or Azure DevOps. | `go test ./...` on Linux and Windows | **Yes** (including fork PRs) |
-| 4. One live canary | Real throwaway branch + fixture note + PR + comment assertion + cleanup against a dedicated GitHub canary repo and an Azure DevOps test project, plus a private org-rules canary repo. | `.github/workflows/canary.yml` — nightly schedule + manual dispatch only | **No** (not a required PR check; same-repo runs only) |
+| 4. One live canary | Real throwaway branch + fixture note + PR + comment assertion + cleanup against a dedicated GitHub canary repo and an Azure DevOps test project, plus a private org-rules canary repo; plus the offline CLI feature canary matrix (`cli-feature-canary`, built binary + synthetic fixtures + local bare remotes). | `.github/workflows/canary.yml` — nightly schedule + manual dispatch only | **No** (not a required PR check; same-repo runs only) |
 
 The four layers are complementary, not redundant: layer 1 catches redaction and
 encoding drift, layers 2–3 can run deterministically on every PR and fork with
@@ -150,6 +150,31 @@ the built binary for `<br>`/Origin/second-commit/long reasoning tail, rules and
 corpus pass/fail fixtures, capture seed builder and adversarial mirror). Those
 tests run in the normal PR gate (`go test ./...`) and never touch the network.
 
+**Layer 4 CLI feature canary matrix (issue #102):** the same live-canary
+workflow also runs the offline **CLI feature canary matrix**
+([`canary/cli_matrix.py`](../canary/cli_matrix.py), workflow job
+`cli-feature-canary`, documented in [canary.md](canary.md#cli-feature-canary-matrix-issue-102)).
+It drives the built `dist/promptpacket` binary against the synthetic fixture
+tree ([`canary/fixtures/`](../canary/fixtures/README.md)) with throwaway local
+git repositories and local bare remotes inside one temporary directory (no
+network, no repository secrets/variables), covering capture providers and
+malformed-fixture safe failure, orchestrator capture default-off/opt-in, hook
+note attach, push dry-run/rejected push no-write, publish preview and
+two-author non-force reconciliation/status, embedded skill install/doctor/config
+/org-policy precedence/uninstall preservation, rules/corpus exits, review-table
+list/table and reasoning-tail display limits, deterministic `history`, and the
+adversarial fixture staying inert data. It writes a sanitized bounded
+single-line summary on every exit path via the same `PROMPTPACKET_CANARY_SUMMARY_FILE`
+job-output contract, fails cleanly on the manual `simulate_failure` input, and
+its result joins `github-canary`/`azure-devops-canary` in the single automated
+failure-tracker issue (green run comments/closes; skipped/cancelled no-op;
+cleanup runs in a `finally` block and cleanup failure fails the run). It is not
+a required PR check; PR-gate layers 1–3 are unchanged, and no credential or
+network boundary changed. Its matrix tests live in
+[`canary/cli_matrix_test.go`](../canary/cli_matrix_test.go) and
+`canary/canary_test.go` (mock reporter/workflow checks) and run offline in
+`go test ./...`.
+
 Before any target branch push, notes mutation or PR creation, the canary runs a
 stale-target drift preflight comparing the target repository copies of the
 example pipeline/helper against this repository's `examples/` files (allowing
@@ -165,13 +190,14 @@ and `vcs.modified=false`; stale/dirty/missing binaries or unreadable metadata
 fail loudly as `STALE CANARY TARGET` before any branch/PR/note mutation). The
 runner needs the Go toolchain (`setup-go` provides it; local runs use
 `PROMPTPACKET_CANARY_GO_BIN`/PATH). Scheduled/manual canary failures are also
-never silent: a reporter job after both canary jobs opens or updates a single
-automated tracker issue with value-free diagnostics, the failing run link and
-recovery steps, and the next fully green run comments on and closes it (manual
-`simulate_failure` dispatch input for verification). See [canary.md](canary.md)
-for the canonical fixtures/target mirror, pinned binary freshness, target
+never silent: a reporter job after all three canary jobs opens or updates a
+single automated tracker issue with value-free diagnostics, the failing run
+link and recovery steps, and the next fully green run comments on and closes it
+(manual `simulate_failure` dispatch input for verification, including the CLI
+feature matrix job). See [canary.md](canary.md) for the canonical
+fixtures/target mirror, pinned binary freshness, CLI feature matrix, target
 refresh procedure, failure tracking issue contract and current live status
-(issue #101 records the latest verified manual run link).
+(issue #101 and issue #102 record the latest verified manual run links).
 
 ## PR gate vs live canary gating
 
@@ -218,9 +244,12 @@ locally, those tests skip and the unit tests still run).
   same-repo guard (`github.repository == 'Spoonsk/promptpacket'`), read-only
   main-repository permissions (`contents: read`), a single-run concurrency
   group and step timeouts. It reads maintainer secrets/variables via env only
-  (never in `if:` expressions); without them the script skips cleanly with exit
-  0. The target-repo credential is a dedicated canary token, never the main
-  repository's `GITHUB_TOKEN`.
+  (never in `if:` expressions); without them the forge canaries skip cleanly
+  with exit 0. The target-repo credential is a dedicated canary token, never
+  the main repository's `GITHUB_TOKEN`. The CLI feature matrix job
+  (`cli-feature-canary`) uses no repository secrets/variables at all (built
+  binary + synthetic fixtures + local bare remotes only) and shares the same
+  summary/tracker contract.
 
 Detailed canary documentation — environment variables, PAT scopes, running
 locally against your own org, cleanup, the private org-rules canary repo,

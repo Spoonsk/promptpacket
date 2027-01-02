@@ -2,21 +2,24 @@
 """Surface live canary failures in a single automated GitHub tracker issue.
 
 Python 3 standard library only. Runs in the canary workflow's reporter job after
-both canary jobs finish (``always()``) and talks to the GitHub REST API with the
+all canary jobs finish (``always()``) and talks to the GitHub REST API with the
 workflow's built-in ``GITHUB_TOKEN``. It never prints or posts the token and
 only ever writes value-free diagnostics (the per-job summary comes from
-``canary/canary.py``, already redacted and bounded).
+``canary/canary.py`` or ``canary/cli_matrix.py``, already redacted and
+bounded).
 
 Environment:
-  GITHUB_TOKEN               token with issues: write (never printed)
-  GITHUB_REPOSITORY          owner/repo of the main repository
-  GITHUB_API_URL             API base URL (default https://api.github.com)
-  GITHUB_RUN_URL             failing/green workflow run link (falls back to
-                             GITHUB_SERVER_URL/GITHUB_REPOSITORY/GITHUB_RUN_ID)
-  GITHUB_CANARY_RESULT       needs.github-canary.result
-  GITHUB_CANARY_SUMMARY      needs.github-canary.outputs.summary
-  AZURE_DEVOPS_CANARY_RESULT needs.azure-devops-canary.result
-  AZURE_DEVOPS_CANARY_SUMMARY needs.azure-devops-canary.outputs.summary
+  GITHUB_TOKEN                       token with issues: write (never printed)
+  GITHUB_REPOSITORY                  owner/repo of the main repository
+  GITHUB_API_URL                     API base URL (default https://api.github.com)
+  GITHUB_RUN_URL                     failing/green workflow run link (falls back to
+                                     GITHUB_SERVER_URL/GITHUB_REPOSITORY/GITHUB_RUN_ID)
+  GITHUB_CANARY_RESULT               needs.github-canary.result
+  GITHUB_CANARY_SUMMARY              needs.github-canary.outputs.summary
+  AZURE_DEVOPS_CANARY_RESULT         needs.azure-devops-canary.result
+  AZURE_DEVOPS_CANARY_SUMMARY        needs.azure-devops-canary.outputs.summary
+  GITHUB_CLI_FEATURE_CANARY_RESULT   needs.cli-feature-canary.result
+  GITHUB_CLI_FEATURE_CANARY_SUMMARY  needs.cli-feature-canary.outputs.summary
 """
 
 import base64
@@ -39,6 +42,12 @@ JOB_SPECS = (
         "AZURE_DEVOPS_CANARY_SUMMARY",
         "azure-devops-canary",
         "Azure DevOps canary",
+    ),
+    (
+        "GITHUB_CLI_FEATURE_CANARY_RESULT",
+        "GITHUB_CLI_FEATURE_CANARY_SUMMARY",
+        "cli-feature-canary",
+        "CLI feature canary",
     ),
 )
 
@@ -129,8 +138,9 @@ def build_failure_body(failing, run_url, token):
             "1. Inspect the failed run log linked above and read the failing step output.",
             "2. If the summary reports `STALE CANARY TARGET`, refresh the canary target repository copies per [docs/canary.md](docs/canary.md) (Refreshing the canary target copies section) and refresh the pinned binaries together.",
             "3. If the summary reports `CREDENTIAL ERROR` (exit code 3), rotate the relevant `PROMPTPACKET_CANARY_*` repository secret or variable and re-run.",
-            "4. Re-run the **Canary** workflow manually (`workflow_dispatch`) or wait for the next scheduled nightly run.",
-            "5. The next fully green canary run comments on this issue and closes it automatically.",
+            "4. If `cli-feature-canary` failed, inspect the value-free scenario line in the run log (no credentials or target repositories are involved; local bare remotes live in the runner temp directory and are removed).",
+            "5. Re-run the **Canary** workflow manually (`workflow_dispatch`) or wait for the next scheduled nightly run.",
+            "6. The next fully green canary run comments on this issue and closes it automatically.",
             "",
             "## Documentation",
             "",
@@ -144,7 +154,7 @@ def build_failure_body(failing, run_url, token):
 def build_recovery_comment(run_url):
     return (
         "The live canary is fully green again on workflow run: %s\n\n"
-        "Both canary jobs succeeded, so this tracker is resolved and closed automatically. "
+        "All three canary jobs succeeded, so this tracker is resolved and closed automatically. "
         "A future failing run reopens or recreates it. See docs/canary.md for details."
     ) % run_url
 
@@ -275,7 +285,7 @@ def main(argv=None):
             print("canary failure tracker: commented on and closed issue %s" % number)
         return 0
 
-    print("canary failure tracker: no-op (canary jobs neither failing nor both successful)")
+    print("canary failure tracker: no-op (canary jobs neither failing nor all successful)")
     return 0
 
 

@@ -2486,16 +2486,18 @@ func (m *reporterMock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func reporterEnv(baseEnv []string, serverURL, token string, results map[string]string) []string {
 	return withEnv(baseEnv, map[string]string{
-		"GITHUB_TOKEN":                token,
-		"GITHUB_REPOSITORY":           "canary/repo",
-		"GITHUB_API_URL":              serverURL,
-		"GITHUB_RUN_ID":               "1234567890",
-		"GITHUB_RUN_URL":              "https://example.invalid/canary/repo/actions/runs/1234567890",
-		"GITHUB_CANARY_RESULT":        results["github"],
-		"GITHUB_CANARY_SUMMARY":       results["githubSummary"],
-		"AZURE_DEVOPS_CANARY_RESULT":  results["ado"],
-		"AZURE_DEVOPS_CANARY_SUMMARY": results["adoSummary"],
-		"PYTHONIOENCODING":            "utf-8",
+		"GITHUB_TOKEN":                      token,
+		"GITHUB_REPOSITORY":                 "canary/repo",
+		"GITHUB_API_URL":                    serverURL,
+		"GITHUB_RUN_ID":                     "1234567890",
+		"GITHUB_RUN_URL":                    "https://example.invalid/canary/repo/actions/runs/1234567890",
+		"GITHUB_CANARY_RESULT":              results["github"],
+		"GITHUB_CANARY_SUMMARY":             results["githubSummary"],
+		"AZURE_DEVOPS_CANARY_RESULT":        results["ado"],
+		"AZURE_DEVOPS_CANARY_SUMMARY":       results["adoSummary"],
+		"GITHUB_CLI_FEATURE_CANARY_RESULT":  results["cli"],
+		"GITHUB_CLI_FEATURE_CANARY_SUMMARY": results["cliSummary"],
+		"PYTHONIOENCODING":                  "utf-8",
 	})
 }
 
@@ -2527,6 +2529,8 @@ func TestCanaryFailureReporterCreatesTrackerIssue(t *testing.T) {
 		"githubSummary": "canary: FAIL: PR comment assertion failed: missing required content 'Log state: **present**'",
 		"ado":           "success",
 		"adoSummary":    "canary: PASS: azuredevops canary completed cleanly",
+		"cli":           "success",
+		"cliSummary":    "cli-feature-canary: PASS: CLI feature matrix completed cleanly (5 scenarios)",
 	}))
 	combined := res.stdout + res.stderr
 	if res.code != 0 {
@@ -2579,6 +2583,8 @@ func TestCanaryFailureReporterUpdatesOpenTracker(t *testing.T) {
 		"githubSummary": "canary: FAIL: second failure summary",
 		"ado":           "failure",
 		"adoSummary":    "canary: FAIL: second azure failure summary",
+		"cli":           "failure",
+		"cliSummary":    "cli-feature-canary: FAIL: hooks-publication: synthetic matrix failure summary",
 	}))
 	if res.code != 0 {
 		t.Fatalf("reporter exit = %d, want 0; output:\n%s", res.code, res.stdout+res.stderr)
@@ -2599,8 +2605,11 @@ func TestCanaryFailureReporterUpdatesOpenTracker(t *testing.T) {
 	containsAll(t, "updated tracker body", body, []string{
 		"`github-canary`",
 		"`azure-devops-canary`",
+		"`cli-feature-canary`",
+		"CLI feature canary",
 		"second failure summary",
 		"second azure failure summary",
+		"synthetic matrix failure summary",
 	})
 	containsNone(t, "updated tracker body", body, []string{token})
 }
@@ -2618,6 +2627,8 @@ func TestCanaryFailureReporterReopensClosedTracker(t *testing.T) {
 		"githubSummary": "canary: FAIL: failed again after recovery",
 		"ado":           "skipped",
 		"adoSummary":    "",
+		"cli":           "success",
+		"cliSummary":    "cli-feature-canary: PASS: CLI feature matrix completed cleanly (5 scenarios)",
 	}))
 	if res.code != 0 {
 		t.Fatalf("reporter exit = %d, want 0; output:\n%s", res.code, res.stdout+res.stderr)
@@ -2655,6 +2666,8 @@ func TestCanaryFailureReporterGreenResolvesOpenTracker(t *testing.T) {
 		"githubSummary": "canary: PASS: github canary completed cleanly",
 		"ado":           "success",
 		"adoSummary":    "canary: PASS: azuredevops canary completed cleanly",
+		"cli":           "success",
+		"cliSummary":    "cli-feature-canary: PASS: CLI feature matrix completed cleanly (5 scenarios)",
 	}))
 	if res.code != 0 {
 		t.Fatalf("reporter exit = %d, want 0; output:\n%s", res.code, res.stdout+res.stderr)
@@ -2698,6 +2711,8 @@ func TestCanaryFailureReporterGreenNoTrackerNoops(t *testing.T) {
 		"githubSummary": "canary: PASS: github canary completed cleanly",
 		"ado":           "success",
 		"adoSummary":    "canary: PASS: azuredevops canary completed cleanly",
+		"cli":           "success",
+		"cliSummary":    "cli-feature-canary: PASS: CLI feature matrix completed cleanly (5 scenarios)",
 	}))
 	if res.code != 0 {
 		t.Fatalf("reporter exit = %d, want 0; output:\n%s", res.code, res.stdout+res.stderr)
@@ -2723,6 +2738,8 @@ func TestCanaryFailureReporterGreenClosedTrackerNoops(t *testing.T) {
 		"githubSummary": "canary: PASS: github canary completed cleanly",
 		"ado":           "success",
 		"adoSummary":    "canary: PASS: azuredevops canary completed cleanly",
+		"cli":           "success",
+		"cliSummary":    "cli-feature-canary: PASS: CLI feature matrix completed cleanly (5 scenarios)",
 	}))
 	if res.code != 0 {
 		t.Fatalf("reporter exit = %d, want 0; output:\n%s", res.code, res.stdout+res.stderr)
@@ -2748,6 +2765,8 @@ func TestCanaryFailureReporterSkippedNoops(t *testing.T) {
 		"githubSummary": "",
 		"ado":           "cancelled",
 		"adoSummary":    "",
+		"cli":           "skipped",
+		"cliSummary":    "",
 	}))
 	if res.code != 0 {
 		t.Fatalf("reporter exit = %d, want 0; output:\n%s", res.code, res.stdout+res.stderr)
@@ -2785,6 +2804,8 @@ func TestCanaryFailureReporterPaginationAndPullRequestSkip(t *testing.T) {
 			"githubSummary": "canary: FAIL: paginated tracker failure",
 			"ado":           "success",
 			"adoSummary":    "canary: PASS: azuredevops canary completed cleanly",
+			"cli":           "success",
+			"cliSummary":    "cli-feature-canary: PASS: CLI feature matrix completed cleanly (5 scenarios)",
 		}))
 		if res.code != 0 {
 			t.Fatalf("reporter exit = %d, want 0; output:\n%s", res.code, res.stdout+res.stderr)
@@ -2815,6 +2836,8 @@ func TestCanaryFailureReporterPaginationAndPullRequestSkip(t *testing.T) {
 			"githubSummary": "canary: FAIL: tracker must skip PR entries",
 			"ado":           "success",
 			"adoSummary":    "canary: PASS: azuredevops canary completed cleanly",
+			"cli":           "success",
+			"cliSummary":    "cli-feature-canary: PASS: CLI feature matrix completed cleanly (5 scenarios)",
 		}))
 		if res.code != 0 {
 			t.Fatalf("reporter exit = %d, want 0; output:\n%s", res.code, res.stdout+res.stderr)
@@ -2845,6 +2868,8 @@ func TestCanaryFailureReporterSummarySanitizedAndBounded(t *testing.T) {
 		"githubSummary": summary,
 		"ado":           "failure",
 		"adoSummary":    "",
+		"cli":           "success",
+		"cliSummary":    "cli-feature-canary: PASS: CLI feature matrix completed cleanly (5 scenarios)",
 	}))
 	combined := res.stdout + res.stderr
 	if res.code != 0 {
@@ -2906,6 +2931,8 @@ func TestCanaryFailureReporterAuthFailureIsGenericAndNonZero(t *testing.T) {
 		"githubSummary": "canary: FAIL: auth failure reporter test",
 		"ado":           "success",
 		"adoSummary":    "canary: PASS: azuredevops canary completed cleanly",
+		"cli":           "success",
+		"cliSummary":    "cli-feature-canary: PASS: CLI feature matrix completed cleanly (5 scenarios)",
 	}))
 	combined := res.stdout + res.stderr
 	if res.code == 0 {
@@ -2950,13 +2977,15 @@ func TestCanaryWorkflowStructure(t *testing.T) {
 		"python3 canary/canary.py",
 		"github-canary:",
 		"azure-devops-canary:",
+		"cli-feature-canary:",
 		"canary-failure-reporter:",
-		"needs: [github-canary, azure-devops-canary]",
+		"needs: [github-canary, azure-devops-canary, cli-feature-canary]",
 		"if: always() && github.repository == 'Spoonsk/promptpacket'",
 		"issues: write",
 		"outputs:",
 		"summary: ${{ steps.run-canary.outputs.summary }}",
 		"id: run-canary",
+		"python3 canary/cli_matrix.py",
 		"simulate_failure:",
 		"default: false",
 		"type: boolean",
@@ -2965,6 +2994,7 @@ func TestCanaryWorkflowStructure(t *testing.T) {
 		"PROMPTPACKET_CANARY_SUMMARY_FILE",
 		"$GITHUB_OUTPUT",
 		"exit \"$canary_exit\"",
+		"exit \"$matrix_exit\"",
 		"python3 canary/report_canary_failure.py",
 		"GITHUB_TOKEN: ${{ github.token }}",
 		"GITHUB_REPOSITORY: ${{ github.repository }}",
@@ -2975,6 +3005,9 @@ func TestCanaryWorkflowStructure(t *testing.T) {
 		"GITHUB_CANARY_SUMMARY: ${{ needs.github-canary.outputs.summary }}",
 		"AZURE_DEVOPS_CANARY_RESULT: ${{ needs.azure-devops-canary.result }}",
 		"AZURE_DEVOPS_CANARY_SUMMARY: ${{ needs.azure-devops-canary.outputs.summary }}",
+		"GITHUB_CLI_FEATURE_CANARY_RESULT: ${{ needs.cli-feature-canary.result }}",
+		"GITHUB_CLI_FEATURE_CANARY_SUMMARY: ${{ needs.cli-feature-canary.outputs.summary }}",
+		"cli-feature-canary-summary.txt",
 		"PROMPTPACKET_BIN: dist/promptpacket",
 		"PROMPTPACKET_CANARY_FORGE: github",
 		"PROMPTPACKET_CANARY_FORGE: azuredevops",
@@ -3003,11 +3036,11 @@ func TestCanaryWorkflowStructure(t *testing.T) {
 		}
 	}
 	// Same-repo guard appears once per job (including the always() reporter).
-	if count := strings.Count(yamlText, "github.repository == 'Spoonsk/promptpacket'"); count != 3 {
-		t.Errorf("same-repo guard count = %d, want 3", count)
+	if count := strings.Count(yamlText, "github.repository == 'Spoonsk/promptpacket'"); count != 4 {
+		t.Errorf("same-repo guard count = %d, want 4", count)
 	}
-	if count := strings.Count(yamlText, "if: github.repository == 'Spoonsk/promptpacket'"); count != 2 {
-		t.Errorf("plain canary job guard count = %d, want 2", count)
+	if count := strings.Count(yamlText, "if: github.repository == 'Spoonsk/promptpacket'"); count != 3 {
+		t.Errorf("plain canary job guard count = %d, want 3", count)
 	}
 	// Job-scoped issues:write appears only on the reporter job.
 	if count := strings.Count(yamlText, "issues: write"); count != 1 {
@@ -3047,7 +3080,7 @@ perms = data.get("permissions")
 if perms != {"contents": "read"}:
     raise SystemExit("unexpected permissions: %r" % (perms,))
 jobs = data.get("jobs")
-expected_jobs = {"github-canary", "azure-devops-canary", "canary-failure-reporter"}
+expected_jobs = {"github-canary", "azure-devops-canary", "cli-feature-canary", "canary-failure-reporter"}
 if set(jobs.keys()) != expected_jobs:
     raise SystemExit("unexpected jobs: %r" % (sorted(jobs.keys()),))
 guard = "github.repository == 'Spoonsk/promptpacket'"
@@ -3057,14 +3090,18 @@ for name, job in jobs.items():
 reporter = jobs["canary-failure-reporter"]
 if reporter.get("if") != "always() && " + guard:
     raise SystemExit("reporter if expression unexpected: %r" % (reporter.get("if"),))
-if reporter.get("needs") != ["github-canary", "azure-devops-canary"]:
+if reporter.get("needs") != ["github-canary", "azure-devops-canary", "cli-feature-canary"]:
     raise SystemExit("reporter needs unexpected: %r" % (reporter.get("needs"),))
 if reporter.get("permissions") != {"contents": "read", "issues": "write"}:
     raise SystemExit("reporter permissions unexpected: %r" % (reporter.get("permissions"),))
-for name in ("github-canary", "azure-devops-canary"):
+for name in ("github-canary", "azure-devops-canary", "cli-feature-canary"):
     job = jobs[name]
     if job.get("permissions") is not None:
         raise SystemExit("canary job %s must inherit top-level read-only permissions" % name)
+    if job.get("runs-on") != "ubuntu-latest":
+        raise SystemExit("canary job %s runs-on unexpected: %r" % (name, job.get("runs-on")))
+    if not isinstance(job.get("timeout-minutes"), int) or job.get("timeout-minutes") <= 0:
+        raise SystemExit("canary job %s missing bounded timeout-minutes: %r" % (name, job.get("timeout-minutes")))
     outputs = job.get("outputs") or {}
     if outputs.get("summary") != "${{ steps.run-canary.outputs.summary }}":
         raise SystemExit("canary job %s summary output unexpected: %r" % (name, outputs))
@@ -3078,6 +3115,21 @@ for name in ("github-canary", "azure-devops-canary"):
     job_env = job.get("env") or {}
     if "PROMPTPACKET_CANARY_SIMULATE_FAILURE" not in job_env:
         raise SystemExit("canary job %s missing simulate_failure env" % name)
+matrix_job = jobs["cli-feature-canary"]
+matrix_env = matrix_job.get("env") or {}
+if matrix_env.get("PROMPTPACKET_BIN") != "dist/promptpacket":
+    raise SystemExit("cli-feature-canary PROMPTPACKET_BIN unexpected: %r" % (matrix_env.get("PROMPTPACKET_BIN"),))
+for value in matrix_env.values():
+    text = str(value)
+    if "secrets." in text or "vars." in text:
+        raise SystemExit("cli-feature-canary env must not reference secrets/vars: %r" % (value,))
+matrix_steps = matrix_job.get("steps") or []
+matrix_run_steps = [step for step in matrix_steps if step.get("id") == "run-canary"]
+matrix_run = matrix_run_steps[0].get("run") or ""
+if "python3 canary/cli_matrix.py" not in matrix_run or "exit \"$matrix_exit\"" not in matrix_run:
+    raise SystemExit("cli-feature-canary run step does not run the matrix with preserved exit code")
+if not any("go build" in (step.get("run") or "") and "dist/promptpacket" in (step.get("run") or "") for step in matrix_steps):
+    raise SystemExit("cli-feature-canary missing dist/promptpacket build step")
 reporter_steps = reporter.get("steps") or []
 reporter_run_steps = [step for step in reporter_steps if step.get("env")]
 if len(reporter_run_steps) != 1:
@@ -3093,6 +3145,8 @@ for wanted in (
     "GITHUB_CANARY_SUMMARY",
     "AZURE_DEVOPS_CANARY_RESULT",
     "AZURE_DEVOPS_CANARY_SUMMARY",
+    "GITHUB_CLI_FEATURE_CANARY_RESULT",
+    "GITHUB_CLI_FEATURE_CANARY_SUMMARY",
 ):
     if wanted not in reporter_env:
         raise SystemExit("reporter env missing %s" % wanted)
@@ -3132,7 +3186,7 @@ for node in ast.walk(tree):
 print(os.path.basename(sys.argv[1]) + " parses")
 `
 	scriptFile := writeFile(t, t.TempDir(), "parse_canary.py", script)
-	for _, name := range []string{"canary.py", "report_canary_failure.py"} {
+	for _, name := range []string{"canary.py", "report_canary_failure.py", "cli_matrix.py"} {
 		scriptPath := filepath.Join(repoRoot(t), "canary", name)
 		res := runProcess(python, "", nil, scriptFile, scriptPath)
 		if res.code != 0 {
@@ -3187,6 +3241,12 @@ func TestCanaryDocsCoverContract(t *testing.T) {
 		"Log state: **missing**",
 		"same-PR second-commit",
 		"PROMPTPACKET_CANARY_GO_BIN",
+		"CLI feature canary matrix",
+		"cli-feature-canary",
+		"canary/cli_matrix.py",
+		"cli_matrix_test.go",
+		"three canary jobs",
+		"no credential or network boundary changed",
 	})
 	containsAll(t, "docs/canary.md", canaryDoc, []string{
 		"PROMPTPACKET_BIN",
@@ -3266,6 +3326,24 @@ func TestCanaryDocsCoverContract(t *testing.T) {
 		"multiple throwaway",
 		"canary/fixtures/notes/pr-present.json",
 		"canary-fixtures/notes/pr-present.json",
+		"CLI feature canary matrix",
+		"cli-feature-canary",
+		"canary/cli_matrix.py",
+		"PROMPTPACKET_BIN=dist/promptpacket python3 canary/cli_matrix.py",
+		"PROMPTPACKET_CLI_MATRIX_SKIP",
+		"local bare remotes",
+		"two-author",
+		"orgPolicy",
+		"org-policy.json",
+		"promptOrigin: \"orchestrator\"",
+		"review-table",
+		"PROMPTPACKET_TABLE_REASONING_TAIL_FLOOR",
+		"PROMPTPACKET_TABLE_REASONING_TAIL_CEILING",
+		"PROMPTPACKET_TABLE_REASONING_TAIL_SCALE",
+		"PROMPTPACKET_LIST_REASONING_TAIL_LENGTH",
+		"adversarial/adversarial-packet.json",
+		"cleanup failure turns a successful run into failure",
+		"three canary jobs",
 	})
 	containsAll(t, "README.md", readme, []string{
 		"docs/integration-testing.md",

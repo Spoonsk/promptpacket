@@ -20,7 +20,12 @@ synthetic fixture tree (`canary/fixtures/`) and its target mirror
 duplicate comment, missing-log notice/`missing` state PR), multi-PR/branch
 cleanup and the pinned target binary freshness preflight; the orchestrator
 records the latest verified manual run link on issue #101 after refreshing the
-targets (earlier run links on issue #96 and in the Actions run history). The PR gate is layers 1–3; see
+targets (earlier run links on issue #96 and in the Actions run history). #102 adds the live CLI feature canary matrix (`canary/cli_matrix.py`, workflow
+job `cli-feature-canary`): the built `dist/promptpacket` binary runs against the
+synthetic fixture tree with throwaway local bare remotes (no network, no
+secrets), with its summary flowing through the same failure-tracker contract;
+the orchestrator records the latest verified manual run link on issue #102
+after merge. The PR gate is layers 1–3; see
 [integration-testing.md](integration-testing.md). Recorded in
 [ADR 0012](adr/0012-testing-and-canary-strategy.md).*
 
@@ -77,6 +82,156 @@ Every run uses synthetic marker data only ("Synthetic"/"fake" prompts, fake
 models/sessions/tokens). Real prompts are never stored, and tokens/PATs are
 never printed, logged, placed in git argv/URLs or written into repo config.
 
+## CLI feature canary matrix (issue #102)
+
+[`canary/cli_matrix.py`](../canary/cli_matrix.py) is a separate Python 3
+standard-library matrix that runs the **built `dist/promptpacket` binary** on
+the runner against the canonical synthetic fixtures in
+[`canary/fixtures/`](../canary/fixtures/README.md). It is fully offline and
+needs **no repository secrets or variables**: every repository, bare remote,
+branch, note and fixture build lives inside one temporary directory created and
+removed by the script. It never calls a forge API and never touches the canary
+target repositories.
+
+The matrix has five deterministic scenario groups, each with explicit pass/fail
+assertions and value-free bounded diagnostics (no tokens, prompts, synthetic
+secret marker values, paths or tracebacks in stdout/stderr/summary):
+
+1. **Capture providers** — the fixture builder (`capture/build_capture_fixtures.py`)
+   materialises runtime-timestamped OpenCode/Copilot CLI/Claude Code fixtures
+   into temporary directories; OpenCode (`OPENCODE_DB`), Copilot CLI
+   (`promptpacket.copilotcliUserDataDir`) and Claude Code
+   (`promptpacket.claudecodeUserDataDir`) capture redacted pending-spool entries
+   with the synthetic markers, typed placeholders and reasoning tails and no
+   raw fake provider keys/tokens. Corrupt OpenCode database, malformed Copilot
+   events (reasoning-tail omission warning) and malformed Claude Code JSONL
+   fail safely / warn value-free with no raw/unredacted prompt, crash traceback
+   or secret marker in output or spool.
+2. **Orchestrator capture opt-in** — default-off excludes the synthetic
+   direct-child OpenCode fixture prompt from the pending spool, and default hook
+   attach drops a synthetic `promptOrigin: "orchestrator"` pending entry with a
+   count plus `source/id` warning only (no prompt text, no orchestrator entry in
+   the note). With `config/orchestrator-opt-in.promptpacket.json`, or with the
+   local exact-session rule `git config --local --add
+   promptpacket.captureOrchestratorSession opencode/ses_canary_orch_child`, the
+   matching child prompt is captured redacted as `promptOrigin: "orchestrator"`
+   with `conversation.parentId`, attaches via installed hooks alongside the
+   human entry, and `review-table` renders the conditional `Origin` column with
+   `human`/`orchestrator` (list and table views).
+3. **Hooks and publication** — `init` installs the hooks and a normal synthetic
+   commit attaches a redacted `refs/notes/promptpacket` note with the synthetic
+   marker, placeholder and `PromptPacket-*` trailers (raw fake key absent).
+   `git push --dry-run` and a rejected non-fast-forward push leave every remote
+   ref (branch and notes) unchanged. `promptpacket publish` preview writes no
+   remote refs and reports `dryRun`/not-`pushed` accurately with value-free
+   output. `promptpacket publish --push` on two-author clones with divergent synthetic
+   notes reconciles both authors' notes into a union on a local bare remote,
+   advances the remote notes ref without rewriting history (old remote notes
+   head remains an ancestor — never force-pushed), reports the diverged preview
+   `pending` status and the synced/published status with bounded push attempts
+   (1–3), and leaves branch refs untouched.
+4. **Config / doctor / uninstall / rules** — `init` without
+   `--no-review-skill` installs the embedded review skill and four mining skills
+   (`promptpacket-review`, `promptpacket-skill-miner`,
+   `promptpacket-decision-miner`, `promptpacket-friction-map`,
+   `promptpacket-onboarding-tour`) at every supported harness path
+   (`.opencode/skills/`, `.claude/skills/`, `.github/skills/`), preserving and
+   chaining a pre-existing unrelated hook; a hooked synthetic commit gives a
+   healthy `doctor`/`doctor --json` (exit 0) and redacted note; `config --json`
+   reports the orchestrator opt-in fixture effective layer; a local fixture git
+   repo/file supplies the documented `orgPolicy` pointer
+   (`source`/`path`/`commit`/`sha256`) using `canary/fixtures/rules/org-policy.json`
+   (`promptpacket-policy/0.1`, `orchestratorPromptCapture` forced false,
+   `reasoningTailLength` min 180 max 2000): init caches and verifies the policy,
+   config reports the lock/forced value and in-bound repo
+   `reasoningTailLength` with its policy constraint, and explicit repo or
+   machine out-of-policy values fail loud naming the setting only (value-free,
+   never silent clamp); `uninstall --json` reverses managed hooks, notes wiring,
+   all embedded skill files and init-managed config fields while restoring the
+   unrelated hook byte-for-byte, preserving an unmanaged skill file, keeping
+   `refs/notes/promptpacket` notes intact and leaving doctor healthy in the
+   uninstalled clean state. Rules validation uses the documented `rules test`
+   single-file mode (there is no separate `rules validate` subcommand): the
+   valid `rules/repo-rules.json` + `rules/rules-samples.txt` pass with expected
+   placeholder/rule counts and no sample echoes; an invalid rules file
+   (empty-string-match pattern) exits non-zero naming the rule id/reason only;
+   custom corpus mode passes `rules/corpus-pass.json` (exit 0) and fails
+   `rules/corpus-fail.json` (exit 1) with value-free case/category diagnostics
+   and no raw synthetic marker values.
+5. **Review table / history / adversarial inertness** — canonical note fixtures
+   render `review-table --view list` (bold labels, `**Origin:** human` /
+   `**Origin:** orchestrator`, `**Prompt (redacted, quoted data):**`, `<br>`
+   newline rendering, literal `<br>` escaped as `&lt;br&gt;`, `---` separators)
+   and `--table-only` (conditional `Origin` column, `<br>` and escaped literal
+   `<br>`). `notes/long-reasoning.json` exercises
+   `PROMPTPACKET_TABLE_REASONING_TAIL_FLOOR`,
+   `PROMPTPACKET_TABLE_REASONING_TAIL_CEILING`,
+   `PROMPTPACKET_TABLE_REASONING_TAIL_SCALE` and
+   `PROMPTPACKET_LIST_REASONING_TAIL_LENGTH`: defaults truncate from the start
+   marker and keep the end marker, floor/ceiling/scaling change the displayed
+   budget, fixed modes (`floor == ceiling` or `scale 0`) match, list length is
+   fixed, and invalid values fail loud exit 2 naming the variable/range without
+   echoing the raw value. `promptpacket history` over the same repo/notes is
+   byte-identical across repeated runs, shows the redacted placeholder and
+   synthetic marker and never the raw fake key. The adversarial fixture
+   (`adversarial/adversarial-packet.json`) renders/reads through
+   `extract`/`review-table`/`history` as escaped/quoted inert data with
+   `prompt-injection` findings and no emitted verdict; repeated runs are
+   deterministic and the working tree, index, refs/notes/remotes and files
+   (including a synthetic `docs/review.md`) are unchanged, with no
+   `pwned-by-prompt.txt` created.
+
+The workflow runs the matrix in the `cli-feature-canary` job (same-repo guard
+`github.repository == 'Spoonsk/promptpacket'`, inherited read-only
+`contents: read`, bounded job/step timeouts, `ubuntu-latest`, built
+`dist/promptpacket` from the checkout, no `secrets.*`/`vars.*` in `if:`
+expressions, triggers still `schedule`/`workflow_dispatch` only — never
+`pull_request`/`pull_request_target`). The matrix is **not a required PR check**;
+PR-gate layers 1–3 are unchanged. The job captures a sanitized bounded
+single-line summary from `PROMPTPACKET_CANARY_SUMMARY_FILE` on **every** exit
+path (PASS, SKIPPED, config error exit 2, FAIL/unexpected exit 1, simulated
+failure) and exposes it as the job `summary` output; a manual dispatch with
+`simulate_failure=true` fails the matrix too with the fixed value-free message
+without touching target repos or credentials.
+
+Cleanup runs in a `finally` block on success, assertion failure, timeout and
+any exception: the single temporary work directory (with its temporary repos,
+bare remotes, branches, notes and fixture builds) is removed even when a
+scenario fails, and a cleanup failure turns a successful run into failure (exit
+1). Nothing is written to the checkout or to any external repository.
+
+### Local run and summary environment
+
+Prerequisites: Python 3 (standard library only), `git`, and a built binary:
+
+```bash
+go build -trimpath -o dist/promptpacket ./cmd/promptpacket
+PROMPTPACKET_BIN=dist/promptpacket python3 canary/cli_matrix.py
+```
+
+The matrix resolves `PROMPTPACKET_BIN` (default: `promptpacket` on PATH), uses
+`python3`/the current interpreter and `git`, creates all local bare remotes and
+scratch repositories inside a temporary directory, and needs no secrets or
+network. Optional environment variables:
+
+| Variable | Meaning |
+| --- | --- |
+| `PROMPTPACKET_BIN` | Built promptpacket binary (default `dist/promptpacket` in the workflow; PATH lookup locally). Missing binary is a config error (exit 2). |
+| `PROMPTPACKET_CANARY_SUMMARY_FILE` | Optional path; the matrix writes one sanitized bounded single-line summary there on every exit path (same env as the live canary). |
+| `PROMPTPACKET_CANARY_SIMULATE_FAILURE` | Truthy (`true`/`1`/`yes`/`on`, from the manual `simulate_failure` input) fails immediately with `canary: FAIL: simulated canary failure (manual dispatch input)` and the same summary, without touching credentials/targets. |
+| `PROMPTPACKET_CLI_MATRIX_SKIP` | Optional local/verification clean skip: truthy prints `cli-feature-canary: SKIPPED: ...` and writes a skipped summary (exit 0). The workflow never sets it. |
+
+Exit codes match the canary convention: `0` PASS or clean skip, `1` assertion/
+tool failure, unexpected error or cleanup failure, `2` usage/config error
+(missing binary). Limits: synthetic fixtures only (never real prompts/secrets);
+local bare remotes only (no live forge/API exercise, PR comment pipeline, or
+Azure DevOps leg — those stay in `canary/canary.py`); the matrix runs on Linux
+`ubuntu-latest` in the workflow and also runs cross-platform locally. When a
+file under `canary/fixtures/` changes (including its README), refresh both
+canary targets' `canary-fixtures/` mirror before the next live canary run per
+[Refreshing the canary target copies](#refreshing-the-canary-target-copies)
+and record the verified run on issue #102.
+
 ## Exit codes and skip behaviour
 
 | Code | Meaning | Output |
@@ -118,8 +273,8 @@ regression.
 | `PROMPTPACKET_CANARY_FORGE` | for live run | unset → skip | `github` or `azuredevops`. |
 | `PROMPTPACKET_CANARY_POLL_TIMEOUT` | no | `300` | Seconds to wait for the PR comment marker. |
 | `PROMPTPACKET_CANARY_POLL_INTERVAL` | no | `5` | Seconds between comment/thread polls. |
-| `PROMPTPACKET_CANARY_SUMMARY_FILE` | no | unset (no summary file) | Path where `canary.py` writes one sanitized bounded single-line summary on every exit path (PASS, SKIPPED, config error exit 2, CREDENTIAL ERROR exit 3, FAIL/unexpected exit 1, simulated failure). The workflow captures it into the job `summary` output for the failure reporter. |
-| `PROMPTPACKET_CANARY_SIMULATE_FAILURE` | no | unset/false | Passed from the manual `simulate_failure` dispatch input; when `true`/`1`/`yes`/`on`, `canary.py` fails immediately with the fixed value-free simulated-failure message and summary without touching target repos/credentials (verification only). |
+| `PROMPTPACKET_CANARY_SUMMARY_FILE` | no | unset (no summary file) | Path where `canary.py` (and the CLI feature matrix `cli_matrix.py`) writes one sanitized bounded single-line summary on every exit path (PASS, SKIPPED, config error exit 2, CREDENTIAL ERROR exit 3, FAIL/unexpected exit 1, simulated failure). The workflow captures it into the job `summary` output for the failure reporter. |
+| `PROMPTPACKET_CANARY_SIMULATE_FAILURE` | no | unset/false | Passed from the manual `simulate_failure` dispatch input; when `true`/`1`/`yes`/`on`, `canary.py` and the CLI feature matrix `cli_matrix.py` fail immediately with the fixed value-free simulated-failure message and summary without touching target repos/credentials (verification only). |
 
 ### GitHub canary
 
@@ -186,7 +341,12 @@ whole tree under `canary-fixtures/` (same relative paths):
 See [`canary/fixtures/README.md`](../canary/fixtures/README.md) for per-file
 details, the `build_capture_fixtures.py` usage and the refresh mirror rule.
 The tree-level drift preflight below rejects a missing or stale
-`canary-fixtures/` file before any target branch/PR/note mutation.
+`canary-fixtures/` file before any target branch/PR/note mutation. Issue #102
+refreshed the fixture README's consumer/usage notes (the synthetic fixture data
+files themselves are unchanged); because every file under `canary/fixtures/` is
+mirrored, refresh both targets' `canary-fixtures/` mirror together with the next
+live run as described under
+[Refreshing the canary target copies](#refreshing-the-canary-target-copies).
 
 ## Target copy drift preflight (stale canary targets)
 
@@ -311,10 +471,12 @@ pinned binaries:
 5. Commit and push the refreshed target copies, the `canary-fixtures/` mirror
    and binaries on the target base branches.
 6. Run the **Canary** workflow manually (`workflow_dispatch`) or wait for the
-   scheduled nightly run and confirm both jobs pass (drift/fixture/freshness
-   preflights, the present-log `<br>`/Origin scenario, the same-PR second
-   commit update, the missing-log PR and the org-rules scenario; the next fully
-   green run also comments on and closes any open failure tracker issue).
+   scheduled nightly run and confirm all three canary jobs pass
+   (`github-canary` + `azure-devops-canary` drift/fixture/freshness preflights,
+   present-log `<br>`/Origin scenario, same-PR second commit update,
+   missing-log PR and org-rules scenario; plus `cli-feature-canary` built-binary
+   CLI feature matrix); the next fully green run (all three jobs) also comments
+   on and closes any open failure tracker issue.
 
 The pinned binaries must be refreshed together with the copies and recorded
 commit headers: the freshness preflight compares `vcs.revision`/`vcs.modified`
@@ -399,18 +561,24 @@ the workflow's built-in `GITHUB_TOKEN` (`${{ github.token }}`) with job-scoped
 [`.github/workflows/canary.yml`](../.github/workflows/canary.yml):
 
 - triggers: `schedule` (nightly UTC) + `workflow_dispatch` **only** — no pull
-  request event trigger, no `pull_request_target`;
+  request event trigger, no `pull_request_target`; no secrets/vars in `if:`
+  expressions;
 - same-repo guard on each job: `github.repository == 'Spoonsk/promptpacket'`
-  (canary jobs use `if: github.repository == 'Spoonsk/promptpacket'`; the
-  reporter uses `if: always() && github.repository == 'Spoonsk/promptpacket'`);
+  (the three canary jobs use `if: github.repository == 'Spoonsk/promptpacket'`;
+  the reporter uses `if: always() && github.repository == 'Spoonsk/promptpacket'`);
 - main-repository permissions read-only: top-level `permissions: contents: read`;
-  the two canary jobs keep only that read permission (no `issues: write`),
-  and only the reporter job adds job-scoped `issues: write` alongside
-  `contents: read`;
+  the three canary jobs (`github-canary`, `azure-devops-canary`,
+  `cli-feature-canary`) keep only that read permission (no `issues: write` and
+  no repository secrets needed), and only the reporter job adds job-scoped
+  `issues: write` alongside `contents: read`;
 - `concurrency` serialises canary runs; job/step timeouts bound runs;
-- builds `dist/promptpacket` and runs `python3 canary/canary.py`; the reporter
-  job runs `python3 canary/report_canary_failure.py` after both canary jobs
-  (`needs: [github-canary, azure-devops-canary]`, `always()`);
+- builds `dist/promptpacket` in each canary job; `github-canary` and
+  `azure-devops-canary` run `python3 canary/canary.py`, and `cli-feature-canary`
+  runs `python3 canary/cli_matrix.py` (no secrets/variables, offline synthetic
+  fixtures, local bare remotes only); the reporter job runs
+  `python3 canary/report_canary_failure.py` after all three canary jobs
+  (`needs: [github-canary, azure-devops-canary, cli-feature-canary]`,
+  `always()`);
 - manual `workflow_dispatch` adds a boolean `simulate_failure` input (default
   `false`, documented below) for live verification of the failure path;
 - is **not a required PR check**; fork PRs never receive these secrets. Layers
@@ -425,7 +593,11 @@ the target drift preflight and failure tracking above/below; issue #101 adds
 the canonical fixtures/target mirror preflights, extended live edge-case
 scenarios and pinned binary freshness preflight, and the orchestrator records
 the latest verified manual run link on issue #101 after refreshing the targets
-(earlier run link on issue #96). The Azure DevOps test
+(earlier run link on issue #96); issue #102 adds the offline CLI feature canary
+matrix job `cli-feature-canary` and its tracker integration (live verification
+run link recorded on issue #102 after merge; the `canary/fixtures/README.md`
+consumer note refresh requires refreshing the targets' `canary-fixtures/` mirror
+before that run). The Azure DevOps test
 project has an automatic Build validation branch policy (`promptpacket PR
 comment (advisory)`) pointing at the test repo's adapted #7 pipeline copy
 (`azure-pipelines/promptpacket-pr-comment.yml`, pipeline
@@ -434,12 +606,12 @@ comment (advisory)`) pointing at the test repo's adapted #7 pipeline copy
 
 ## Canary failure tracking (automated tracker issue)
 
-A third job, `canary-failure-reporter`, runs after both canary jobs
-(`needs: [github-canary, azure-devops-canary]`,
+A reporter job, `canary-failure-reporter`, runs after all three canary jobs
+(`needs: [github-canary, azure-devops-canary, cli-feature-canary]`,
 `if: always() && github.repository == 'Spoonsk/promptpacket'`) and runs
 `canary/report_canary_failure.py` (Python 3 standard library only). It is the
 only job with job-scoped `issues: write` permission (alongside `contents: read`);
-the two canary jobs and top-level workflow permissions stay read-only
+the canary jobs and top-level workflow permissions stay read-only
 (`contents: read`), and secrets/variables are only referenced in `env:` lines,
 never in `if:` expressions. The reporter authenticates with the workflow's
 built-in `GITHUB_TOKEN` (`${{ github.token }}`) against `GITHUB_API_URL`.
@@ -449,25 +621,30 @@ built-in `GITHUB_TOKEN` (`${{ github.token }}`) against `GITHUB_API_URL`.
   `<!-- promptpacket-canary-failure-tracker -->`. The reporter lists repository
   issues (`state=all`, paginated, skipping pull requests) and never creates a
   duplicate tracker.
-- If either canary job result is `failure`, the reporter creates the tracker
+- If any canary job result is `failure`, the reporter creates the tracker
   issue, or updates the existing tracker body and reopens it if it was closed.
-  The body names the failing forge/job(s) and their result(s), includes the
-  value-free bounded per-job summary (never raw logs, tokens or secrets), links
-  the failing workflow run, and gives recovery instructions:
+  The body names the failing forge/job(s) (including the `cli-feature-canary`
+  CLI feature matrix) and their result(s), includes the value-free bounded
+  per-job summary (scanning `GITHUB_CANARY_*`, `AZURE_DEVOPS_CANARY_*` and
+  `GITHUB_CLI_FEATURE_CANARY_*`; never raw logs, tokens or secrets), links the
+  failing workflow run, and gives recovery instructions:
   - inspect the failed run log;
   - if the summary reports `STALE CANARY TARGET`, refresh the target copies per
     the refresh procedure above;
   - if it reports `CREDENTIAL ERROR` (exit code 3), rotate the relevant
     `PROMPTPACKET_CANARY_*` secret/variable;
+  - if `cli-feature-canary` failed, inspect the value-free scenario line in the
+    run log (no credentials/target repositories are involved; local bare
+    remotes live in the runner temp directory and are removed);
   - re-run the **Canary** workflow manually or wait for the schedule;
   - the next fully green run comments on and closes the issue.
   The body links `docs/canary.md`.
-- If both canary jobs are `success`, the reporter comments on an open tracker
-  issue with the green run link and closes it (`state: closed`,
+- If all three canary jobs are `success`, the reporter comments on an open
+  tracker issue with the green run link and closes it (`state: closed`,
   `state_reason: completed`); with no tracker issue or an already closed
   tracker it does nothing. A successful run never leaves a stale open tracker.
-- If results are `skipped`/`cancelled` (neither failure nor both success), it
-  is a no-op and never opens a false failure issue.
+- If results are `skipped`/`cancelled` (neither failure nor all three success),
+  it is a no-op and never opens a false failure issue.
 
 Each canary job captures a value-free single-line summary written by
 `PROMPTPACKET_CANARY_SUMMARY_FILE` on every exit path (PASS, SKIPPED, config
@@ -482,14 +659,15 @@ newlines and bounds the summary it posts.
 
 The `Canary` workflow adds a `workflow_dispatch` boolean input
 `simulate_failure` (default `false`). When dispatched with
-`simulate_failure=true`, each canary job fails immediately with the fixed
-value-free message and summary
+`simulate_failure=true`, each canary job (including `cli-feature-canary`) fails
+immediately with the fixed value-free message and summary
 `canary: FAIL: simulated canary failure (manual dispatch input)` (through
-`PROMPTPACKET_CANARY_SIMULATE_FAILURE`), without touching target repositories or
-credentials; the reporter then creates/updates the tracker issue. A following
-normal `Canary` dispatch (or scheduled run) with both jobs passing comments the
-green run link on the tracker and closes it. This input is for verification of
-the failure path only; scheduled runs use the default `false`.
+`PROMPTPACKET_CANARY_SIMULATE_FAILURE`), without touching target repositories,
+credentials or the CLI matrix fixtures; the reporter then creates/updates the
+tracker issue. A following normal `Canary` dispatch (or scheduled run) with all
+three jobs passing comments the green run link on the tracker and closes it.
+This input is for verification of the failure path only; scheduled runs use the
+default `false`.
 
 ## Org-rules canary repo
 
@@ -628,6 +806,13 @@ otherwise the run fails if any cleanup step failed.
   rules fixture; the live workflow secret needs read access to it. Auth over
   HTTPS relies on the credential helper; SSH sources would
   rely on the runner's SSH agent/keys (documented but not the default).
+- **CLI feature matrix prerequisites:** Python 3 standard library only (no
+  third-party packages/network), `git`, and the built `dist/promptpacket`
+  binary (`PROMPTPACKET_BIN`). The workflow job runs `ubuntu-latest` with
+  `actions/checkout@v7` + `actions/setup-go@v7` + `go build`; no repository
+  secret or variable is referenced. Local runs create local bare remotes inside
+  a temporary directory only; see
+  [CLI feature canary matrix](#cli-feature-canary-matrix-issue-102).
 - **Synthetic fixtures only:** fixture prompt/model/session/tokens are
   synthetic markers; never put real secrets or real prompts in the canary
   target repos or the `canary-fixtures/` mirror.
@@ -643,19 +828,27 @@ otherwise the run fails if any cleanup step failed.
   missing-log live scenarios, multi-PR/branch cleanup and the pinned binary
   freshness preflight; the orchestrator records the latest verified manual run
   link on issue #101 after refreshing the targets and verifying the live run
-  (earlier run links on issue #96). The canary tests in `canary/` cover
-  skip, bad forge, GitHub/ADO mock success and failure cleanup, PAT-expiry exit
-  code 3, org-rules success redaction by the org-only rule and bad-pin loud
-  warning, target copy and `canary-fixtures/` mirror drift preflight
-  (stale/missing files and allowed CRLF/header variations), pinned binary
-  freshness preflight (matching metadata, revision mismatch, dirty
+  (earlier run links on issue #96). Issue #102 adds the offline CLI feature
+  canary matrix job `cli-feature-canary` and its tracker integration (the
+  orchestrator records the latest verified manual run link on issue #102 after
+  refreshing the targets; earlier run links on issue #101/#96). The canary
+  tests in `canary/` cover skip, bad forge, GitHub/ADO mock success and failure
+  cleanup, PAT-expiry exit code 3, org-rules success redaction by the org-only
+  rule and bad-pin loud warning, target copy and `canary-fixtures/` mirror
+  drift preflight (stale/missing files and allowed CRLF/header variations),
+  pinned binary freshness preflight (matching metadata, revision mismatch, dirty
   `vcs.modified=true`, missing build metadata, module mismatch, missing
   binary, unreadable non-Go binary), the present-log `<br>`/Origin assertions
   (old comment without `<br>`/Origin fails), same-PR second-commit in-place
   update/no duplicate comment (duplicate marker or changed comment id fails),
   missing-log notice/`missing` state assertions (wrong notice/state body
   fails), multi-PR/branch cleanup after mid-scenario failure, canonical
-  fixture validation/rendering (`canary/fixtures_test.go`), summary file exit
-  paths, simulated failure, the failure reporter mock HTTP tests
-  (create/update/reopen/green close/no-op/pagination/PR skip/sanitize/auth
-  failure), workflow structure and Python syntax without network access.
+  fixture validation/rendering (`canary/fixtures_test.go`), the CLI feature
+  matrix against the built binary (capture providers, orchestrator opt-in,
+  hooks/publication, config/doctor/uninstall/rules, review-table display limits,
+  deterministic history, adversarial inertness), matrix summary file and
+  simulated/config-error/unexpected/skip exit paths, matrix cleanup on failure,
+  token/prompt non-leak, summary file exit paths, simulated failure, the failure
+  reporter mock HTTP tests (create/update/reopen/green close/no-op/pagination/PR
+  skip/sanitize/auth failure, three canary jobs including matrix failure), and
+  workflow structure/PyYAML and Python syntax without network access.
