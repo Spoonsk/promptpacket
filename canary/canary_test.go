@@ -21,6 +21,79 @@ import (
 
 var canaryBinary string
 
+// testPinnedBinaryBytes is a tiny synthetic-pinned promptpacket binary built
+// from a temporary git commit with clean VCS metadata (never the repository's
+// own dirty working-tree build). defaultTargetFiles embeds it as bin/promptpacket
+// and bin/promptpacket.exe, and the target workflow header records its commit.
+var (
+	testPinnedBinaryBytes  []byte
+	testPinnedBinaryCommit string
+	testGoBin              string
+)
+
+func buildTestPinnedBinary(goBin string) ([]byte, string, error) {
+	repoDir, err := os.MkdirTemp("", "promptpacket-canary-pinned-repo-*")
+	if err != nil {
+		return nil, "", err
+	}
+	defer os.RemoveAll(repoDir)
+	outDir, err := os.MkdirTemp("", "promptpacket-canary-pinned-out-*")
+	if err != nil {
+		return nil, "", err
+	}
+	defer os.RemoveAll(outDir)
+	if err := os.WriteFile(filepath.Join(repoDir, "go.mod"), []byte("module github.com/Spoonsk/promptpacket\n\ngo 1.27\n"), 0o644); err != nil {
+		return nil, "", err
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644); err != nil {
+		return nil, "", err
+	}
+	emptyConfig := filepath.Join(outDir, "gitconfig-empty")
+	if err := os.WriteFile(emptyConfig, nil, 0o644); err != nil {
+		return nil, "", err
+	}
+	gitEnv := withEnv(os.Environ(), map[string]string{
+		"GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_CONFIG_GLOBAL":   emptyConfig,
+		"GIT_TERMINAL_PROMPT": "0",
+	})
+	for _, args := range [][]string{
+		{"init", "-q"},
+		{"add", "go.mod", "main.go"},
+		{"-c", "user.name=Canary Pinned", "-c", "user.email=canary@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "Synthetic pinned binary commit"},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repoDir
+		cmd.Env = gitEnv
+		if out, gerr := cmd.CombinedOutput(); gerr != nil {
+			return nil, "", fmt.Errorf("git %v: %v: %s", args, gerr, out)
+		}
+	}
+	rev := exec.Command("git", "rev-parse", "HEAD")
+	rev.Dir = repoDir
+	rev.Env = gitEnv
+	revOut, err := rev.CombinedOutput()
+	if err != nil {
+		return nil, "", fmt.Errorf("git rev-parse HEAD: %v: %s", err, revOut)
+	}
+	commit := strings.TrimSpace(string(revOut))
+	if len(commit) != 40 {
+		return nil, "", fmt.Errorf("unexpected test pinned commit %q", commit)
+	}
+	binaryPath := filepath.Join(outDir, "promptpacket-pinned")
+	build := exec.Command(goBin, "build", "-trimpath", "-ldflags", "-s -w", "-o", binaryPath, ".")
+	build.Dir = repoDir
+	build.Env = gitEnv
+	if out, berr := build.CombinedOutput(); berr != nil {
+		return nil, "", fmt.Errorf("go build pinned binary: %v: %s", berr, out)
+	}
+	data, err := os.ReadFile(binaryPath)
+	if err != nil {
+		return nil, "", err
+	}
+	return data, commit, nil
+}
+
 func TestMain(m *testing.M) {
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -56,6 +129,13 @@ func TestMain(m *testing.M) {
 	build.Dir = root
 	if out, berr := build.CombinedOutput(); berr != nil {
 		fmt.Fprintf(os.Stderr, "canary: go build failed: %v\n%s\n", berr, out)
+		os.RemoveAll(tmp)
+		os.Exit(1)
+	}
+	testGoBin = goBin
+	testPinnedBinaryBytes, testPinnedBinaryCommit, err = buildTestPinnedBinary(goBin)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "canary: build synthetic pinned target binary failed: %v\n", err)
 		os.RemoveAll(tmp)
 		os.Exit(1)
 	}
@@ -322,14 +402,34 @@ func replaceExactlyOnce(t *testing.T, label, text, old, new string) string {
 	return strings.Replace(text, old, new, 1)
 }
 
+func withRecordedUpstreamCommit(t *testing.T, label, text, commit string) string {
+	t.Helper()
+	if len(commit) != 40 {
+		t.Fatalf("%s: recorded upstream commit %q is not a 40-hex commit", label, commit)
+	}
+	lines := strings.Split(text, "\n")
+	replaced := 0
+	for i, line := range lines {
+		if strings.HasPrefix(line, "# Upstream source: promptpacket examples/") {
+			lines[i] = "# Upstream source: promptpacket examples/ (recorded upstream commit: " + commit + ")."
+			replaced++
+		}
+	}
+	if replaced != 1 {
+		t.Fatalf("%s: upstream header line count = %d, want 1", label, replaced)
+	}
+	return strings.Join(lines, "\n")
+}
+
 func adaptedGitHubTargetWorkflow(t *testing.T) string {
 	t.Helper()
 	src := readRepoText(t, githubUpstreamWorkflow)
-	return replaceExactlyOnce(t, "github target workflow PROMPTPACKET_BIN",
+	src = replaceExactlyOnce(t, "github target workflow PROMPTPACKET_BIN",
 		src,
 		"\n      PROMPTPACKET_BIN: promptpacket\n",
 		"\n      PROMPTPACKET_BIN: bin/promptpacket\n",
 	)
+	return withRecordedUpstreamCommit(t, "github target workflow header", src, testPinnedBinaryCommit)
 }
 
 func adaptedAdoTargetPipeline(t *testing.T) string {
@@ -340,22 +440,63 @@ func adaptedAdoTargetPipeline(t *testing.T) string {
 		"\npool:\n  vmImage: ubuntu-latest\n",
 		"\npool: Default\n",
 	)
-	return replaceExactlyOnce(t, "ado target python fallback",
+	src = replaceExactlyOnce(t, "ado target python fallback",
 		src,
 		"\n          python3 \"${PROMPTPACKET_COMMENT_SCRIPT:-$BUILD_SOURCESDIRECTORY/azure-pipelines/upsert-pr-comment.py}\" \\\n",
 		"\n          if command -v python >/dev/null 2>&1; then python_bin=python; else python_bin=python3; fi\n          \"$python_bin\" \"${PROMPTPACKET_COMMENT_SCRIPT:-$BUILD_SOURCESDIRECTORY/azure-pipelines/upsert-pr-comment.py}\" \\\n",
 	)
+	return withRecordedUpstreamCommit(t, "ado target pipeline header", src, testPinnedBinaryCommit)
+}
+
+func canaryFixtureMirrorFiles(t *testing.T) map[string]string {
+	t.Helper()
+	root := filepath.Join(repoRoot(t), "canary", "fixtures")
+	files := map[string]string{}
+	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if info.IsDir() {
+			return nil
+		}
+		rel, rerr := filepath.Rel(root, path)
+		if rerr != nil {
+			return rerr
+		}
+		data, rerr := os.ReadFile(path)
+		if rerr != nil {
+			return rerr
+		}
+		files["canary-fixtures/"+filepath.ToSlash(rel)] = strings.ReplaceAll(string(data), "\r\n", "\n")
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("read repo canary fixtures for target mirror: %v", err)
+	}
+	if len(files) == 0 {
+		t.Fatalf("repo canary fixtures tree is empty: %s", root)
+	}
+	return files
 }
 
 func defaultTargetFiles(t *testing.T) map[string]string {
 	t.Helper()
-	return map[string]string{
+	if len(testPinnedBinaryBytes) == 0 || len(testPinnedBinaryCommit) != 40 {
+		t.Fatalf("test pinned target binary was not built by TestMain")
+	}
+	files := map[string]string{
 		"base.txt":               "base synthetic fixture\n",
 		githubTargetWorkflowPath: adaptedGitHubTargetWorkflow(t),
 		githubTargetHelperPath:   readRepoText(t, githubUpstreamHelper),
 		adoPipelinePath:          adaptedAdoTargetPipeline(t),
 		adoHelperPath:            readRepoText(t, adoUpstreamHelper),
+		"bin/promptpacket":       string(testPinnedBinaryBytes),
+		"bin/promptpacket.exe":   string(testPinnedBinaryBytes),
 	}
+	for rel, content := range canaryFixtureMirrorFiles(t) {
+		files[rel] = content
+	}
+	return files
 }
 
 func commitFiles(t *testing.T, dir string, env []string, message string, files map[string]string) string {
@@ -508,6 +649,34 @@ func inspectBareTarget(env []string, bare string, wantConfig bool) prObservation
 	return obs
 }
 
+func inspectBareBranch(env []string, bare, branch string) prObservation {
+	var obs prObservation
+	shaRes := runProcess("git", "", env, "--git-dir", bare, "rev-parse", "refs/heads/"+branch)
+	if shaRes.code != 0 {
+		obs.errs = append(obs.errs, "rev-parse branch: "+shaRes.stderr)
+		return obs
+	}
+	obs.branchNames = []string{branch}
+	obs.branchSHA = strings.TrimSpace(shaRes.stdout)
+	if obs.branchSHA != "" {
+		if note := runProcess("git", "", env, "--git-dir", bare, "notes", "--ref=refs/notes/promptpacket", "show", obs.branchSHA); note.code == 0 {
+			obs.branchNote = note.stdout
+		}
+		if cfg := runProcess("git", "", env, "--git-dir", bare, "show", obs.branchSHA+":.promptpacket.json"); cfg.code == 0 {
+			obs.branchConfig = cfg.stdout
+		}
+	}
+	if notes := runProcess("git", "", env, "--git-dir", bare, "notes", "--ref=refs/notes/promptpacket", "list"); notes.code == 0 {
+		for _, line := range strings.Split(strings.TrimSpace(notes.stdout), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) >= 2 {
+				obs.noteTargets = append(obs.noteTargets, fields[1])
+			}
+		}
+	}
+	return obs
+}
+
 func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -530,33 +699,164 @@ func commentBody(org bool) string {
 		"This comment is updated in place on new commits by the example promptpacket pipeline (advisory only; never blocks a PR and never replaces code review).\n"
 }
 
-type ghMock struct {
-	mu              sync.Mutex
-	expectedToken   string
-	repoPath        string
-	prNumber        int
-	preflightStatus int
-	commentBody     string
-	noMarker        bool
-	onPRCreate      func()
-	obs             prObservation
+func canaryCommentFooter() string {
+	return "\n\nThis comment is updated in place on new commits by the example promptpacket pipeline (advisory only; never blocks a PR and never replaces code review).\n"
+}
 
-	preflightCount int
-	createCount    int
-	closeCount     int
-	pollCount      int
-	badAuth        bool
-	createPayload  map[string]any
-	closePayload   map[string]any
+func presentCommentBodyFirst() string {
+	return "<!-- promptpacket-pr-comment -->\n\n" +
+		"# promptpacket review table\n\n" +
+		"Range: \"base..head\"\n" +
+		"Log state: **present** — 2 entries across 2 conversation(s); notes found: 1.\n\n" +
+		"## Prompt/model table\n\n" +
+		"| Conversation (short) | Origin | Prompt (redacted, quoted data) | Model |\n" +
+		"| --- | --- | --- | --- |\n" +
+		"| opencode/ses_canary1 | human | \"CANARY-FIXTURE-MULTILINE-HUMAN-LINE-1 synthetic fake line one (never real data)<br>CANARY-FIXTURE-MULTILINE-HUMAN-LINE-2 synthetic fake line two with a literal &lt;br&gt; tag marker CANARY-FIXTURE-LITERAL-BR (never real data)<br>CANARY-FIXTURE-MULTILINE-HUMAN-LINE-3 synthetic fake line three (never real data)\" | Synthetic Canary Model 0.1 |\n" +
+		"| opencode/ses_canary2 | orchestrator | \"CANARY-FIXTURE-ORCHESTRATOR synthetic fake orchestrator prompt for a direct child session (never real data)\" | Synthetic Canary Model 0.1 |" +
+		canaryCommentFooter()
+}
+
+func presentCommentBodyFull() string {
+	return "<!-- promptpacket-pr-comment -->\n\n" +
+		"# promptpacket review table\n\n" +
+		"Range: \"base..head\"\n" +
+		"Log state: **present** — 3 entries across 2 conversation(s); notes found: 2.\n\n" +
+		"## Prompt/model table\n\n" +
+		"| Conversation (short) | Origin | Prompt (redacted, quoted data) | Model |\n" +
+		"| --- | --- | --- | --- |\n" +
+		"| opencode/ses_canary1 | human | \"CANARY-FIXTURE-MULTILINE-HUMAN-LINE-1 synthetic fake line one (never real data)<br>CANARY-FIXTURE-MULTILINE-HUMAN-LINE-2 synthetic fake line two with a literal &lt;br&gt; tag marker CANARY-FIXTURE-LITERAL-BR (never real data)<br>CANARY-FIXTURE-MULTILINE-HUMAN-LINE-3 synthetic fake line three (never real data)\" | Synthetic Canary Model 0.1 |\n" +
+		"| opencode/ses_canary1 | human | \"CANARY-FIXTURE-SECOND-COMMIT synthetic fake second-commit prompt for the same canary PR (never real data)\" | Synthetic Canary Model 0.1 |\n" +
+		"| opencode/ses_canary2 | orchestrator | \"CANARY-FIXTURE-ORCHESTRATOR synthetic fake orchestrator prompt for a direct child session (never real data)\" | Synthetic Canary Model 0.1 |" +
+		canaryCommentFooter()
+}
+
+func missingCommentBody() string {
+	return "<!-- promptpacket-pr-comment -->\n\n" +
+		"**No prompt log attached** — no `refs/notes/promptpacket` note exists for any commit in this PR range. This is an advisory finding, not a merge blocker: check that `promptpacket init` and capture are working in the author's clone and that the notes ref was pushed.\n\n" +
+		"# promptpacket review table\n\n" +
+		"Range: \"base..head\"\n" +
+		"Log state: **missing** — no refs/notes/promptpacket note exists for any commit in the range.\n" +
+		"No prompt/model table: missing prompt log (advisory finding, not a merge blocker)." +
+		canaryCommentFooter()
+}
+
+func oldStylePresentCommentBody() string {
+	return "<!-- promptpacket-pr-comment -->\n\n" +
+		"# promptpacket review table\n\n" +
+		"Range: \"base..head\"\n" +
+		"Log state: **present** — 2 entries across 2 conversation(s); notes found: 1.\n\n" +
+		"## Prompt/model table\n\n" +
+		"| Conversation (short) | Prompt (redacted, quoted data) | Model |\n" +
+		"| --- | --- | --- |\n" +
+		"| opencode/ses_canary1 | \"CANARY-FIXTURE-MULTILINE-HUMAN-LINE-1 synthetic fake line one (never real data)\\nCANARY-FIXTURE-MULTILINE-HUMAN-LINE-2 synthetic fake line two with a literal &lt;br&gt; tag marker CANARY-FIXTURE-LITERAL-BR (never real data)\\nCANARY-FIXTURE-MULTILINE-HUMAN-LINE-3 synthetic fake line three (never real data)\" | Synthetic Canary Model 0.1 |\n" +
+		"| opencode/ses_canary2 | \"CANARY-FIXTURE-ORCHESTRATOR synthetic fake orchestrator prompt for a direct child session (never real data)\" | Synthetic Canary Model 0.1 |" +
+		canaryCommentFooter()
+}
+
+func bareGitOutput(env []string, bare string, args ...string) (string, bool) {
+	res := runProcess("git", "", env, append([]string{"--git-dir", bare}, args...)...)
+	return res.stdout, res.code == 0
+}
+
+func simulatedCanaryBodyProvider(env []string, bare, baseSHA string) func(prNumber int, head string) string {
+	return func(prNumber int, head string) string {
+		if head == "" {
+			return commentBody(false)
+		}
+		commitsOut, ok := bareGitOutput(env, bare, "rev-list", "--reverse", baseSHA+"..refs/heads/"+head)
+		if !ok {
+			return commentBody(false)
+		}
+		var commits []string
+		for _, line := range strings.Split(strings.TrimSpace(commitsOut), "\n") {
+			if trimmed := strings.TrimSpace(line); trimmed != "" {
+				commits = append(commits, trimmed)
+			}
+		}
+		if len(commits) == 0 {
+			return commentBody(false)
+		}
+		notesOut, notesOK := bareGitOutput(env, bare, "notes", "--ref=refs/notes/promptpacket", "list")
+		noteTargets := map[string]bool{}
+		if notesOK {
+			for _, line := range strings.Split(strings.TrimSpace(notesOut), "\n") {
+				fields := strings.Fields(line)
+				if len(fields) >= 2 {
+					noteTargets[fields[1]] = true
+				}
+			}
+		}
+		notesInRange := 0
+		for _, commit := range commits {
+			if noteTargets[commit] {
+				notesInRange++
+			}
+		}
+		if notesInRange == 0 {
+			return missingCommentBody()
+		}
+		if cfg, cfgOK := bareGitOutput(env, bare, "show", "refs/heads/"+head+":.promptpacket.json"); cfgOK && strings.Contains(cfg, `"orgRules"`) {
+			return commentBody(true)
+		}
+		if notesInRange >= 2 {
+			return presentCommentBodyFull()
+		}
+		return presentCommentBodyFirst()
+	}
+}
+
+type ghPR struct {
+	Number  int
+	Head    string
+	Base    string
+	Payload map[string]any
+}
+
+type ghMock struct {
+	mu                sync.Mutex
+	expectedToken     string
+	repoPath          string
+	nextPR            int
+	preflightStatus   int
+	commentBody       string
+	noMarker          bool
+	onPRCreate        func(prNumber int)
+	bodyProvider      func(prNumber int, head string) string
+	mutateIDOnUpdate  bool
+	duplicateOnUpdate bool
+	firstBody         map[int]string
+	firstID           map[int]int
+	prs               map[int]ghPR
+	obs               prObservation
+
+	preflightCount  int
+	createCount     int
+	closeCount      int
+	pollCount       int
+	badAuth         bool
+	createdPRs      []ghPR
+	closedPRNumbers []int
+	closedPayloads  []map[string]any
+	pollBodies      map[int][]string
+	pollMarkerIDs   map[int][]int
 }
 
 func newGHMock(token, repoPath string, prNumber int, body string) *ghMock {
 	return &ghMock{
 		expectedToken: token,
 		repoPath:      repoPath,
-		prNumber:      prNumber,
+		nextPR:        prNumber,
 		commentBody:   body,
+		firstBody:     map[int]string{},
+		firstID:       map[int]int{},
+		prs:           map[int]ghPR{},
+		pollBodies:    map[int][]string{},
+		pollMarkerIDs: map[int][]int{},
 	}
+}
+
+func markerComment(id int, body string) map[string]any {
+	return map[string]any{"id": id, "body": body}
 }
 
 func (m *ghMock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -570,7 +870,9 @@ func (m *ghMock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	m.mu.Lock()
 	preflightStatus := m.preflightStatus
 	noMarker := m.noMarker
-	body := m.commentBody
+	cb := m.onPRCreate
+	provider := m.bodyProvider
+	staticBody := m.commentBody
 	m.mu.Unlock()
 
 	path := r.URL.Path
@@ -592,23 +894,62 @@ func (m *ghMock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		m.mu.Lock()
 		m.createCount++
-		m.createPayload = payload
-		cb := m.onPRCreate
+		number := m.nextPR
+		m.nextPR++
+		head, _ := payload["head"].(string)
+		base, _ := payload["base"].(string)
+		pr := ghPR{Number: number, Head: head, Base: base, Payload: payload}
+		m.prs[number] = pr
+		m.createdPRs = append(m.createdPRs, pr)
 		m.mu.Unlock()
 		if cb != nil {
-			cb()
+			cb(number)
 		}
-		writeJSON(w, http.StatusCreated, map[string]any{"number": m.prNumber})
-	case r.Method == http.MethodGet && path == fmt.Sprintf("%s/issues/%d/comments", m.repoPath, m.prNumber):
+		writeJSON(w, http.StatusCreated, map[string]any{"number": number})
+	case r.Method == http.MethodGet && strings.HasPrefix(path, m.repoPath+"/issues/") && strings.HasSuffix(path, "/comments"):
+		var prNumber int
+		rest := strings.TrimSuffix(strings.TrimPrefix(path, m.repoPath+"/issues/"), "/comments")
+		if _, err := fmt.Sscanf(rest, "%d", &prNumber); err != nil {
+			http.Error(w, "bad pr number", http.StatusBadRequest)
+			return
+		}
+		m.mu.Lock()
+		head := m.prs[prNumber].Head
+		m.mu.Unlock()
+		body := staticBody
+		if provider != nil {
+			body = provider(prNumber, head)
+		}
 		m.mu.Lock()
 		m.pollCount++
-		m.mu.Unlock()
 		comments := []map[string]any{{"id": 1, "body": "unrelated human comment"}}
 		if !noMarker {
-			comments = append(comments, map[string]any{"id": 2, "body": body})
+			m.pollBodies[prNumber] = append(m.pollBodies[prNumber], body)
+			first, seen := m.firstBody[prNumber]
+			if !seen {
+				first = body
+				m.firstBody[prNumber] = body
+				m.firstID[prNumber] = 1000 + prNumber
+			}
+			id := m.firstID[prNumber]
+			updated := seen && first != body
+			if updated && m.mutateIDOnUpdate {
+				id += 5000
+			}
+			comments = append(comments, markerComment(id, body))
+			m.pollMarkerIDs[prNumber] = append(m.pollMarkerIDs[prNumber], id)
+			if updated && m.duplicateOnUpdate {
+				comments = append(comments, markerComment(id+7000, body))
+			}
 		}
+		m.mu.Unlock()
 		writeJSON(w, http.StatusOK, comments)
-	case r.Method == http.MethodPatch && path == fmt.Sprintf("%s/pulls/%d", m.repoPath, m.prNumber):
+	case r.Method == http.MethodPatch && strings.HasPrefix(path, m.repoPath+"/pulls/"):
+		var prNumber int
+		if _, err := fmt.Sscanf(strings.TrimPrefix(path, m.repoPath+"/pulls/"), "%d", &prNumber); err != nil {
+			http.Error(w, "bad pr number", http.StatusBadRequest)
+			return
+		}
 		var payload map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 			http.Error(w, "bad json", http.StatusBadRequest)
@@ -616,9 +957,10 @@ func (m *ghMock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		m.mu.Lock()
 		m.closeCount++
-		m.closePayload = payload
+		m.closedPRNumbers = append(m.closedPRNumbers, prNumber)
+		m.closedPayloads = append(m.closedPayloads, payload)
 		m.mu.Unlock()
-		writeJSON(w, http.StatusOK, map[string]any{"number": m.prNumber, "state": payload["state"]})
+		writeJSON(w, http.StatusOK, map[string]any{"number": prNumber, "state": payload["state"]})
 	default:
 		http.Error(w, "unexpected request "+r.Method+" "+path, http.StatusNotFound)
 	}
@@ -627,38 +969,76 @@ func (m *ghMock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (m *ghMock) snapshot() (preflight, create, close, poll int, badAuth bool, createPayload, closePayload map[string]any, obs prObservation) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if len(m.createdPRs) > 0 {
+		createPayload = m.createdPRs[0].Payload
+	}
+	if len(m.closedPayloads) > 0 {
+		closePayload = m.closedPayloads[len(m.closedPayloads)-1]
+	}
 	return m.preflightCount, m.createCount, m.closeCount, m.pollCount, m.badAuth,
-		m.createPayload, m.closePayload, m.obs
+		createPayload, closePayload, m.obs
+}
+
+type adoPR struct {
+	ID      int
+	Head    string
+	Payload map[string]any
 }
 
 type adoMock struct {
-	mu              sync.Mutex
-	expectedPat     string
-	basePath        string
-	prID            int
-	preflightStatus int
-	preflightHTML   bool
-	commentBody     string
-	noMarker        bool
-	paginate        bool
-	onPRCreate      func()
-	obs             prObservation
+	mu                sync.Mutex
+	expectedPat       string
+	basePath          string
+	nextPRID          int
+	preflightStatus   int
+	preflightHTML     bool
+	commentBody       string
+	noMarker          bool
+	paginate          bool
+	onPRCreate        func(prID int)
+	bodyProvider      func(prID int, head string) string
+	mutateIDOnUpdate  bool
+	duplicateOnUpdate bool
+	firstBody         map[int]string
+	firstThreadID     map[int]int
+	firstCommentID    map[int]int
+	prs               map[int]adoPR
+	obs               prObservation
 
-	preflightCount int
-	createCount    int
-	abandonCount   int
-	pollCount      int
-	badAuth        bool
-	createPayload  map[string]any
-	abandonPayload map[string]any
+	preflightCount  int
+	createCount     int
+	abandonCount    int
+	pollCount       int
+	badAuth         bool
+	createdPRs      []adoPR
+	abandonedIDs    []int
+	abandonPayloads []map[string]any
+	pollBodies      map[int][]string
+	pollThreadIDs   map[int][]string
 }
 
 func newADOMock(pat, basePath string, prID int, body string) *adoMock {
 	return &adoMock{
-		expectedPat: pat,
-		basePath:    basePath,
-		prID:        prID,
-		commentBody: body,
+		expectedPat:    pat,
+		basePath:       basePath,
+		nextPRID:       prID,
+		commentBody:    body,
+		firstBody:      map[int]string{},
+		firstThreadID:  map[int]int{},
+		firstCommentID: map[int]int{},
+		prs:            map[int]adoPR{},
+		pollBodies:     map[int][]string{},
+		pollThreadIDs:  map[int][]string{},
+	}
+}
+
+func adoMarkerThread(threadID, commentID int, body string) map[string]any {
+	return map[string]any{
+		"id":        threadID,
+		"isDeleted": false,
+		"comments": []map[string]any{
+			{"id": commentID, "content": body, "isDeleted": false},
+		},
 	}
 }
 
@@ -676,7 +1056,9 @@ func (m *adoMock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	preflightHTML := m.preflightHTML
 	noMarker := m.noMarker
 	paginate := m.paginate
-	body := m.commentBody
+	cb := m.onPRCreate
+	provider := m.bodyProvider
+	staticBody := m.commentBody
 	m.mu.Unlock()
 
 	base := m.basePath
@@ -707,17 +1089,34 @@ func (m *adoMock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		m.mu.Lock()
 		m.createCount++
-		m.createPayload = payload
-		cb := m.onPRCreate
+		id := m.nextPRID
+		m.nextPRID++
+		sourceRef, _ := payload["sourceRefName"].(string)
+		head := strings.TrimPrefix(sourceRef, "refs/heads/")
+		pr := adoPR{ID: id, Head: head, Payload: payload}
+		m.prs[id] = pr
+		m.createdPRs = append(m.createdPRs, pr)
 		m.mu.Unlock()
 		if cb != nil {
-			cb()
+			cb(id)
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"pullRequestId": m.prID})
-	case r.Method == http.MethodGet && path == fmt.Sprintf("%s/pullRequests/%d/threads", base, m.prID):
+		writeJSON(w, http.StatusOK, map[string]any{"pullRequestId": id})
+	case r.Method == http.MethodGet && strings.HasPrefix(path, base+"/pullRequests/") && strings.HasSuffix(path, "/threads"):
+		var prID int
+		rest := strings.TrimSuffix(strings.TrimPrefix(path, base+"/pullRequests/"), "/threads")
+		if _, err := fmt.Sscanf(rest, "%d", &prID); err != nil {
+			http.Error(w, "bad pull request id", http.StatusBadRequest)
+			return
+		}
+		m.mu.Lock()
+		head := m.prs[prID].Head
+		m.mu.Unlock()
+		body := staticBody
+		if provider != nil {
+			body = provider(prID, head)
+		}
 		m.mu.Lock()
 		m.pollCount++
-		m.mu.Unlock()
 		unrelated := map[string]any{
 			"id":        1,
 			"isDeleted": false,
@@ -725,18 +1124,31 @@ func (m *adoMock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				{"id": 1, "content": "unrelated human comment", "isDeleted": false},
 			},
 		}
-		marker := map[string]any{
-			"id":        2,
-			"isDeleted": false,
-			"comments": []map[string]any{
-				{"id": 2, "content": body, "isDeleted": false},
-			},
-		}
 		if noMarker {
+			m.mu.Unlock()
 			writeJSON(w, http.StatusOK, map[string]any{"value": []map[string]any{unrelated}, "count": 1})
 			return
 		}
+		first, seen := m.firstBody[prID]
+		if !seen {
+			first = body
+			m.firstBody[prID] = body
+			m.firstThreadID[prID] = 1000 + prID
+			m.firstCommentID[prID] = 2000 + prID
+		}
+		threadID := m.firstThreadID[prID]
+		commentID := m.firstCommentID[prID]
+		updated := seen && first != body
+		if updated && m.mutateIDOnUpdate {
+			threadID += 5000
+			commentID += 5000
+		}
+		marker := adoMarkerThread(threadID, commentID, body)
+		m.pollBodies[prID] = append(m.pollBodies[prID], body)
+		m.pollThreadIDs[prID] = append(m.pollThreadIDs[prID], fmt.Sprintf("thread-%d/comment-%d", threadID, commentID))
+		duplicate := updated && m.duplicateOnUpdate
 		if paginate && r.URL.Query().Get("continuationToken") == "" {
+			m.mu.Unlock()
 			writeJSON(w, http.StatusOK, map[string]any{
 				"value":             []map[string]any{unrelated},
 				"count":             1,
@@ -744,12 +1156,21 @@ func (m *adoMock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		if paginate {
-			writeJSON(w, http.StatusOK, map[string]any{"value": []map[string]any{marker}, "count": 1})
+		values := []map[string]any{unrelated, marker}
+		if duplicate {
+			values = append(values, adoMarkerThread(threadID+7000, commentID+7000, body))
+		}
+		count := len(values)
+		m.mu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{"value": values, "count": count})
+	case r.Method == http.MethodPatch && strings.HasPrefix(path, base+"/pullRequests/"):
+		var prID int
+		rest := strings.TrimPrefix(path, base+"/pullRequests/")
+		rest = strings.TrimSuffix(rest, "?api-version=7.1")
+		if _, err := fmt.Sscanf(rest, "%d", &prID); err != nil {
+			http.Error(w, "bad pull request id", http.StatusBadRequest)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"value": []map[string]any{unrelated, marker}, "count": 2})
-	case r.Method == http.MethodPatch && path == fmt.Sprintf("%s/pullRequests/%d", base, m.prID):
 		var payload map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 			http.Error(w, "bad json", http.StatusBadRequest)
@@ -757,9 +1178,10 @@ func (m *adoMock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		m.mu.Lock()
 		m.abandonCount++
-		m.abandonPayload = payload
+		m.abandonedIDs = append(m.abandonedIDs, prID)
+		m.abandonPayloads = append(m.abandonPayloads, payload)
 		m.mu.Unlock()
-		writeJSON(w, http.StatusOK, map[string]any{"pullRequestId": m.prID, "status": payload["status"]})
+		writeJSON(w, http.StatusOK, map[string]any{"pullRequestId": prID, "status": payload["status"]})
 	default:
 		http.Error(w, "unexpected request "+r.Method+" "+path, http.StatusNotFound)
 	}
@@ -768,8 +1190,14 @@ func (m *adoMock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (m *adoMock) snapshot() (preflight, create, abandon, poll int, badAuth bool, createPayload, abandonPayload map[string]any, obs prObservation) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if len(m.createdPRs) > 0 {
+		createPayload = m.createdPRs[0].Payload
+	}
+	if len(m.abandonPayloads) > 0 {
+		abandonPayload = m.abandonPayloads[len(m.abandonPayloads)-1]
+	}
 	return m.preflightCount, m.createCount, m.abandonCount, m.pollCount, m.badAuth,
-		m.createPayload, m.abandonPayload, m.obs
+		createPayload, abandonPayload, m.obs
 }
 
 func githubEnv(env []string, apiURL, gitURL, token string) []string {
@@ -782,6 +1210,7 @@ func githubEnv(env []string, apiURL, gitURL, token string) []string {
 		"PROMPTPACKET_CANARY_GITHUB_BASE_BRANCH": "main",
 		"PROMPTPACKET_CANARY_POLL_TIMEOUT":       "5",
 		"PROMPTPACKET_CANARY_POLL_INTERVAL":      "0.05",
+		"PROMPTPACKET_CANARY_GO_BIN":             testGoBin,
 	})
 }
 
@@ -797,6 +1226,7 @@ func adoEnv(env []string, collectionURL, gitURL, pat string) []string {
 		"PROMPTPACKET_CANARY_ADO_BASE_BRANCH":    "main",
 		"PROMPTPACKET_CANARY_POLL_TIMEOUT":       "5",
 		"PROMPTPACKET_CANARY_POLL_INTERVAL":      "0.05",
+		"PROMPTPACKET_CANARY_GO_BIN":             testGoBin,
 	})
 }
 
@@ -879,9 +1309,15 @@ func TestGitHubCanarySuccessAndCleanup(t *testing.T) {
 	bare, baseSHA := createTargetBare(t, baseEnv)
 	const token = "CANARY_FAKE_GITHUB_TOKEN_SUCCESS_123"
 	mock := newGHMock(token, "/repos/canary/repo", 7, commentBody(false))
-	mock.onPRCreate = func() {
-		obs := inspectBareTarget(baseEnv, bare, false)
+	mock.bodyProvider = simulatedCanaryBodyProvider(baseEnv, bare, baseSHA)
+	observations := map[int]prObservation{}
+	mock.onPRCreate = func(prNumber int) {
 		mock.mu.Lock()
+		head := mock.prs[prNumber].Head
+		mock.mu.Unlock()
+		obs := inspectBareBranch(baseEnv, bare, head)
+		mock.mu.Lock()
+		observations[prNumber] = obs
 		mock.obs = obs
 		mock.mu.Unlock()
 	}
@@ -894,42 +1330,121 @@ func TestGitHubCanarySuccessAndCleanup(t *testing.T) {
 	if res.code != 0 {
 		t.Fatalf("GitHub canary failed (exit %d):\n%s", res.code, combined)
 	}
-	containsAll(t, "GitHub canary output", combined, []string{"canary: PASS: github canary completed"})
+	containsAll(t, "GitHub canary output", combined, []string{
+		"canary: PASS: github canary completed",
+		"present-log PR comment shows the table, <br> line breaks and the Origin column",
+		"second-commit update reused the same PR comment in place with both entries",
+		"missing-log PR comment shows the explicit No prompt log attached notice and missing state",
+	})
 	containsNone(t, "GitHub canary output", combined, []string{token})
 
-	preflight, create, close, poll, badAuth, createPayload, closePayload, obs := mock.snapshot()
+	preflight, create, close, poll, badAuth, createPayload, closePayload, _ := mock.snapshot()
 	if badAuth {
 		t.Errorf("mock observed a bad Authorization header")
 	}
-	if preflight != 1 || create != 1 || close != 1 || poll < 1 {
-		t.Errorf("mock counts preflight/create/close/poll = %d/%d/%d/%d, want 1/1/1/>=1", preflight, create, close, poll)
+	if preflight != 1 || create != 2 || close != 2 || poll < 2 {
+		t.Errorf("mock counts preflight/create/close/poll = %d/%d/%d/%d, want 1/2/2/>=2 (present PR + missing-log PR)", preflight, create, close, poll)
 	}
 	if closePayload["state"] != "closed" {
 		t.Errorf("PR close payload state = %v, want closed", closePayload["state"])
 	}
+	mock.mu.Lock()
+	created := append([]ghPR{}, mock.createdPRs...)
+	closedIDs := append([]int{}, mock.closedPRNumbers...)
+	pollBodies := map[int][]string{}
+	for pr, bodies := range mock.pollBodies {
+		pollBodies[pr] = append([]string{}, bodies...)
+	}
+	pollIDs := map[int][]int{}
+	for pr, ids := range mock.pollMarkerIDs {
+		pollIDs[pr] = append([]int{}, ids...)
+	}
+	mock.mu.Unlock()
+	if len(created) != 2 {
+		t.Fatalf("created PRs = %d, want 2 (present-log PR and missing-log PR)", len(created))
+	}
+	if len(closedIDs) != 2 || closedIDs[0] == closedIDs[1] {
+		t.Errorf("closed PR ids = %v, want both created (distinct) PRs closed", closedIDs)
+	}
+	for _, pr := range created {
+		if !strings.HasPrefix(pr.Head, "canary/github/") {
+			t.Errorf("PR head branch = %q, want canary/github/...", pr.Head)
+		}
+		if pr.Base != "main" {
+			t.Errorf("PR base = %v, want main", pr.Base)
+		}
+		title, _ := pr.Payload["title"].(string)
+		if !strings.Contains(strings.ToLower(title), "synthetic") || !strings.Contains(strings.ToLower(title), "fake") {
+			t.Errorf("PR title lacks synthetic/fake markers: %q", title)
+		}
+		closed := false
+		for _, id := range closedIDs {
+			if id == pr.Number {
+				closed = true
+			}
+		}
+		if !closed {
+			t.Errorf("created PR %d was not closed during cleanup (closed=%v)", pr.Number, closedIDs)
+		}
+	}
 	head, _ := createPayload["head"].(string)
 	if !strings.HasPrefix(head, "canary/github/") {
-		t.Errorf("PR head branch = %q, want canary/github/...", head)
+		t.Errorf("first PR head branch = %q, want canary/github/...", head)
 	}
 	if createPayload["base"] != "main" {
-		t.Errorf("PR base = %v, want main", createPayload["base"])
+		t.Errorf("first PR base = %v, want main", createPayload["base"])
 	}
-	title, _ := createPayload["title"].(string)
-	if !strings.Contains(strings.ToLower(title), "synthetic") || !strings.Contains(strings.ToLower(title), "fake") {
-		t.Errorf("PR title lacks synthetic/fake markers: %q", title)
-	}
+
+	presentPR := created[0].Number
+	missingPR := created[1].Number
+	obs := observations[presentPR]
 	if len(obs.errs) != 0 {
-		t.Errorf("observation errors at PR creation: %v", obs.errs)
+		t.Errorf("observation errors at present PR creation: %v", obs.errs)
 	}
-	if len(obs.branchNames) != 1 {
-		t.Errorf("canary branch created at PR time = %d, want 1; obs=%+v", len(obs.branchNames), obs)
+	if len(obs.branchNames) != 1 || len(obs.noteTargets) != 2 {
+		t.Errorf("present PR creation observation branches=%v notes=%v, want 1 branch and base+first-commit notes", obs.branchNames, obs.noteTargets)
 	}
-	if len(obs.noteTargets) != 2 {
-		t.Errorf("remote notes targets at PR time = %v, want base + canary notes", obs.noteTargets)
+	containsAll(t, "present PR branch note", obs.branchNote, []string{
+		"CANARY-FIXTURE-MULTILINE-HUMAN-LINE-1",
+		"CANARY-FIXTURE-ORCHESTRATOR",
+	})
+	containsNone(t, "present PR branch note", obs.branchNote, []string{"synthetic-secret-that-does-not-exist", "CANARY_FIXTURE_LITERAL_REAL_SECRET"})
+	missingObs := observations[missingPR]
+	if len(missingObs.noteTargets) != 3 {
+		t.Errorf("missing-log PR creation note targets = %v, want base + two present-scenario commit notes", missingObs.noteTargets)
 	}
-	containsAll(t, "canary note at PR time", obs.branchNote, []string{"Synthetic fake canary prompt", "[REDACTED:api-key]"})
-	if strings.Contains(obs.branchNote, "synthetic-secret-that-does-not-exist") {
-		t.Errorf("canary note unexpectedly contained a raw value")
+	if strings.TrimSpace(missingObs.branchNote) != "" {
+		t.Errorf("missing-log PR branch must not have a prompt note, got %q", missingObs.branchNote)
+	}
+
+	presentBodies := pollBodies[presentPR]
+	sawFirst, sawFull := false, false
+	for _, body := range presentBodies {
+		if body == presentCommentBodyFirst() {
+			sawFirst = true
+		}
+		if body == presentCommentBodyFull() {
+			sawFull = true
+		}
+	}
+	if !sawFirst || !sawFull {
+		t.Errorf("present PR poll history did not observe the first-commit then second-commit comment update (sawFirst=%v sawFull=%v bodies=%d)", sawFirst, sawFull, len(presentBodies))
+	}
+	if ids := pollIDs[presentPR]; len(ids) < 2 || ids[0] != ids[len(ids)-1] {
+		t.Errorf("present PR marker comment ids across polls = %v, want one stable comment id updated in place", ids)
+	}
+	missingBodies := pollBodies[missingPR]
+	sawMissing := false
+	for _, body := range missingBodies {
+		if strings.Contains(body, "**No prompt log attached**") && strings.Contains(body, "Log state: **missing**") {
+			sawMissing = true
+		}
+	}
+	if !sawMissing {
+		t.Errorf("missing-log PR poll history did not serve the explicit missing notice/state body: %v", missingBodies)
+	}
+	if ids := pollIDs[missingPR]; len(ids) != 1 {
+		t.Errorf("missing-log PR marker comment poll ids = %v, want exactly one marker comment", ids)
 	}
 
 	assertBareCleanedUp(t, bare, baseSHA, baseEnv)
@@ -944,7 +1459,7 @@ func TestGitHubCanaryFailureStillCleansUp(t *testing.T) {
 		const token = "CANARY_FAKE_GITHUB_TOKEN_TIMEOUT_456"
 		mock := newGHMock(token, "/repos/canary/repo", 8, commentBody(false))
 		mock.noMarker = true
-		mock.onPRCreate = func() {
+		mock.onPRCreate = func(prNumber int) {
 			obs := inspectBareTarget(baseEnv, bare, false)
 			mock.mu.Lock()
 			mock.obs = obs
@@ -987,9 +1502,9 @@ func TestGitHubCanaryFailureStillCleansUp(t *testing.T) {
 		runTemp, baseEnv := newRunEnv(t)
 		bare, baseSHA := createTargetBare(t, baseEnv)
 		const token = "CANARY_FAKE_GITHUB_TOKEN_ASSERT_789"
-		badBody := strings.Replace(commentBody(false), "Log state: **present**", "Log state: **missing**", 1)
+		badBody := strings.Replace(presentCommentBodyFirst(), "Log state: **present**", "Log state: **missing**", 1)
 		mock := newGHMock(token, "/repos/canary/repo", 9, badBody)
-		mock.onPRCreate = func() {
+		mock.onPRCreate = func(prNumber int) {
 			obs := inspectBareTarget(baseEnv, bare, false)
 			mock.mu.Lock()
 			mock.obs = obs
@@ -1025,10 +1540,15 @@ func TestGitHubCanaryOrgRulesScenario(t *testing.T) {
 	const rawHigh = "ORGONLY_FAKE1234567890"
 	const rawLow = "ORGONLY_FAKEAAAAAAAA"
 	mock := newGHMock(token, "/repos/canary/repo", 11, commentBody(true))
-	mock.onPRCreate = func() {
-		obs := inspectBareTarget(baseEnv, bare, true)
+	mock.bodyProvider = simulatedCanaryBodyProvider(baseEnv, bare, baseSHA)
+	observations := map[int]prObservation{}
+	mock.onPRCreate = func(prNumber int) {
 		mock.mu.Lock()
-		mock.obs = obs
+		head := mock.prs[prNumber].Head
+		mock.mu.Unlock()
+		obs := inspectBareBranch(baseEnv, bare, head)
+		mock.mu.Lock()
+		observations[prNumber] = obs
 		mock.mu.Unlock()
 	}
 	server := httptest.NewServer(mock)
@@ -1051,18 +1571,27 @@ func TestGitHubCanaryOrgRulesScenario(t *testing.T) {
 	containsAll(t, "org-rules canary output", combined, []string{
 		"canary: PASS: github canary completed",
 		"org-rules bad-pin scenario: loud warning present (ORG REDACTION RULES ARE NOT IN FORCE)",
+		"org-rules PR comment scenario passed",
 	})
 	containsNone(t, "org-rules canary output", combined, []string{token, rawHigh, rawLow})
 
-	_, create, close, _, badAuth, _, closePayload, obs := mock.snapshot()
-	if badAuth || create != 1 || close != 1 || closePayload["state"] != "closed" {
-		t.Errorf("org-rules mock badAuth=%v create=%d close=%d closePayload=%v", badAuth, create, close, closePayload)
+	_, create, close, _, badAuth, _, closePayload, _ := mock.snapshot()
+	if badAuth || create != 3 || close != 3 || closePayload["state"] != "closed" {
+		t.Errorf("org-rules mock badAuth=%v create=%d close=%d closePayload=%v, want false/3/3/closed", badAuth, create, close, closePayload)
 	}
+	mock.mu.Lock()
+	orgPR := mock.createdPRs[len(mock.createdPRs)-1]
+	orgClosed := append([]int{}, mock.closedPRNumbers...)
+	mock.mu.Unlock()
+	if len(orgClosed) != 3 {
+		t.Errorf("closed PR ids = %v, want all 3 created PRs closed", orgClosed)
+	}
+	obs := observations[orgPR.Number]
 	if len(obs.errs) != 0 {
 		t.Errorf("org-rules observation errors: %v", obs.errs)
 	}
-	if len(obs.branchNames) != 1 || len(obs.noteTargets) != 2 {
-		t.Errorf("org-rules creation observation branches=%v notes=%v", obs.branchNames, obs.noteTargets)
+	if len(obs.noteTargets) != 4 {
+		t.Errorf("org-rules PR creation notes targets = %v, want base + two present-scenario commit notes + org commit note", obs.noteTargets)
 	}
 	containsAll(t, "org-rules canary note", obs.branchNote, []string{
 		"[REDACTED:secret]",
@@ -1088,10 +1617,15 @@ func TestAzureDevOpsCanarySuccessAndCleanup(t *testing.T) {
 	const basePath = "/proj/_apis/git/repositories/repo"
 	mock := newADOMock(pat, basePath, 42, commentBody(false))
 	mock.paginate = true
-	mock.onPRCreate = func() {
-		obs := inspectBareTarget(baseEnv, bare, false)
+	mock.bodyProvider = simulatedCanaryBodyProvider(baseEnv, bare, baseSHA)
+	observations := map[int]prObservation{}
+	mock.onPRCreate = func(prID int) {
 		mock.mu.Lock()
-		mock.obs = obs
+		head := mock.prs[prID].Head
+		mock.mu.Unlock()
+		obs := inspectBareBranch(baseEnv, bare, head)
+		mock.mu.Lock()
+		observations[prID] = obs
 		mock.mu.Unlock()
 	}
 	server := httptest.NewServer(mock)
@@ -1106,15 +1640,18 @@ func TestAzureDevOpsCanarySuccessAndCleanup(t *testing.T) {
 	containsAll(t, "ADO canary output", combined, []string{
 		"canary: PASS: azuredevops canary completed",
 		"canary: org-rules sub-scenario SKIPPED:",
+		"present-log PR comment shows the table, <br> line breaks and the Origin column",
+		"second-commit update reused the same PR comment in place with both entries",
+		"missing-log PR comment shows the explicit No prompt log attached notice and missing state",
 	})
 	containsNone(t, "ADO canary output", combined, []string{pat})
 
-	preflight, create, abandon, poll, badAuth, createPayload, abandonPayload, obs := mock.snapshot()
+	preflight, create, abandon, poll, badAuth, createPayload, abandonPayload, _ := mock.snapshot()
 	if badAuth {
 		t.Errorf("ADO mock observed a bad Authorization header")
 	}
-	if preflight != 1 || create != 1 || abandon != 1 || poll < 2 {
-		t.Errorf("ADO mock preflight/create/abandon/poll = %d/%d/%d/%d, want 1/1/1/>=2", preflight, create, abandon, poll)
+	if preflight != 1 || create != 2 || abandon != 2 || poll < 3 {
+		t.Errorf("ADO mock preflight/create/abandon/poll = %d/%d/%d/%d, want 1/2/2/>=3 (present PR + missing-log PR)", preflight, create, abandon, poll)
 	}
 	if abandonPayload["status"] != "abandoned" {
 		t.Errorf("ADO abandon payload status = %v, want abandoned", abandonPayload["status"])
@@ -1126,13 +1663,70 @@ func TestAzureDevOpsCanarySuccessAndCleanup(t *testing.T) {
 	if createPayload["targetRefName"] != "refs/heads/main" {
 		t.Errorf("ADO targetRefName = %v, want refs/heads/main", createPayload["targetRefName"])
 	}
-	if len(obs.errs) != 0 {
-		t.Errorf("ADO observation errors at PR creation: %v", obs.errs)
+	mock.mu.Lock()
+	created := append([]adoPR{}, mock.createdPRs...)
+	abandoned := append([]int{}, mock.abandonedIDs...)
+	pollBodies := map[int][]string{}
+	for pr, bodies := range mock.pollBodies {
+		pollBodies[pr] = append([]string{}, bodies...)
 	}
-	if len(obs.branchNames) != 1 || len(obs.noteTargets) != 2 {
-		t.Errorf("ADO creation observation branches=%v notes=%v", obs.branchNames, obs.noteTargets)
+	pollThreads := map[int][]string{}
+	for pr, ids := range mock.pollThreadIDs {
+		pollThreads[pr] = append([]string{}, ids...)
 	}
-	containsAll(t, "ADO canary note", obs.branchNote, []string{"Synthetic fake canary prompt", "[REDACTED:api-key]"})
+	mock.mu.Unlock()
+	if len(created) != 2 || len(abandoned) != 2 || abandoned[0] == abandoned[1] {
+		t.Fatalf("ADO created=%v abandoned=%v, want two distinct PRs created and abandoned", created, abandoned)
+	}
+	for _, pr := range created {
+		if !strings.HasPrefix(pr.Head, "canary/azuredevops/") {
+			t.Errorf("ADO PR head branch = %q, want canary/azuredevops/...", pr.Head)
+		}
+	}
+	presentObs := observations[created[0].ID]
+	if len(presentObs.errs) != 0 {
+		t.Errorf("ADO observation errors at present PR creation: %v", presentObs.errs)
+	}
+	if len(presentObs.branchNames) != 1 || len(presentObs.noteTargets) != 2 {
+		t.Errorf("ADO present PR creation branches=%v notes=%v, want 1 branch and base+first-commit notes", presentObs.branchNames, presentObs.noteTargets)
+	}
+	containsAll(t, "ADO canary note", presentObs.branchNote, []string{
+		"CANARY-FIXTURE-MULTILINE-HUMAN-LINE-1",
+		"CANARY-FIXTURE-ORCHESTRATOR",
+	})
+	missingObs := observations[created[1].ID]
+	if len(missingObs.noteTargets) != 3 {
+		t.Errorf("ADO missing-log PR creation note targets = %v, want base + two present-scenario commit notes", missingObs.noteTargets)
+	}
+	if strings.TrimSpace(missingObs.branchNote) != "" {
+		t.Errorf("ADO missing-log PR branch must not have a prompt note, got %q", missingObs.branchNote)
+	}
+	presentBodies := pollBodies[created[0].ID]
+	sawFirst, sawFull := false, false
+	for _, body := range presentBodies {
+		if body == presentCommentBodyFirst() {
+			sawFirst = true
+		}
+		if body == presentCommentBodyFull() {
+			sawFull = true
+		}
+	}
+	if !sawFirst || !sawFull {
+		t.Errorf("ADO present PR poll history did not observe the first-commit then second-commit update (sawFirst=%v sawFull=%v)", sawFirst, sawFull)
+	}
+	if ids := pollThreads[created[0].ID]; len(ids) < 2 || ids[0] != ids[len(ids)-1] {
+		t.Errorf("ADO present PR thread/comment ids across polls = %v, want one stable thread/comment updated in place", ids)
+	}
+	missingBodies := pollBodies[created[1].ID]
+	sawMissing := false
+	for _, body := range missingBodies {
+		if strings.Contains(body, "**No prompt log attached**") && strings.Contains(body, "Log state: **missing**") {
+			sawMissing = true
+		}
+	}
+	if !sawMissing {
+		t.Errorf("ADO missing-log PR poll history did not serve the missing notice/state body: %v", missingBodies)
+	}
 	assertBareCleanedUp(t, bare, baseSHA, baseEnv)
 	assertTempClean(t, runTemp)
 }
@@ -1145,7 +1739,7 @@ func TestAzureDevOpsCanaryFailureStillCleansUp(t *testing.T) {
 	const basePath = "/proj/_apis/git/repositories/repo"
 	mock := newADOMock(pat, basePath, 43, commentBody(false))
 	mock.noMarker = true
-	mock.onPRCreate = func() {
+	mock.onPRCreate = func(prID int) {
 		obs := inspectBareTarget(baseEnv, bare, false)
 		mock.mu.Lock()
 		mock.obs = obs
@@ -1442,12 +2036,12 @@ func replaceRecordedUpstreamHeader(t *testing.T, content, newLine string) string
 
 func allowedTargetVariationMutator(t *testing.T) func(map[string]string) {
 	return func(files map[string]string) {
-		const recorded = "# Upstream source: promptpacket examples/ (recorded upstream commit: 0123456789abcdef0123456789abcdef01234567)."
+		recorded := "# Upstream source: promptpacket examples/ (recorded upstream commit: " + testPinnedBinaryCommit + ")."
 		for _, rel := range []string{githubTargetWorkflowPath, adoPipelinePath} {
 			files[rel] = replaceRecordedUpstreamHeader(t, files[rel], recorded)
 		}
 		for name, content := range files {
-			if name == "base.txt" {
+			if name == "base.txt" || strings.HasPrefix(name, "bin/") {
 				continue
 			}
 			files[name] = strings.ReplaceAll(content, "\n", "\r\n")
@@ -1462,6 +2056,7 @@ func TestCanaryTargetDriftAllowedVariations(t *testing.T) {
 		bare, baseSHA := createTargetBareWithFiles(t, baseEnv, allowedTargetVariationMutator(t))
 		const token = "CANARY_FAKE_GITHUB_TOKEN_VARIANT_123"
 		mock := newGHMock(token, "/repos/canary/repo", 31, commentBody(false))
+		mock.bodyProvider = simulatedCanaryBodyProvider(baseEnv, bare, baseSHA)
 		server := httptest.NewServer(mock)
 		defer server.Close()
 		env := githubEnv(baseEnv, server.URL, bare, token)
@@ -1472,8 +2067,8 @@ func TestCanaryTargetDriftAllowedVariations(t *testing.T) {
 		}
 		containsAll(t, "variant github canary output", combined, []string{"canary: PASS: github canary completed cleanly"})
 		preflight, create, close, poll, badAuth, _, _, _ := mock.snapshot()
-		if badAuth || preflight != 1 || create != 1 || close != 1 || poll < 1 {
-			t.Errorf("variant github counts preflight/create/close/poll = %d/%d/%d/%d badAuth=%v",
+		if badAuth || preflight != 1 || create != 2 || close != 2 || poll < 2 {
+			t.Errorf("variant github counts preflight/create/close/poll = %d/%d/%d/%d badAuth=%v, want 1/2/2/>=2",
 				preflight, create, close, poll, badAuth)
 		}
 		assertBareCleanedUp(t, bare, baseSHA, baseEnv)
@@ -1485,6 +2080,7 @@ func TestCanaryTargetDriftAllowedVariations(t *testing.T) {
 		const pat = "CANARY_FAKE_ADO_PAT_VARIANT_123"
 		const basePath = "/proj/_apis/git/repositories/repo"
 		mock := newADOMock(pat, basePath, 32, commentBody(false))
+		mock.bodyProvider = simulatedCanaryBodyProvider(baseEnv, bare, baseSHA)
 		server := httptest.NewServer(mock)
 		defer server.Close()
 		env := adoEnv(baseEnv, server.URL, bare, pat)
@@ -1495,8 +2091,8 @@ func TestCanaryTargetDriftAllowedVariations(t *testing.T) {
 		}
 		containsAll(t, "variant ado canary output", combined, []string{"canary: PASS: azuredevops canary completed cleanly"})
 		preflight, create, abandon, poll, badAuth, _, _, _ := mock.snapshot()
-		if badAuth || preflight != 1 || create != 1 || abandon != 1 || poll < 1 {
-			t.Errorf("variant ado counts preflight/create/abandon/poll = %d/%d/%d/%d badAuth=%v",
+		if badAuth || preflight != 1 || create != 2 || abandon != 2 || poll < 3 {
+			t.Errorf("variant ado counts preflight/create/abandon/poll = %d/%d/%d/%d badAuth=%v, want 1/2/2/>=3",
 				preflight, create, abandon, poll, badAuth)
 		}
 		assertBareCleanedUp(t, bare, baseSHA, baseEnv)
@@ -1613,6 +2209,7 @@ func TestCanarySummaryFile(t *testing.T) {
 		bare, baseSHA := createTargetBare(t, baseEnv)
 		const token = "CANARY_FAKE_GITHUB_TOKEN_SUMMARY_PASS_123"
 		mock := newGHMock(token, "/repos/canary/repo", 43, commentBody(false))
+		mock.bodyProvider = simulatedCanaryBodyProvider(baseEnv, bare, baseSHA)
 		server := httptest.NewServer(mock)
 		defer server.Close()
 		env := githubEnv(baseEnv, server.URL, bare, token)
@@ -2532,6 +3129,17 @@ func TestCanaryDocsCoverContract(t *testing.T) {
 		"stale-target drift preflight",
 		"automated tracker issue",
 		"simulate_failure",
+		"canary/fixtures/",
+		"canary-fixtures/",
+		"pinned target binary freshness",
+		"go version -m",
+		"vcs.revision",
+		"vcs.modified=false",
+		"40-hex",
+		"No prompt log attached",
+		"Log state: **missing**",
+		"same-PR second-commit",
+		"PROMPTPACKET_CANARY_GO_BIN",
 	})
 	containsAll(t, "docs/canary.md", canaryDoc, []string{
 		"PROMPTPACKET_BIN",
@@ -2593,6 +3201,24 @@ func TestCanaryDocsCoverContract(t *testing.T) {
 		"simulated canary failure (manual dispatch input)",
 		"state_reason: completed",
 		"simulate_failure=true",
+		"canary/fixtures/",
+		"canary-fixtures/",
+		"Canary synthetic fixtures and target mirror",
+		"Pinned target binary freshness preflight",
+		"go version -m",
+		"vcs.revision",
+		"vcs.modified=false",
+		"PROMPTPACKET_CANARY_GO_BIN",
+		"40-hex",
+		"**No prompt log attached**",
+		"Log state: **missing**",
+		"second-commit",
+		"Origin",
+		"<br>",
+		"&lt;br&gt;",
+		"multiple throwaway",
+		"canary/fixtures/notes/pr-present.json",
+		"canary-fixtures/notes/pr-present.json",
 	})
 	containsAll(t, "README.md", readme, []string{
 		"docs/integration-testing.md",

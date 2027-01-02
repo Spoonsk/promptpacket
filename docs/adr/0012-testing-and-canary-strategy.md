@@ -1,6 +1,6 @@
 # ADR 0012: Testing and live canary strategy
 
-Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-29); amended (2027-01-01)
+Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-29); amended (2027-01-01); amended (2027-01-02)
 
 ## Context
 
@@ -227,3 +227,81 @@ fixture) remain tracked on #27/#29.
 - Evidence: issue #96; `canary/canary.py`, `canary/report_canary_failure.py`,
   `canary/canary_test.go`, `.github/workflows/canary.yml`, `docs/canary.md`,
   [integration-testing.md](../integration-testing.md).
+
+### 2027-01-02 — canary synthetic fixtures, live forge edge cases and pinned binary freshness (issue #101)
+
+- **Canonical synthetic fixture tree and target mirror:** the public
+  repository owns a synthetic-only fixture tree under `canary/fixtures/`
+  (documented in `canary/fixtures/README.md`): note-container fixtures
+  (`notes/pr-present.json` with a multi-line human prompt plus a
+  `promptOrigin: "orchestrator"` direct-child entry and `parentId`,
+  `notes/second-commit.json`, `notes/long-reasoning.json`), an orchestrator
+  opt-in repo config/rules fixture and local exact-session note
+  (`config/`), capture-provider seeds/templates for OpenCode, Copilot CLI and
+  Claude Code with a runtime placeholder builder and malformed variants
+  (`capture/`), valid custom rules/samples/corpus pass-fail/org-policy fixtures
+  (`rules/`), and an exact mirrored copy of the adversarial packet fixture
+  (`adversarial/`). Every fixture is synthetic marker data only; never real
+  prompts, credentials or personal values. Both canary target repositories
+  must carry an exact LF-normalized mirror of every file under
+  `canary/fixtures/` at the same relative paths under `canary-fixtures/`.
+  The target copy drift preflight now also requires every `canary-fixtures/`
+  mirror file to be present and LF-normalized exact, failing loudly
+  (`STALE CANARY TARGET` naming forge, target repository, relative target path
+  `canary-fixtures/...`, upstream path `canary/fixtures/...` and the
+  `docs/canary.md` refresh pointer) before any branch/PR/notes mutation;
+  refresh copies the fixture tree unchanged alongside the example copies and
+  pinned binaries. The same fixture conventions are the input for the
+  follow-up #102 CLI feature matrix.
+- **Extended live forge edge-case coverage (GitHub and Azure DevOps):** each
+  live run now exercises, per forge, (1) a present-log PR built from
+  `notes/pr-present.json` (runtime-safe timestamps) asserting the single
+  marker comment shows `Log state: **present**`, both synthetic entry markers,
+  repository-emitted `<br>` line breaks for prompt newlines with a literal
+  `<br>` input escaped as `&lt;br&gt;` data, and the conditional `Origin`
+  column with `human`/`orchestrator` cells (an old pinned binary lacking
+  `<br>`/Origin support fails); (2) a same-PR second commit from
+  `notes/second-commit.json` whose updated comment must reuse the same comment
+  identity in place (GitHub comment `id`; ADO same thread/comment id) showing
+  both entries with no duplicate marker comment; (3) a second throwaway
+  branch/PR with a commit and no prompt note, asserting exactly one marker
+  comment with the explicit `**No prompt log attached**` notice and
+  `Log state: **missing**` state and no present-fixture markers; and (4) the
+  existing org-rules scenario, preserved and run after/alongside the basic
+  scenarios. State and cleanup support multiple throwaway branches/PRs/commits
+  in one run: cleanup closes/abandons every created PR, removes only canary
+  commits' notes (preserving unrelated notes), deletes every throwaway branch
+  and removes temp dirs, including on mid-scenario failure. Mock GitHub/ADO
+  APIs simulate the multi-step comment workflow (creation, in-place update on
+  the same id, polling ordering) and tests cover old comments lacking
+  `<br>`/Origin, wrong missing-log notice/state bodies, duplicate/changed
+  comment ids on second commit, multi-PR/branch/note cleanup on failure and
+  token non-leak.
+- **Pinned target binary freshness preflight:** before any branch/PR/notes
+  mutation, the canary inspects Go build metadata (`go version -m` on the
+  pinned target binary; `bin/promptpacket` on GitHub, `bin/promptpacket.exe`
+  on Azure DevOps) and requires the module/package path
+  `github.com/Spoonsk/promptpacket`, embedded `vcs.revision` equal to the
+  40-hex upstream commit recorded on the copied example pipeline header line
+  `# Upstream source: promptpacket examples/ ...: <40-hex commit>`, and
+  `vcs.modified=false`. Stale revision, dirty build (`vcs.modified=true`),
+  missing binary, missing/unparseable build metadata or module mismatch fail
+  loudly as `STALE CANARY TARGET` naming forge, target repository, pinned
+  binary path, recorded commit, copied pipeline path and the `docs/canary.md`
+  refresh pointer; cleanup removes temp state only and no PR/branch/note is
+  created. The Go toolchain is a runner/local prerequisite (`setup-go`
+  provides it in the workflow; `PROMPTPACKET_CANARY_GO_BIN` optional local
+  override). Refresh records full 40-hex upstream commits and rebuilds pinned
+  binaries from a clean checkout at that commit; behaviour assertions
+  (`<br>`/Origin/missing-log) also catch stale CLI behaviour. No
+  secret-handling, credential-scope or network-boundary change; the canary
+  remains nightly/manual and not a required PR check, and PR-gate layers 1–3
+  are unchanged.
+- Evidence: issue #101; `canary/fixtures/` (README), `canary/canary.py`,
+  `canary/canary_test.go`, `canary/fixtures_test.go`,
+  `canary/canary_edge_test.go`, `docs/canary.md`,
+  [integration-testing.md](../integration-testing.md).
+- Related: [ADR 0006](0006-advisory-review-model-and-skill-pipeline-split.md)
+  (conditional `Origin` column, table-only comments),
+  [ADR 0016](0016-opt-in-orchestrator-prompt-capture.md) (orchestrator capture
+  opt-in fixtures).

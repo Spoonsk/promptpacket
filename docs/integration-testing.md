@@ -124,30 +124,54 @@ payloads change, layer 4 catches it and a stub update documents the new shape.
 The live canary is an env-driven Python 3 standard-library script
 ([`canary/canary.py`](../canary/canary.py)) run by
 [`.github/workflows/canary.yml`](../.github/workflows/canary.yml). It covers
-both forges (`PROMPTPACKET_CANARY_FORGE=github|azuredevops`), opens a
-throwaway PR on a dedicated canary target carrying a synthetic note fixture,
-asserts the example pipeline's single table-only PromptPacket review-table comment, runs
-the org-rules canary scenario, and always cleans up. It skips cleanly with
-`CANARY SKIPPED: ...` and exit 0 when required secrets/variables are absent.
+both forges (`PROMPTPACKET_CANARY_FORGE=github|azuredevops`), opens throwaway
+PRs on a dedicated canary target carrying synthetic notes from the canonical
+fixture tree ([`canary/fixtures/`](../canary/fixtures/README.md)), asserts the
+example pipeline's single table-only PromptPacket review-table comment for the
+present-log `<br>`/Origin scenario, the same-PR second-commit in-place update
+(no duplicate comment, both entries), and the missing-log PR (explicit `**No
+prompt log attached**` notice + `Log state: **missing**`), runs the org-rules
+canary scenario, and always cleans up all created throwaway branches/PRs/notes.
+It skips cleanly with `CANARY SKIPPED: ...` and exit 0 when required
+secrets/variables are absent.
 
-Its script tests live alongside it in [`canary/canary_test.go`](../canary/canary_test.go):
-GitHub and Azure DevOps mock HTTP servers plus local bare git repositories
-cover skip/bad-forge behaviour, success/failure cleanup, PAT-expiry exit code
-3, org-rules success and bad-pin loud warnings, plus workflow and Python
-syntax checks. Those tests run in the normal PR gate (`go test ./...`) and
-never touch the network.
+Its script tests live alongside it in
+[`canary/canary_test.go`](../canary/canary_test.go) and
+[`canary/canary_edge_test.go`](../canary/canary_edge_test.go): GitHub and Azure
+DevOps mock HTTP servers plus local bare git repositories cover
+skip/bad-forge behaviour, success/failure cleanup, PAT-expiry exit code 3,
+org-rules success and bad-pin loud warnings, the multi-PR/multi-branch live
+scenarios (present-log `<br>`/Origin, second-commit in-place identity, missing
+log notice/state, old comments without `<br>`/Origin or a wrong missing body
+failing, duplicate/changed comment ids failing, cleanup after mid-scenario
+failure), plus workflow and Python syntax checks. The canonical fixture tree is
+validated by `canary/fixtures_test.go` (JSON/UTF-8/markers, note rendering via
+the built binary for `<br>`/Origin/second-commit/long reasoning tail, rules and
+corpus pass/fail fixtures, capture seed builder and adversarial mirror). Those
+tests run in the normal PR gate (`go test ./...`) and never touch the network.
 
 Before any target branch push, notes mutation or PR creation, the canary runs a
 stale-target drift preflight comparing the target repository copies of the
 example pipeline/helper against this repository's `examples/` files (allowing
-only the documented target-copy adaptations); stale or missing target copies
-fail loudly naming `STALE CANARY TARGET` and the target path. Scheduled/manual
-canary failures are also never silent: a reporter job after both canary jobs
-opens or updates a single automated tracker issue with value-free diagnostics,
-the failing run link and recovery steps, and the next fully green run comments
-on and closes it (manual `simulate_failure` dispatch input for verification).
-See [canary.md](canary.md) for the target refresh procedure, failure tracking
-issue contract and current live status.
+only the documented target-copy adaptations) and every file under
+`canary/fixtures/` against the target's `canary-fixtures/` mirror (LF-normalized
+exact content); stale or missing target copies/fixtures fail loudly naming
+`STALE CANARY TARGET` and the target/upstream path. It also checks pinned target
+binary freshness from Go build metadata (`go version -m`: the pinned
+`bin/promptpacket` / `bin/promptpacket.exe` must be a
+`github.com/Spoonsk/promptpacket` module build with embedded `vcs.revision`
+equal to the 40-hex upstream commit recorded on the copied pipeline header line
+and `vcs.modified=false`; stale/dirty/missing binaries or unreadable metadata
+fail loudly as `STALE CANARY TARGET` before any branch/PR/note mutation). The
+runner needs the Go toolchain (`setup-go` provides it; local runs use
+`PROMPTPACKET_CANARY_GO_BIN`/PATH). Scheduled/manual canary failures are also
+never silent: a reporter job after both canary jobs opens or updates a single
+automated tracker issue with value-free diagnostics, the failing run link and
+recovery steps, and the next fully green run comments on and closes it (manual
+`simulate_failure` dispatch input for verification). See [canary.md](canary.md)
+for the canonical fixtures/target mirror, pinned binary freshness, target
+refresh procedure, failure tracking issue contract and current live status
+(issue #101 records the latest verified manual run link).
 
 ## PR gate vs live canary gating
 
