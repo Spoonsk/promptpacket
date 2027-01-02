@@ -5,6 +5,10 @@
 # The live canary only runs on the main repository (same-repo guard) and
 # skips cleanly when its secrets/variables are not configured; it never runs
 # from pull request events or untrusted code.
+#
+# A third reporter job (always(), same-repo guarded) surfaces canary failures
+# in a single automated tracker issue and comments/closes it on the next fully
+# green run. It is the only job with job-scoped issues-write permission.
 
 name: Canary
 
@@ -12,6 +16,12 @@ on:
   schedule:
     - cron: '17 3 * * *'
   workflow_dispatch:
+    inputs:
+      simulate_failure:
+        description: 'Simulate a canary failure (verification only)'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -26,6 +36,8 @@ jobs:
     if: github.repository == 'Spoonsk/promptpacket'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      summary: ${{ steps.run-canary.outputs.summary }}
     env:
       PROMPTPACKET_BIN: dist/promptpacket
       PROMPTPACKET_CANARY_FORGE: github
@@ -34,6 +46,7 @@ jobs:
       PROMPTPACKET_CANARY_ORG_RULES_REPOSITORY: Spoonsk/promptpacket-canary-org-rules
       PROMPTPACKET_CANARY_ORG_RULES_TOKEN: ${{ secrets.PROMPTPACKET_CANARY_GITHUB_TOKEN }}
       PROMPTPACKET_CANARY_ORG_RULES_PATH: rules.json
+      PROMPTPACKET_CANARY_SIMULATE_FAILURE: ${{ inputs.simulate_failure || false }}
     steps:
       - uses: actions/checkout@v7
 
@@ -51,16 +64,31 @@ jobs:
           go build -trimpath -o dist/promptpacket ./cmd/promptpacket
 
       - name: Run GitHub canary
+        id: run-canary
         timeout-minutes: 20
+        shell: bash
         env:
           PYTHONUNBUFFERED: '1'
-        run: python3 canary/canary.py
+          PROMPTPACKET_CANARY_SUMMARY_FILE: ${{ runner.temp }}/canary-summary.txt
+        run: |
+          set +e
+          python3 canary/canary.py
+          canary_exit=$?
+          set -e
+          summary=""
+          if [ -f "$PROMPTPACKET_CANARY_SUMMARY_FILE" ]; then
+            summary="$(tr -d '\r\n' < "$PROMPTPACKET_CANARY_SUMMARY_FILE")"
+          fi
+          echo "summary=$summary" >> "$GITHUB_OUTPUT"
+          exit "$canary_exit"
 
   azure-devops-canary:
     name: Azure DevOps canary (skip cleanly without secrets)
     if: github.repository == 'Spoonsk/promptpacket'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      summary: ${{ steps.run-canary.outputs.summary }}
     env:
       PROMPTPACKET_BIN: dist/promptpacket
       PROMPTPACKET_CANARY_FORGE: azuredevops
@@ -71,6 +99,7 @@ jobs:
       PROMPTPACKET_CANARY_ORG_RULES_REPOSITORY: Spoonsk/promptpacket-canary-org-rules
       PROMPTPACKET_CANARY_ORG_RULES_TOKEN: ${{ secrets.PROMPTPACKET_CANARY_GITHUB_TOKEN }}
       PROMPTPACKET_CANARY_ORG_RULES_PATH: rules.json
+      PROMPTPACKET_CANARY_SIMULATE_FAILURE: ${{ inputs.simulate_failure || false }}
     steps:
       - uses: actions/checkout@v7
 
@@ -88,7 +117,45 @@ jobs:
           go build -trimpath -o dist/promptpacket ./cmd/promptpacket
 
       - name: Run Azure DevOps canary
+        id: run-canary
         timeout-minutes: 20
+        shell: bash
         env:
           PYTHONUNBUFFERED: '1'
-        run: python3 canary/canary.py
+          PROMPTPACKET_CANARY_SUMMARY_FILE: ${{ runner.temp }}/canary-summary.txt
+        run: |
+          set +e
+          python3 canary/canary.py
+          canary_exit=$?
+          set -e
+          summary=""
+          if [ -f "$PROMPTPACKET_CANARY_SUMMARY_FILE" ]; then
+            summary="$(tr -d '\r\n' < "$PROMPTPACKET_CANARY_SUMMARY_FILE")"
+          fi
+          echo "summary=$summary" >> "$GITHUB_OUTPUT"
+          exit "$canary_exit"
+
+  canary-failure-reporter:
+    name: Canary failure reporter
+    needs: [github-canary, azure-devops-canary]
+    if: always() && github.repository == 'Spoonsk/promptpacket'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Report canary failure or green recovery
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_API_URL: ${{ github.api_url }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          GITHUB_CANARY_RESULT: ${{ needs.github-canary.result }}
+          GITHUB_CANARY_SUMMARY: ${{ needs.github-canary.outputs.summary }}
+          AZURE_DEVOPS_CANARY_RESULT: ${{ needs.azure-devops-canary.result }}
+          AZURE_DEVOPS_CANARY_SUMMARY: ${{ needs.azure-devops-canary.outputs.summary }}
+        run: python3 canary/report_canary_failure.py

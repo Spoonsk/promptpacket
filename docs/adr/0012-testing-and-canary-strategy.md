@@ -1,6 +1,6 @@
 # ADR 0012: Testing and live canary strategy
 
-Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-29)
+Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-29); amended (2027-01-01)
 
 ## Context
 
@@ -95,7 +95,9 @@ secrets/variables (`PROMPTPACKET_CANARY_*`) and Azure DevOps testbed
 pipeline/agent were re-provisioned; post-rename manual `workflow_dispatch` run
 `52352874120` (PR #60 head `bfe06ea`) passed both the GitHub and Azure DevOps legs
 including the private org-rules fetch/redaction scenario. The first scheduled
-nightly firing on the renamed repo remains to be observed. Layers 1–3 are green
+nightly firing on the renamed repo was not yet observed at that decision point
+(subsequent scheduled runs failed on stale canary target copies; see the
+2027-01-01 amendment below and [canary.md](../canary.md)). Layers 1–3 are green
 in PR CI. Known deferred items (capture watermark fixture/stale-watermark
 fixture) remain tracked on #27/#29.
 
@@ -129,8 +131,8 @@ fixture) remain tracked on #27/#29.
   and the Azure DevOps testbed pipeline/agent were re-provisioned; the first
   scheduled nightly firing on the renamed repo remains to be observed. See
   [canary.md](../canary.md).
-- Evidence: issues #1, #11, #25, #26, #27; PRs #16, #24, #33, #34, #35, #36;
-  [integration-testing.md](../integration-testing.md),
+- Evidence: issues #1, #11, #25, #26, #27, #44, #45, #96; PRs #16, #24, #33,
+  #34, #35, #36; [integration-testing.md](../integration-testing.md),
   [canary.md](../canary.md), `.github/workflows/ci.yml`,
   `.github/workflows/canary.yml`, `canary/`.
 - Related: [ADR 0003](0003-redaction-security-model-and-immutable-floor.md),
@@ -180,3 +182,48 @@ fixture) remain tracked on #27/#29.
 - Evidence: issue #45; `python/`; `.github/workflows/ci.yml`;
   `.github/workflows/release.yml`; [integration-testing.md](../integration-testing.md);
   [release-process.md](../release-process.md#pypi-publish-automation-issue-45).
+
+### 2027-01-01 — canary target drift preflight/refresh and failure tracking (issue #96)
+
+- **Target copy drift preflight and refresh policy:** before any target branch
+  push, notes mutation or PR creation, the live canary compares the cloned
+  target repository's copies of the example pipeline/helper against this
+  repository's `examples/` files (LF-normalized exact match, allowing only the
+  documented target-copy adaptations and any recorded upstream commit on the
+  `# Upstream source: promptpacket examples/ ...` header line: GitHub
+  `PROMPTPACKET_BIN: bin/promptpacket`; Azure DevOps `pool: Default` and the
+  two-line Windows-agent Python fallback invocation). Missing or stale copies
+  fail loudly (`STALE CANARY TARGET` naming the forge, target repository,
+  relative target path, upstream example path and the `docs/canary.md` refresh
+  section (`Refreshing the canary target copies`)) before any throwaway branch/PR/notes mutation; cleanup still removes
+  temp state. Pinned binaries are refreshed together with the target copies;
+  pinned binary staleness is not content-compared by the preflight because the
+  canary assertion itself catches CLI/behaviour drift. Refresh procedure, target
+  repos (`Spoonsk/promptpacket-canary`, `gastjosephj/Testing/basic-bio-page`
+  `main` branch `azure-pipelines/`), build commands and ADO pipeline variable
+  checks (`PROMPTPACKET_BIN=bin/promptpacket.exe`, `PROMPTPACKET_VIEW` unset or
+  `table`) are documented in [canary.md](../canary.md).
+- **Failure surfacing policy:** a third reporter job
+  (`canary-failure-reporter`) runs after both canary jobs
+  (`needs: [github-canary, azure-devops-canary]`), same-repo guarded
+  (`always() && github.repository == 'Spoonsk/promptpacket'`), with job-scoped
+  `contents: read` + `issues: write` permissions only (the canary jobs and
+  top-level permissions stay `contents: read`; no secrets/vars in `if:`
+  expressions). It maintains a single automated tracker issue titled
+  `Live canary failing (automated tracker)` with hidden marker
+  `<!-- promptpacket-canary-failure-tracker -->`: a failing canary run creates
+  or updates/reopens it with value-free per-job summaries, failing run link and
+  value-free diagnostics/recovery steps; a fully green run comments the green
+  run link and closes it (`state: closed`, `state_reason: completed`); skipped/
+  cancelled runs are a no-op; no duplicate trackers. Each canary job writes a
+  sanitized bounded single-line summary via `PROMPTPACKET_CANARY_SUMMARY_FILE`
+  on every exit path and exposes it as a job output. A manual
+  `workflow_dispatch` boolean `simulate_failure` input (default false;
+  verification only) fails each canary job immediately with a fixed value-free
+  message/summary without touching target repos/credentials to exercise the
+  failure path. The canary remains nightly/manual and **not a required PR
+  check**; the PR gate layers 1–3 are unchanged. The workflow still never runs
+  from `pull_request`/`pull_request_target`.
+- Evidence: issue #96; `canary/canary.py`, `canary/report_canary_failure.py`,
+  `canary/canary_test.go`, `.github/workflows/canary.yml`, `docs/canary.md`,
+  [integration-testing.md](../integration-testing.md).
