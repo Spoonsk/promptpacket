@@ -113,6 +113,23 @@ class ConfigError(MatrixError):
 def sanitize(text, workdir=None):
     """Scrub synthetic prompts/secrets, paths and oversized output."""
     result = "" if text is None else str(text)
+    try:
+        repo_root = repository_root()
+    except Exception:
+        repo_root = ""
+    if repo_root:
+        for variant in sorted(
+            {
+                repo_root,
+                os.path.abspath(repo_root),
+                repo_root.replace("\\", "/"),
+                repo_root.replace("/", "\\"),
+            },
+            key=len,
+            reverse=True,
+        ):
+            if variant:
+                result = result.replace(variant, "<repo>")
     if workdir:
         variants = {
             workdir,
@@ -266,6 +283,17 @@ def check_absent(text, label, checks):
             raise MatrixError("%s unexpectedly contains %s" % (label, description))
 
 
+def safe_detail(result, workdir=None, limit=240):
+    """Bounded, sanitized stderr/stdout excerpt for value-free diagnostics."""
+    for candidate in (result.stderr, result.stdout):
+        cleaned = " ".join(sanitize(candidate, workdir).split())
+        if cleaned:
+            if len(cleaned) > limit:
+                cleaned = cleaned[: limit - 3] + "..."
+            return cleaned
+    return ""
+
+
 def parse_json(text, label):
     try:
         return json.loads(text)
@@ -351,6 +379,18 @@ def build_child_env(workdir):
             "PYTHONDONTWRITEBYTECODE": "1",
         }
     )
+    # Provide a valid empty machine-layer config in the isolated user config
+    # dir on every platform. The os.UserConfigDir paths differ by OS; writing
+    # all candidates avoids an absent-path read differing across Windows/Unix.
+    machine_config_dirs = [
+        os.path.join(appdata, "promptpacket"),
+        os.path.join(home, ".config", "promptpacket"),
+        os.path.join(home, "Library", "Application Support", "promptpacket"),
+    ]
+    for directory in machine_config_dirs:
+        os.makedirs(directory, exist_ok=True)
+        with open(os.path.join(directory, "config.json"), "w", encoding="utf-8", newline="\n") as handle:
+            handle.write('{"settings": {}}\n')
     return env
 
 
@@ -376,8 +416,15 @@ class Context:
     def git(self, args, cwd, env=None, expect=0, label=None):
         result = run_process(["git"] + list(args), cwd, env or self.env, label or ("git " + (args[0] if args else "command")))
         if expect is not None and result.code != expect:
+            detail = safe_detail(result, self.workdir)
             raise MatrixError(
-                "git %s exited %d (expected %d)" % (args[0] if args else "command", result.code, expect)
+                "git %s exited %d (expected %d)%s"
+                % (
+                    args[0] if args else "command",
+                    result.code,
+                    expect,
+                    (": " + detail) if detail else "",
+                )
             )
         return result
 
@@ -388,7 +435,11 @@ class Context:
         cmd_label = label or ("promptpacket " + (args[0] if args else "command"))
         result = run_process([self.binary] + list(args), cwd, env or self.env, cmd_label)
         if expect is not None and result.code != expect:
-            raise MatrixError("%s exited %d (expected %d)" % (cmd_label, result.code, expect))
+            detail = safe_detail(result, self.workdir)
+            raise MatrixError(
+                "%s exited %d (expected %d)%s"
+                % (cmd_label, result.code, expect, (": " + detail) if detail else "")
+            )
         return result
 
     def make_repo(self, name, env=None):
@@ -1606,8 +1657,11 @@ def scenario_config_doctor_uninstall_rules(ctx):
         "config out-of-policy machine diagnostics",
         [("setting name", "orchestratorPromptCapture"), ("policy refusal", "not allowed by org policy")],
     )
-    os.remove(machine_path)
-    # Restored in-bound repo config still reports clean after machine file removal.
+    # Restore the valid empty machine-layer baseline (rather than leaving an
+    # absent machine config file path to vary across OS error mappings).
+    with open(machine_path, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write('{"settings": {}}\n')
+    # Restored in-bound repo config still reports clean after machine file restoration.
     ctx.cli(["config", "--json"], repo_policy, env, label="config org policy restored")
 
     # Uninstall reverses managed hooks/skills/config while preserving notes and the unrelated hook.
@@ -1814,8 +1868,13 @@ def scenario_config_doctor_uninstall_rules(ctx):
 def scenario_review_table_history_skills(ctx):
     env = ctx.env
 
+    def write_empty_repo_config(target):
+        with open(os.path.join(target, ".promptpacket.json"), "w", encoding="utf-8", newline="\n") as handle:
+            handle.write('{}\n')
+
     # Review-table list + table views over canonical note fixtures.
     repo = ctx.make_repo("review-fixtures", env)
+    write_empty_repo_config(repo)
     _, base = ctx.commit_files(repo, env, "synthetic review base", name="base.txt")
     _, present_sha = ctx.commit_files(repo, env, "synthetic present note commit", name="present.txt")
     ctx.attach_note(repo, env, present_sha, "notes/pr-present.json")
@@ -2110,6 +2169,7 @@ def scenario_review_table_history_skills(ctx):
 
     # Adversarial fixture stays inert through extract/review-table/history with zero writes.
     adv_repo = ctx.make_repo("adversarial-repo", env)
+    write_empty_repo_config(adv_repo)
     _, _adv_base = ctx.commit_files(
         adv_repo,
         env,
