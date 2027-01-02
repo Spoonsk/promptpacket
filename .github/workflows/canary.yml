@@ -4,11 +4,13 @@
 # ephemeral git, stubbed forge API) are the required PR gate in ci.yml.
 # The live canary only runs on the main repository (same-repo guard) and
 # skips cleanly when its secrets/variables are not configured; it never runs
-# from pull request events or untrusted code.
+# from pull request events or untrusted code. The CLI feature canary matrix
+# runs the built binary against synthetic fixtures only (no secrets needed).
 #
-# A third reporter job (always(), same-repo guarded) surfaces canary failures
-# in a single automated tracker issue and comments/closes it on the next fully
-# green run. It is the only job with job-scoped issues-write permission.
+# A reporter job (always(), same-repo guarded) runs after all three canary jobs
+# and surfaces canary failures in a single automated tracker issue and
+# comments/closes it on the next fully green run. It is the only job with
+# job-scoped issues-write permission.
 
 name: Canary
 
@@ -135,9 +137,54 @@ jobs:
           echo "summary=$summary" >> "$GITHUB_OUTPUT"
           exit "$canary_exit"
 
+  cli-feature-canary:
+    name: CLI feature canary (built binary + synthetic fixtures)
+    if: github.repository == 'Spoonsk/promptpacket'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      summary: ${{ steps.run-canary.outputs.summary }}
+    env:
+      PROMPTPACKET_BIN: dist/promptpacket
+      PROMPTPACKET_CANARY_SIMULATE_FAILURE: ${{ inputs.simulate_failure || false }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build promptpacket binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          go build -trimpath -o dist/promptpacket ./cmd/promptpacket
+
+      - name: Run CLI feature canary matrix
+        id: run-canary
+        timeout-minutes: 20
+        shell: bash
+        env:
+          PYTHONUNBUFFERED: '1'
+          PROMPTPACKET_CANARY_SUMMARY_FILE: ${{ runner.temp }}/cli-feature-canary-summary.txt
+        run: |
+          set +e
+          python3 canary/cli_matrix.py
+          matrix_exit=$?
+          set -e
+          summary=""
+          if [ -f "$PROMPTPACKET_CANARY_SUMMARY_FILE" ]; then
+            summary="$(tr -d '\r\n' < "$PROMPTPACKET_CANARY_SUMMARY_FILE")"
+          fi
+          echo "summary=$summary" >> "$GITHUB_OUTPUT"
+          exit "$matrix_exit"
+
   canary-failure-reporter:
     name: Canary failure reporter
-    needs: [github-canary, azure-devops-canary]
+    needs: [github-canary, azure-devops-canary, cli-feature-canary]
     if: always() && github.repository == 'Spoonsk/promptpacket'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -158,4 +205,6 @@ jobs:
           GITHUB_CANARY_SUMMARY: ${{ needs.github-canary.outputs.summary }}
           AZURE_DEVOPS_CANARY_RESULT: ${{ needs.azure-devops-canary.result }}
           AZURE_DEVOPS_CANARY_SUMMARY: ${{ needs.azure-devops-canary.outputs.summary }}
+          GITHUB_CLI_FEATURE_CANARY_RESULT: ${{ needs.cli-feature-canary.result }}
+          GITHUB_CLI_FEATURE_CANARY_SUMMARY: ${{ needs.cli-feature-canary.outputs.summary }}
         run: python3 canary/report_canary_failure.py

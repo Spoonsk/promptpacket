@@ -1,6 +1,6 @@
 # ADR 0012: Testing and live canary strategy
 
-Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-29); amended (2027-01-01); amended (2027-01-02)
+Status: Accepted (2026-12-28); amended (2026-12-28); amended (2026-12-29); amended (2027-01-01); amended (2027-01-02); amended (2027-01-02)
 
 ## Context
 
@@ -305,3 +305,66 @@ fixture) remain tracked on #27/#29.
   (conditional `Origin` column, table-only comments),
   [ADR 0016](0016-opt-in-orchestrator-prompt-capture.md) (orchestrator capture
   opt-in fixtures).
+
+### 2027-01-02 — CLI feature canary matrix (issue #102)
+
+- **Canary layer/workflow scope:** the live canary workflow adds a
+  `cli-feature-canary` job that runs `canary/cli_matrix.py` (Python 3 standard
+  library only) against the built `dist/promptpacket` binary on the runner and
+  the canonical synthetic fixture tree under `canary/fixtures/` (plus the
+  fixture builder into temporary directories). It covers capture providers
+  (OpenCode, Copilot CLI, Claude Code) and malformed-fixture safe failure,
+  orchestrator capture opt-in (default exclusion warning, committed rules,
+  local exact-session rule, `Origin` rendering, org-policy force-off refusal),
+  installed hooks/notes attach, `git push --dry-run` and rejected pushes leaving
+  every remote ref unchanged, `promptpacket publish` preview no-writes and
+  two-author `publish --push` reconcile union/non-force/bounded-retry/status,
+  embedded review + mining skill installation, healthy `doctor`/`config`,
+  org-policy bounds/locks precedence, clean `uninstall` (restoring unrelated
+  hooks and preserving notes), rules-file validation/`rules test`/corpus
+  pass-fail exits, review-table list/table `<br>`/`Origin`/reasoning-tail
+  display limits, deterministic redacted `history`, and the adversarial fixture
+  staying inert data through `extract`/`review-table`/`history` with zero
+  writes.
+- **Workflow/job/summary/tracker integration:** the new job has the same-repo
+  guard, inherits top-level read-only permissions (`contents: read`), bounded
+  timeouts, uses only the built binary and synthetic fixtures (no repository
+  secrets or variables are needed), and is still `schedule`/`workflow_dispatch`
+  only (never `pull_request`/`pull_request_target`; no secrets/vars in `if:`
+  expressions). It writes a sanitized bounded single-line summary on every exit
+  path (PASS/SKIPPED/config error/FAIL/unexpected/simulated failure) via
+  `PROMPTPACKET_CANARY_SUMMARY_FILE` and exposes it as the job `summary` output;
+  the manual `simulate_failure` verification input fails this job too with the
+  same fixed value-free message without touching credentials/targets. The
+  `canary-failure-reporter` job now `needs` all three canary jobs, consumes the
+  third result/summary pair, opens/updates the single tracker issue for a
+  matrix failure with value-free summary/run link, comments on and closes it
+  when all three jobs succeed, and stays a no-op for skipped/cancelled runs
+  with no duplicate trackers. Existing summary sanitization/non-leak and
+  single-tracker contracts are unchanged.
+- **Offline, cleanup and diagnostics:** the matrix performs no network calls
+  and no external forge mutation; local bare remotes, repositories, branches,
+  notes and temporary work directories are created only inside one temporary
+  directory and removed in a `finally` block on success, assertion failure,
+  timeout or exception; a cleanup failure makes the run fail. Emitted
+  diagnostics/summaries are value-free and bounded (never tokens, prompts,
+  synthetic secret marker values, paths or tracebacks); every fixture remains
+  synthetic marker data only (`canary/fixtures/README.md`), and no timestamp
+  time-bomb is introduced (capture fixtures are built at runtime).
+- **Boundary unchanged:** no credential, token-hygiene, privacy or network
+  boundary changes; the outer OAuth/forge-token model is untouched and the
+  matrix needs no secrets. The canary remains nightly/manual and **not a
+  required PR check**; PR-gate layers 1–3 are unchanged. Live verification of
+  the matrix (manual `Canary` workflow run link) is recorded on issue #102
+  after merge; any change to files under `canary/fixtures/` requires refreshing
+  both canary targets' `canary-fixtures/` mirror before the live run.
+- Evidence: issue #102; `canary/cli_matrix.py`, `canary/cli_matrix_test.go`,
+  `canary/canary_test.go`, `canary/report_canary_failure.py`,
+  `.github/workflows/canary.yml`, `docs/canary.md`,
+  `canary/fixtures/README.md`,
+  [integration-testing.md](../integration-testing.md).
+- Related: [ADR 0005](0005-git-notes-transport-and-commit-path-contract.md)
+  (explicit `publish` preview/reconcile/non-force contract),
+  [ADR 0011](0011-strict-parsing-and-value-free-diagnostics.md) (value-free
+  diagnostics), [ADR 0013](0013-init-and-doctor-trust-boundaries.md)
+  (init/doctor/uninstall boundaries).
