@@ -575,7 +575,7 @@ class Context:
         return result.code == 0
 
     def attach_note(self, repo, env, sha, fixture_relative):
-        infile = self.workdir + "-note-source.json" if False else os.path.join(self.workdir, "fixture-note.json")
+        infile = os.path.join(self.workdir, "fixture-note.json")
         with open(infile, "wb") as handle:
             handle.write(self.fixture_bytes(fixture_relative))
         self.cli_notes(["add", "-F", infile, sha], repo, env)
@@ -1875,16 +1875,14 @@ def scenario_review_table_history_skills(ctx):
     # Review-table list + table views over canonical note fixtures.
     repo = ctx.make_repo("review-fixtures", env)
     write_empty_repo_config(repo)
-    _, base = ctx.commit_files(repo, env, "synthetic review base", name="base.txt")
+    ctx.commit_files(repo, env, "synthetic review base", name="base.txt")
     _, present_sha = ctx.commit_files(repo, env, "synthetic present note commit", name="present.txt")
     ctx.attach_note(repo, env, present_sha, "notes/pr-present.json")
     _, long_sha = ctx.commit_files(repo, env, "synthetic long reasoning note commit", name="long.txt")
     ctx.attach_note(repo, env, long_sha, "notes/long-reasoning.json")
-    present_range = base + ".." + present_sha
-    long_range = present_sha + ".." + long_sha
 
     list_res = ctx.cli(
-        ["review-table", "--view", "list", present_range],
+        ["review-table", "--view", "list", present_sha],
         repo,
         env,
         label="review-table present list",
@@ -1912,7 +1910,7 @@ def scenario_review_table_history_skills(ctx):
         ],
     )
     table_res = ctx.cli(
-        ["review-table", "--table-only", present_range],
+        ["review-table", "--table-only", present_sha],
         repo,
         env,
         label="review-table present table",
@@ -1942,7 +1940,7 @@ def scenario_review_table_history_skills(ctx):
 
     # List view reasoning-tail line for the long-reasoning fixture (default list budget hides START, keeps END).
     long_list_res = ctx.cli(
-        ["review-table", "--table-only", "--view", "list", long_range],
+        ["review-table", "--table-only", "--view", "list", long_sha],
         repo,
         env,
         label="review-table long reasoning list",
@@ -1965,7 +1963,7 @@ def scenario_review_table_history_skills(ctx):
     # Reasoning-tail environment display budgets.
     def review_long(args, overrides, expect=0):
         return ctx.cli(
-            ["review-table"] + args + [long_range],
+            ["review-table"] + args + [long_sha],
             repo,
             ctx.with_env(env, **overrides),
             expect=expect,
